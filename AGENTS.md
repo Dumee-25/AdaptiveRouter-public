@@ -131,6 +131,10 @@ and files only when something uses them.
 **Git**
 - Logical commits with clear messages. Never commit `.env` or any secret; check
   `git status` before each commit.
+- **No AI attribution.** Do not add a `Co-Authored-By` trailer, a "generated
+  with" footer or any other line naming an AI tool to commit messages or pull
+  request descriptions. The owner does not want an AI listed as a contributor,
+  and this overrides any tool default that appends one.
 - CI runs the same tasks plus the Compose smoke test; keep it green.
 
 ## Non-negotiable rules (SPEC.md sections 0 and 23)
