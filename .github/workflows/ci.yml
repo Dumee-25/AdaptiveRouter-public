@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in step with the uv image tag in services/*/Dockerfile.
+  UV_VERSION: "0.12.18"
+
+# Every step calls scripts/tasks.py, so CI runs exactly what a developer runs.
+# Actions are pinned to commit SHAs; the comment names the release.
+jobs:
+  checks:
+    name: Lint, types, tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: services/*/uv.lock
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install locked dependencies
+        run: uv run scripts/tasks.py install
+
+      - name: Lint
+        run: uv run scripts/tasks.py lint
+
+      - name: Format check
+        run: uv run scripts/tasks.py format --check
+
+      - name: Type check
+        run: uv run scripts/tasks.py typecheck
+
+      - name: Unit tests
+        run: uv run scripts/tasks.py test
+
+      - name: OpenAPI baseline drift
+        run: uv run scripts/tasks.py openapi --check
+
+  smoke:
+    name: Compose smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.13"
+
+      # Builds the images, starts all six services, waits for their health
+      # checks, sends the documented chat request and checks the response. On
+      # failure it prints `docker compose ps` and the last log lines.
+      - name: Bring the stack up and smoke test it
+        run: uv run scripts/tasks.py smoke --down
