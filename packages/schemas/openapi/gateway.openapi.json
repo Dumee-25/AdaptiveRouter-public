@@ -25,16 +25,26 @@
             "type": "array"
           },
           "model": {
-            "description": "The model alias. Only \"tenax/auto\" for now.",
+            "description": "A model alias: \"tenax/auto\", \"tenax/<task-class>\" or an explicit alias.",
             "minLength": 1,
             "title": "Model",
             "type": "string"
           },
           "stream": {
             "default": false,
-            "description": "Streaming is not available yet.",
             "title": "Stream",
             "type": "boolean"
+          },
+          "stream_options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StreamOptions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only valid with stream=true. include_usage adds a final usage chunk."
           },
           "temperature": {
             "anyOf": [
@@ -303,6 +313,18 @@
           "role"
         ],
         "title": "ResponseMessage",
+        "type": "object"
+      },
+      "StreamOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "include_usage": {
+            "default": false,
+            "title": "Include Usage",
+            "type": "boolean"
+          }
+        },
+        "title": "StreamOptions",
         "type": "object"
       },
       "Usage": {

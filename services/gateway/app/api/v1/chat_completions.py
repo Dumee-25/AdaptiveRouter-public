@@ -9,9 +9,9 @@ configured development upstream. Phase 1 replaces it (see
 
 from fastapi import APIRouter, Request
 
-from app.api.v1.schemas import ChatCompletionRequest, ChatCompletionResponse
 from app.dev_upstream import DevUpstream
 from app.errors import ErrorCode, ErrorResponse, GatewayError
+from app.wire import ChatCompletionRequest, ChatCompletionResponse
 
 router = APIRouter(prefix="/v1", tags=["chat (development only)"])
 

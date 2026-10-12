@@ -16,8 +16,8 @@ import logging
 import httpx2
 from pydantic import ValidationError
 
-from app.api.v1.schemas import ChatCompletionRequest, ChatCompletionResponse
 from app.errors import ErrorCode, GatewayError
+from app.wire import ChatCompletionRequest, ChatCompletionResponse
 
 logger = logging.getLogger("tenax.gateway.dev_upstream")
 

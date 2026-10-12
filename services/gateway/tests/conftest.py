@@ -65,3 +65,9 @@ def gateway() -> Iterator[GatewayFactory]:
     yield build
     for client in started:
         client.__exit__(None, None, None)
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    """Run the async tests (anyio's pytest plugin) on asyncio only."""
+    return "asyncio"
