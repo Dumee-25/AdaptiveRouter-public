@@ -32,8 +32,8 @@ A phase is done only when its listed checks have been **run** and pass.
 | Phase | Scope |
 |---|---|
 | 0 | Repository and contracts. **Done.** |
-| 1 | Gateway hot path: project-bound virtual keys, validation, `tenax/auto` and `tenax/<task-class>`, provider contract, mock + first real provider (local OpenAI-compatible is fine), sync proxy, SSE relay, structured errors, cancellation. Replaces the Phase 0 dev pass-through. |
-| 2 | AdaptiveRouter v1 against one seeded org/project: hard constraints, fixed/priority/cheapest/latency/weighted, policy versions, explanations with decision margin, output-token rule, quality gate (seeded results), observe mode |
+| 1 | Gateway hot path: project-bound virtual keys, validation, `tenax/auto` and `tenax/<task-class>`, provider contract, mock + local OpenAI-compatible provider, sync proxy, SSE relay, structured errors, cancellation. **Done** (on branch `phase-1-gateway-hot-path` until merged). |
+| 2 | AdaptiveRouter v1 against one seeded org/project: hard constraints, fixed/priority/cheapest/latency/weighted, policy versions, explanations with decision margin, output-token rule, quality gate (seeded results), observe mode. Replaces the catalog's `default_alias` with real selection. |
 | 3 | Connect and multitenancy: orgs/projects/RBAC, encrypted credentials, deployment catalog, key UI |
 | 4 | Resilience and governed spend: second native provider, retries, fallback, circuit breakers, rate limits, budgets/reservations |
 | 5 | Insights dashboard on real persisted data |
@@ -52,7 +52,8 @@ PowerShell, Git Bash and CI):
 ```bash
 uv run scripts/tasks.py install      # locked deps for every service + web
 uv run scripts/tasks.py up           # build + start the Compose stack, wait for health
-uv run scripts/tasks.py smoke --down # bring up, send the documented request, check, tear down
+uv run scripts/tasks.py smoke --down # bring up, exercise the gateway end to end, tear down
+uv run scripts/tasks.py smoke --local-llm  # ...and call the real local model (host Ollama)
 uv run scripts/tasks.py check        # lint, format --check, typecheck, test, openapi --check
 uv run scripts/tasks.py migrate      # alembic upgrade head via the migrate service
 uv run scripts/tasks.py openapi      # regenerate OpenAPI baselines after an API change
@@ -66,6 +67,13 @@ unverified change.
 
 Host ports (all 127.0.0.1): web 13000, gateway 18080, control API 18081,
 mock-llm 18090, Postgres 15432, Redis 16379. In PowerShell use `curl.exe`.
+The development key is `tx_test_dev_only_key_for_local_use_0000000000000000000`
+(a published placeholder; the seed job registers it).
+
+The owner's machine has Ollama running on the host, reached from containers as
+`host.docker.internal:11434` (catalog alias `local`, model `llama3.2:latest`).
+Use only **local** models for checks. Models whose name ends in `:cloud` proxy to
+a third party and must not be used for tests; do not make paid API calls.
 
 ## Layout
 
@@ -99,6 +107,26 @@ and files only when something uses them.
   non-test code that must run under `-O`.
 - Request and response models are strict; fields outside the documented subset
   are rejected with `UNSUPPORTED_FEATURE`, never dropped.
+
+**Gateway**
+- Request path: `request_validation/body_limit` -> `auth/` -> `request_validation/aliases`
+  -> `providers/` (capability check, request shaping) -> `execution/dispatcher` or
+  `execution/stream`. Keep that layering: adapters never import from `api/`.
+- A new provider is a new adapter satisfying `providers/base.ProviderAdapter`,
+  with contract tests against `httpx2.MockTransport` fixtures. Do not branch on
+  provider type anywhere above the adapter.
+- Deployments live in the catalog file (`config/deployments.dev.json`). A new
+  upstream host must be added to `UPSTREAM_ALLOWED_HOSTS`; credentials are
+  environment variables named by `api_key_env`, never values in the file.
+  Timeouts must satisfy `connect < first byte <= request deadline`.
+- A stream's first chunk is read before the response starts, so early failures
+  stay ordinary JSON errors. After that, failures are an in-stream
+  `STREAM_INTERRUPTED` event and no `[DONE]` (ADR 0012). Never fall back to
+  another model after the first chunk.
+- Keys are looked up on every request and not cached (ADR 0010). The gateway's
+  table definitions in `app/auth/tables.py` mirror the control API's migrations;
+  change them together and run `smoke` against real PostgreSQL.
+- Readiness depends on the gateway's own database only, never provider health.
 
 **Database**
 - Schema changes are Alembic revisions in `services/control_api/migrations`.

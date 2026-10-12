@@ -11,7 +11,8 @@ hosted environment.
 
 | Variable | Default | Purpose | Secret |
 |---|---|---|---|
-| `APP_ENV` | `development` | Passed to the gateway. The development pass-through is mounted only when this is `development` | no |
+| `APP_ENV` | `development` | Passed to the seed job, which refuses to run unless this is `development` | no |
+| `DEV_SEED_API_KEY` | `tx_test_dev_only_key_for_local_use_0000000000000000000` | The plaintext virtual key the seed job registers. A development placeholder | no (dev only) |
 | `TENAX_WEB_PORT` | `13000` | Host port for the web app (127.0.0.1 only) | no |
 | `TENAX_GATEWAY_PORT` | `18080` | Host port for the gateway | no |
 | `TENAX_CONTROL_API_PORT` | `18081` | Host port for the control API | no |
@@ -30,18 +31,35 @@ Compose sets the ones marked "set by Compose"; the rest take their defaults.
 
 | Variable | Default | Accepted values | Purpose |
 |---|---|---|---|
-| `APP_ENV` | `development` | `development`, `staging`, `production` | Set by Compose. Outside `development` the pass-through is not mounted |
-| `DEV_UPSTREAM_BASE_URL` | `http://mock-llm:8090` | http(s) URL | Set by Compose. The one upstream the development pass-through calls. Operator configuration; a request can never choose it |
-| `DEV_UPSTREAM_MODEL` | `mock-llm-1` | string | Model id sent upstream in place of `tenax/auto` |
-| `DEV_UPSTREAM_CONNECT_TIMEOUT_SECONDS` | `2.0` | number > 0 | Connect timeout for the upstream call |
-| `DEV_UPSTREAM_TIMEOUT_SECONDS` | `30.0` | number > 0 | Read, write and pool-acquire timeout for the upstream call |
+| `DATABASE_URL` | none (required) | `postgresql+psycopg://...` | Set by Compose. Where virtual keys are looked up. Contains the password: a **secret** |
+| `DEPLOYMENTS_FILE` | `/etc/tenax/deployments.json` | path | Set by Compose (mounts `services/gateway/config/deployments.dev.json`). The deployment catalog |
+| `UPSTREAM_ALLOWED_HOSTS` | empty | comma-separated host names | Set by Compose. The only hosts the gateway may call. **Empty permits none**, so a missing value fails closed |
+| `UPSTREAM_REQUIRE_HTTPS` | `false` | `true`, `false` | Require `https://` upstream URLs. Set in hosted environments |
+| `UPSTREAM_CONNECT_TIMEOUT_SECONDS` | `3.0` | number > 0 | Default connect timeout per deployment |
+| `UPSTREAM_FIRST_BYTE_TIMEOUT_SECONDS` | `12.0` | number > 0 | Default time to the first byte (or first stream chunk) |
+| `UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS` | `30.0` | number > 0 | Default maximum gap between stream chunks |
+| `REQUEST_DEADLINE_SECONDS` | `25.0` | number > 0 | Default overall deadline for a non-streaming request |
+| `STREAM_MAX_SECONDS` | `120.0` | number > 0 | Longest a single stream may run |
+| `MAX_REQUEST_BODY_BYTES` | `1048576` | integer >= 1024 | Larger bodies are refused with 413 |
+| `MAX_UPSTREAM_RESPONSE_BYTES` | `4194304` | integer >= 1024 | Larger upstream bodies are rejected, not buffered |
 
-### Control API and `migrate`
+The three per-deployment timeouts and the deadline can be overridden for one
+deployment in the catalog. The effective values must satisfy
+`connect < first byte <= request deadline` or the gateway refuses to start.
+
+**Catalog file.** `services/gateway/config/deployments.dev.json` lists each
+deployment's alias, upstream model, declared capabilities and timeouts. A
+deployment's credential is never in the file: `api_key_env` names an
+environment variable, which is a **secret** and is read at startup.
+
+### Control API, `migrate` and `seed`
 
 | Variable | Default | Accepted values | Purpose |
 |---|---|---|---|
-| `DATABASE_URL` | none (required) | SQLAlchemy URL, `postgresql+psycopg://...` | Set by Compose from the `POSTGRES_*` values. Contains the password, so it is a **secret** |
+| `DATABASE_URL` | none (required) | SQLAlchemy URL, `postgresql+psycopg://...` | Set by Compose from the `POSTGRES_*` values. A **secret** |
 | `DATABASE_CONNECT_TIMEOUT_SECONDS` | `2` | integer >= 1 | libpq connect timeout. Readiness additionally has a hard 2.5 s deadline |
+| `APP_ENV` | `production` | `development`, `staging`, `production` | Defaults to production so nothing development-only runs by accident. The seed job refuses to run unless this is `development` |
+| `DEV_SEED_API_KEY` | none | a key matching `tx_<live\|test>_<32-128 chars>` | Only the seed job reads it |
 
 ### Web
 
@@ -53,6 +71,7 @@ Compose sets the ones marked "set by Compose"; the rest take their defaults.
 ## Not defined yet
 
 SPEC.md section 17.2 lists `REDIS_URL`, `DEV_ENCRYPTION_KEY`,
-`OTEL_EXPORTER_OTLP_ENDPOINT`, `PROMPT_LOGGING_ENABLED`, `STREAM_MAX_SECONDS`
-and `PUBLIC_GATEWAY_BASE_URL`. Nothing in Phase 0 reads them, so they are not
-defined. Each is added, with its default and secrecy, by the phase that uses it.
+`OTEL_EXPORTER_OTLP_ENDPOINT`, `PROMPT_LOGGING_ENABLED` and
+`PUBLIC_GATEWAY_BASE_URL`. Nothing reads them yet, so they are not defined. Each
+is added, with its default and secrecy, by the phase that uses it. (Prompts are
+never logged: there is no switch to turn that on.)

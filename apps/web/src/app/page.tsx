@@ -33,10 +33,11 @@ export default function Home() {
 
       <p className="lede">
         Tenax sits between an application and its AI model providers and routes
-        each request to an eligible model under policy. This build is the
-        repository foundation: the gateway forwards to a development upstream
-        and the control API owns the database schema. Routing, Insights, Lab and
-        Connect arrive in later phases.
+        each request to an eligible model under policy. In this build the
+        gateway authenticates virtual keys and relays chat requests, streamed or
+        not, to one configured upstream, and the control API owns the database
+        schema. Choosing among models, Insights, Lab and Connect arrive in later
+        phases.
       </p>
 
       <section aria-labelledby="status-heading">
