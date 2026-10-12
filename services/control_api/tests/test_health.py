@@ -4,15 +4,17 @@ The Postgres path (psycopg, the migrate job, real migrations) is covered by the
 Compose smoke test (``uv run scripts/tasks.py smoke``).
 """
 
+import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, text
 
 from app.main import create_app
-from app.schema_state import expected_head
+from app.schema_state import expected_head, readiness_checks
 
 
 def _sqlite(path: Path) -> Engine:
@@ -99,3 +101,18 @@ def test_not_ready_when_the_database_is_unreachable(
         "checks": {"database": "failed"},
     }
     assert "missing-dir" not in response.text  # no paths or connection details
+
+
+def test_a_hung_database_probe_still_gets_a_prompt_answer() -> None:
+    # Models a database host whose lookup or connect never returns promptly.
+    def hang() -> Any:
+        time.sleep(1.5)
+        raise OSError("never connected")
+
+    engine = create_engine("sqlite://", creator=hang)
+
+    started = time.monotonic()
+    checks = readiness_checks(engine, deadline_seconds=0.2)
+
+    assert checks == {"database": "failed"}
+    assert time.monotonic() - started < 1.0

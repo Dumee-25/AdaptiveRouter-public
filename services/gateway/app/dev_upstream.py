@@ -21,6 +21,9 @@ from app.errors import ErrorCode, GatewayError
 
 logger = logging.getLogger("tenax.gateway.dev_upstream")
 
+# Readiness waits at most this long for the upstream (this bounds DNS and
+# connect). The web console's health timeout
+# (apps/web/src/lib/service-status.ts) is deliberately longer.
 _READY_TIMEOUT_SECONDS = 2.0
 
 

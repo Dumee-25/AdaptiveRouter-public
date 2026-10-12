@@ -36,7 +36,11 @@ export interface ServiceTarget {
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
-export const DEFAULT_TIMEOUT_MS = 2000;
+// Must exceed the time a backend may spend probing its own dependencies (the
+// gateway's upstream probe is capped at 2 s, the control API's database probe at
+// 2.5 s). Otherwise a backend that is slowly answering "not ready" would be
+// misreported as unreachable.
+export const DEFAULT_TIMEOUT_MS = 4000;
 
 const DEFAULT_GATEWAY_URL = "http://gateway:8080";
 const DEFAULT_CONTROL_API_URL = "http://control-api:8081";
