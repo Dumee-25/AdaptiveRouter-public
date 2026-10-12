@@ -24,7 +24,7 @@ gateway's upstream client and the test client both use it.
   needs no extra dependency.
 - The surface used is small (client, timeouts, exceptions), so switching back
   to `httpx` would be a rename.
-- The OpenAI and Anthropic SDKs depend on `httpx`. If Phase 1 uses them, both
-  libraries will be in that service's tree. Hand-written adapters should keep
-  using `httpx2`.
+- The official OpenAI SDK (3.x) has itself moved to `httpx2`, so the SDK check
+  and the gateway share one HTTP stack. Re-check this for other SDKs before
+  adding them.
 - The library is young. Re-check its release cadence when upgrading.

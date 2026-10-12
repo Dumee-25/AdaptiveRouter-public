@@ -1,15 +1,28 @@
 """Scenario registry: how the mock turns a validated request into a response.
 
-Phase 0 registers a single scenario, ``success``. The route in ``main.py``
-already dispatches through ``resolve_scenario``, and scenarios are async and
-return a Starlette ``Response``, so the failure and streaming fixtures from
-SPEC.md section 6.3 (delay, 429, 5xx, malformed body, disconnect, SSE chunks)
-become new entries here without changing the route.
+The scenario is chosen by the request's ``model``, so a gateway deployment that
+points at ``mock-error-503`` always gets a 503. This is the fixture set from
+SPEC.md section 6.3: success, streaming, delayed responses, 429, 5xx, rejected
+requests, malformed output, and streams that stop part-way.
+
+| model                  | non-streaming              | streaming                              |
+|------------------------|----------------------------|----------------------------------------|
+| ``mock-llm-1``         | fixed completion           | fixed completion, word by word         |
+| ``mock-error-429``     | 429 with ``Retry-After``   | the same, before any stream byte       |
+| ``mock-error-503``     | 503                        | the same                               |
+| ``mock-error-400``     | 400                        | the same                               |
+| ``mock-slow``          | fixed completion, delayed  | delayed first byte                     |
+| ``mock-malformed``     | 200, body is not JSON      | an event whose data is not JSON        |
+| ``mock-stream-interrupt`` | fixed completion        | 2 chunks, then the connection drops    |
+| ``mock-stream-no-done``| fixed completion           | 2 chunks, then a clean end, no [DONE]  |
+| ``mock-stream-slow``   | fixed completion           | 100 chunks, 0.2 s apart                |
 """
 
-from collections.abc import Awaitable, Callable
+import asyncio
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable
 
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.responses import Response
 
 from app.schemas import (
@@ -19,17 +32,91 @@ from app.schemas import (
     ResponseMessage,
     Usage,
 )
+from app.stats import STATS
 
 FIXED_CONTENT = "This is a deterministic response from mock-llm."
 FIXED_ID = "chatcmpl-mock-0001"
 FIXED_MODEL = "mock-llm-1"
 FIXED_CREATED = 1767225600  # 2026-01-01T00:00:00Z
+FIXED_USAGE = Usage(prompt_tokens=12, completion_tokens=8, total_tokens=20)
+
+# How long ``mock-slow`` waits before answering. A module constant so tests can shorten it.
+SLOW_SECONDS = 5.0
+SLOW_STREAM_CHUNKS = 100
+SLOW_STREAM_DELAY_SECONDS = 0.2
+
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 Scenario = Callable[[ChatCompletionRequest], Awaitable[Response]]
 
 
-async def success(request: ChatCompletionRequest) -> Response:
-    """Always the same valid, non-streaming Chat Completions response."""
+def fixed_tokens() -> list[str]:
+    """The fixed content as stream deltas that concatenate back to it exactly."""
+    first, *rest = FIXED_CONTENT.split(" ")
+    return [first, *(f" {word}" for word in rest)]
+
+
+def sse(payload: object) -> bytes:
+    return b"data: " + json.dumps(payload, separators=(",", ":")).encode() + b"\n\n"
+
+
+def _chunk(delta: dict[str, str], finish_reason: str | None = None) -> dict[str, object]:
+    return {
+        "id": FIXED_ID,
+        "object": "chat.completion.chunk",
+        "created": FIXED_CREATED,
+        "model": FIXED_MODEL,
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+    }
+
+
+async def stream_events(
+    request: ChatCompletionRequest,
+    *,
+    tokens: list[str],
+    delay_seconds: float = 0.0,
+    interrupt_after: int | None = None,
+    abort: bool = False,
+) -> AsyncIterator[bytes]:
+    """Yield an SSE stream, optionally stopping part-way.
+
+    ``interrupt_after`` stops after that many content chunks: with ``abort`` the
+    connection is dropped (a transport error), otherwise the stream just ends
+    without ``[DONE]``. A client that goes away cancels this generator, which is
+    counted as a disconnect.
+    """
+    STATS.streams_started += 1
+    completed = False
+    try:
+        yield sse(_chunk({"role": "assistant", "content": ""}))
+        for index, token in enumerate(tokens):
+            if interrupt_after is not None and index >= interrupt_after:
+                if abort:
+                    raise ConnectionAbortedError("mock-llm: simulated connection loss")
+                return
+            if delay_seconds:
+                await asyncio.sleep(delay_seconds)
+            yield sse(_chunk({"content": token}))
+        yield sse(_chunk({}, finish_reason="stop"))
+        options = request.stream_options
+        if options is not None and options.include_usage:
+            usage_chunk = {**_chunk({}), "choices": [], "usage": FIXED_USAGE.model_dump()}
+            yield sse(usage_chunk)
+        yield b"data: [DONE]\n\n"
+        completed = True
+    except asyncio.CancelledError:
+        STATS.stream_disconnects += 1
+        raise
+    finally:
+        if completed:
+            STATS.streams_completed += 1
+
+
+def _sse_response(events: AsyncIterator[bytes]) -> StreamingResponse:
+    return StreamingResponse(events, media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+def _completion_response() -> JSONResponse:
     body = ChatCompletionResponse(
         id=FIXED_ID,
         object="chat.completion",
@@ -42,14 +129,78 @@ async def success(request: ChatCompletionRequest) -> Response:
                 finish_reason="stop",
             )
         ],
-        usage=Usage(prompt_tokens=12, completion_tokens=8, total_tokens=20),
+        usage=FIXED_USAGE,
     )
     return JSONResponse(body.model_dump())
 
 
-SCENARIOS: dict[str, Scenario] = {"success": success}
+async def success(request: ChatCompletionRequest) -> Response:
+    """Always the same valid Chat Completions response, streamed or not."""
+    if request.stream:
+        return _sse_response(stream_events(request, tokens=fixed_tokens()))
+    return _completion_response()
 
 
-def resolve_scenario(request: ChatCompletionRequest) -> Scenario:
-    """Pick the scenario for a request. Phase 0: every request gets ``success``."""
-    return SCENARIOS["success"]
+def _error(status: int, message: str, code: str, *, retry_after: int | None = None) -> Scenario:
+    async def scenario(request: ChatCompletionRequest) -> Response:
+        headers = {"Retry-After": str(retry_after)} if retry_after is not None else None
+        body = {"error": {"message": message, "type": "mock_error", "param": None, "code": code}}
+        return JSONResponse(body, status_code=status, headers=headers)
+
+    return scenario
+
+
+async def slow(request: ChatCompletionRequest) -> Response:
+    await asyncio.sleep(SLOW_SECONDS)
+    return await success(request)
+
+
+async def malformed(request: ChatCompletionRequest) -> Response:
+    if request.stream:
+        garbage = _sse_response(_one_event(b"data: {this is not json}\n\n"))
+        return garbage
+    return Response(content=b"this is not json", media_type="application/json")
+
+
+async def _one_event(event: bytes) -> AsyncIterator[bytes]:
+    yield event
+
+
+async def stream_interrupt(request: ChatCompletionRequest) -> Response:
+    if not request.stream:
+        return _completion_response()
+    events = stream_events(request, tokens=fixed_tokens(), interrupt_after=2, abort=True)
+    return _sse_response(events)
+
+
+async def stream_no_done(request: ChatCompletionRequest) -> Response:
+    if not request.stream:
+        return _completion_response()
+    return _sse_response(stream_events(request, tokens=fixed_tokens(), interrupt_after=2))
+
+
+async def stream_slow(request: ChatCompletionRequest) -> Response:
+    if not request.stream:
+        return _completion_response()
+    events = stream_events(
+        request, tokens=["tok"] * SLOW_STREAM_CHUNKS, delay_seconds=SLOW_STREAM_DELAY_SECONDS
+    )
+    return _sse_response(events)
+
+
+SCENARIOS: dict[str, Scenario] = {
+    FIXED_MODEL: success,
+    "mock-error-429": _error(429, "Rate limit reached.", "rate_limit_exceeded", retry_after=1),
+    "mock-error-503": _error(503, "The server is overloaded.", "server_overloaded"),
+    "mock-error-400": _error(400, "The request was rejected.", "invalid_request"),
+    "mock-slow": slow,
+    "mock-malformed": malformed,
+    "mock-stream-interrupt": stream_interrupt,
+    "mock-stream-no-done": stream_no_done,
+    "mock-stream-slow": stream_slow,
+}
+
+
+def resolve_scenario(request: ChatCompletionRequest) -> Scenario | None:
+    """The scenario for ``request.model``, or ``None`` for an unknown model."""
+    return SCENARIOS.get(request.model)

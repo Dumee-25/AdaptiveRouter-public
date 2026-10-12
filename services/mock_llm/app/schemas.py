@@ -14,6 +14,12 @@ class ChatMessage(BaseModel):
     content: Any = None
 
 
+class StreamOptions(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    include_usage: bool = False
+
+
 class ChatCompletionRequest(BaseModel):
     """What the mock needs to see to treat a request as a Chat Completions call."""
 
@@ -22,6 +28,7 @@ class ChatCompletionRequest(BaseModel):
     model: str = Field(min_length=1)
     messages: list[ChatMessage] = Field(min_length=1)
     stream: bool = False
+    stream_options: StreamOptions | None = None
 
 
 class ResponseMessage(BaseModel):

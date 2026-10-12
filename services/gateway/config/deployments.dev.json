@@ -1,0 +1,99 @@
+{
+  "default_alias": "mock-ok",
+  "deployments": [
+    {
+      "alias": "mock-ok",
+      "provider_type": "openai_compatible",
+      "base_url": "http://mock-llm:8090",
+      "model": "mock-llm-1",
+      "capabilities": {
+        "chat": true,
+        "streaming": true,
+        "stream_usage": true,
+        "system_messages": true,
+        "developer_role": true
+      }
+    },
+    {
+      "alias": "mock-429",
+      "provider_type": "openai_compatible",
+      "base_url": "http://mock-llm:8090",
+      "model": "mock-error-429",
+      "capabilities": { "chat": true, "streaming": true, "system_messages": true }
+    },
+    {
+      "alias": "mock-503",
+      "provider_type": "openai_compatible",
+      "base_url": "http://mock-llm:8090",
+      "model": "mock-error-503",
+      "capabilities": { "chat": true, "streaming": true, "system_messages": true }
+    },
+    {
+      "alias": "mock-400",
+      "provider_type": "openai_compatible",
+      "base_url": "http://mock-llm:8090",
+      "model": "mock-error-400",
+      "capabilities": { "chat": true, "streaming": true, "system_messages": true }
+    },
+    {
+      "alias": "mock-slow",
+      "provider_type": "openai_compatible",
+      "base_url": "http://mock-llm:8090",
+      "model": "mock-slow",
+      "connect_timeout_seconds": 0.5,
+      "first_byte_timeout_seconds": 1,
+      "capabilities": { "chat": true, "streaming": true, "system_messages": true }
+    },
+    {
+      "alias": "mock-malformed",
+      "provider_type": "openai_compatible",
+      "base_url": "http://mock-llm:8090",
+      "model": "mock-malformed",
+      "capabilities": { "chat": true, "streaming": true, "system_messages": true }
+    },
+    {
+      "alias": "mock-stream-interrupt",
+      "provider_type": "openai_compatible",
+      "base_url": "http://mock-llm:8090",
+      "model": "mock-stream-interrupt",
+      "capabilities": { "chat": true, "streaming": true, "system_messages": true }
+    },
+    {
+      "alias": "mock-stream-no-done",
+      "provider_type": "openai_compatible",
+      "base_url": "http://mock-llm:8090",
+      "model": "mock-stream-no-done",
+      "capabilities": { "chat": true, "streaming": true, "system_messages": true }
+    },
+    {
+      "alias": "mock-stream-slow",
+      "provider_type": "openai_compatible",
+      "base_url": "http://mock-llm:8090",
+      "model": "mock-stream-slow",
+      "capabilities": { "chat": true, "streaming": true, "system_messages": true }
+    },
+    {
+      "alias": "mock-no-streaming",
+      "provider_type": "openai_compatible",
+      "base_url": "http://mock-llm:8090",
+      "model": "mock-llm-1",
+      "capabilities": { "chat": true, "streaming": false, "system_messages": true }
+    },
+    {
+      "alias": "local",
+      "provider_type": "openai_compatible",
+      "base_url": "http://host.docker.internal:11434",
+      "model": "llama3.2:latest",
+      "first_byte_timeout_seconds": 60,
+      "stream_idle_timeout_seconds": 60,
+      "request_deadline_seconds": 120,
+      "capabilities": {
+        "chat": true,
+        "streaming": true,
+        "stream_usage": true,
+        "system_messages": true,
+        "developer_role": false
+      }
+    }
+  ]
+}

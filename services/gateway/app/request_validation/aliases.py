@@ -1,0 +1,96 @@
+"""Model alias and task class resolution (SPEC.md section 5.4).
+
+``model`` is one of:
+
+- ``tenax/auto``: let Tenax choose; the task class is ``general`` unless the
+  ``x-tenax-task-class`` header says otherwise.
+- ``tenax/<task-class>``: the same, with the class in the name. The class must
+  be on the project's whitelist.
+- an explicit alias from the deployment catalog: restricts the request to that
+  alias' deployment.
+
+An unknown task class is rejected, never treated as ``general``. (SPEC.md
+section 18.1 says a class "falls back to general only as documented", but
+nothing documents a fallback, and section 5.4 says unknown is an error.)
+"""
+
+import re
+from collections.abc import Collection
+from dataclasses import dataclass
+from enum import StrEnum
+
+from app.catalog import Catalog
+from app.errors import ErrorCode, GatewayError
+from app.providers.base import Deployment
+
+TENAX_PREFIX = "tenax/"
+AUTO = "auto"
+DEFAULT_TASK_CLASS = "general"
+TASK_CLASS_HEADER = "x-tenax-task-class"
+_TASK_CLASS_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+class AliasKind(StrEnum):
+    AUTO = "auto"
+    TASK_CLASS = "task_class"
+    EXPLICIT = "explicit"
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedModel:
+    requested: str
+    kind: AliasKind
+    task_class: str
+    deployment: Deployment
+
+
+def allowed_task_classes(project_classes: Collection[str]) -> frozenset[str]:
+    """The project's whitelist. ``general`` is always valid: it is the default."""
+    return frozenset(project_classes) | {DEFAULT_TASK_CLASS}
+
+
+def _unknown_alias() -> GatewayError:
+    return GatewayError(
+        ErrorCode.UNKNOWN_MODEL_ALIAS,
+        "Unknown model alias. Use tenax/auto, tenax/<task-class>, or an alias from GET /v1/models.",
+    )
+
+
+def resolve_model(
+    model: str,
+    *,
+    header_task_class: str | None,
+    project_task_classes: Collection[str],
+    catalog: Catalog,
+) -> ResolvedModel:
+    allowed = allowed_task_classes(project_task_classes)
+
+    header_class: str | None = None
+    if header_task_class is not None:
+        candidate = header_task_class.strip()
+        if _TASK_CLASS_PATTERN.fullmatch(candidate) is None or candidate not in allowed:
+            raise GatewayError(
+                ErrorCode.INVALID_REQUEST,
+                f"The {TASK_CLASS_HEADER} header is not a task class of this project.",
+            )
+        header_class = candidate
+
+    if model.startswith(TENAX_PREFIX):
+        name = model.removeprefix(TENAX_PREFIX)
+        if name == AUTO:
+            return ResolvedModel(
+                model, AliasKind.AUTO, header_class or DEFAULT_TASK_CLASS, catalog.default
+            )
+        if name not in allowed:
+            raise _unknown_alias()
+        if header_class is not None and header_class != name:
+            raise GatewayError(
+                ErrorCode.INVALID_REQUEST,
+                f"The {TASK_CLASS_HEADER} header conflicts with the task class in the model name.",
+            )
+        return ResolvedModel(model, AliasKind.TASK_CLASS, name, catalog.default)
+
+    deployment = catalog.get(model)
+    if deployment is None:
+        raise _unknown_alias()
+    return ResolvedModel(model, AliasKind.EXPLICIT, header_class or DEFAULT_TASK_CLASS, deployment)

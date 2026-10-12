@@ -1,4 +1,7 @@
-"""Chat Completions models for the supported subset (SPEC.md section 5.4).
+"""OpenAI-compatible wire models for the supported Chat Completions subset.
+
+SPEC.md section 5.4. These are what clients send and receive, and what provider
+adapters must produce, so they live outside both the API layer and the adapters.
 
 The request model is strict and forbids unknown fields: anything outside the
 documented subset is rejected with an actionable error instead of being dropped
@@ -18,15 +21,28 @@ class ChatMessage(BaseModel):
     content: str
 
 
+class StreamOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    include_usage: bool = False
+
+
 class ChatCompletionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    model: str = Field(min_length=1, description='The model alias. Only "tenax/auto" for now.')
+    model: str = Field(
+        min_length=1,
+        description='A model alias: "tenax/auto", "tenax/<task-class>" or an explicit alias.',
+    )
     messages: list[ChatMessage] = Field(min_length=1)
     max_tokens: int | None = Field(default=None, ge=1)
     temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, ge=0, le=1)
-    stream: bool = Field(default=False, description="Streaming is not available yet.")
+    stream: bool = False
+    stream_options: StreamOptions | None = Field(
+        default=None,
+        description="Only valid with stream=true. include_usage adds a final usage chunk.",
+    )
 
 
 class ResponseMessage(BaseModel):

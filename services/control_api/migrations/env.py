@@ -7,6 +7,7 @@ otherwise from the application's settings, which read ``DATABASE_URL``.
 from alembic import context
 from sqlalchemy import create_engine, pool
 
+from app import models  # noqa: F401  (registers the tables on Base.metadata)
 from app.db import Base
 from app.settings import Settings
 

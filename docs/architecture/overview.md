@@ -43,39 +43,52 @@ flowchart TB
 block the inference data plane. The gateway works from cached policy snapshots
 and records telemetry asynchronously; the control plane is allowed to be slow.
 
-## What exists in Phase 0
+## What exists now (Phase 1)
 
-Phase 0 is the repository foundation. It runs a real request through real HTTP
-hops, but there is no routing, auth or provider yet.
+Phase 1 is the gateway hot path: an authenticated request is validated,
+resolved to a deployment, sent through the provider contract, and returned as
+JSON or relayed as SSE. There is no routing choice yet.
 
 ```mermaid
 flowchart LR
-    client[Client: curl / SDK] -- "POST /v1/chat/completions" --> gateway
+    client["Client / OpenAI SDK"] -- "Bearer key: POST /v1/chat/completions" --> gateway
+    gateway -- "key lookup, every request" --> pg[(postgres)]
+    gateway -- "deployment catalog (file)" --> gateway
+    gateway -- "HTTP / SSE" --> mock[mock-llm]
+    gateway -- "HTTP / SSE" --> ollama["Ollama on the host (alias: local)"]
     browser[Browser] --> web
     web -- "server-side GET /health/ready" --> gateway
     web -- "server-side GET /health/ready" --> control[control-api]
-    gateway -- "development-only pass-through" --> mock[mock-llm]
-    control --> pg[(postgres)]
+    control --> pg
     migrate[["migrate (one-shot)"]] --> pg
+    seed[["seed (one-shot, dev only)"]] --> pg
     redis[(redis)]
 ```
 
-| Component | Phase 0 state | Target (SPEC.md) |
+| Component | State | Target (SPEC.md) |
 |---|---|---|
-| `gateway` | Health endpoints and a **development-only** `POST /v1/chat/completions` that validates the request and forwards it to one configured upstream | Auth, AdaptiveRouter, adapters, fallback, SSE (Phases 1, 2, 4) |
-| `mock-llm` | Deterministic upstream with a scenario registry (one scenario: `success`) | Failure and streaming fixtures (Phase 1) |
-| `control-api` | Health endpoints, database connection, Alembic baseline | Management API under `/api/v1` (Phase 3 onward) |
+| `gateway` | Bearer auth, alias and task class resolution, capability checks, non-streaming and SSE, structured errors, deadlines and cancellation, `GET /v1/models`, metadata-only access log | AdaptiveRouter, policies, fallback and retries, budgets, rate limits, telemetry (Phases 2 to 5) |
+| `providers/` | The typed adapter contract and one adapter, `openai_compatible` | OpenAI and Anthropic adapters (Phases 3, 4) |
+| deployment catalog | A validated JSON file | The managed catalog with capability profiles and rate cards (Phase 3) |
+| `mock-llm` | Deterministic upstream with success, streaming, 429, 503, 400, slow, malformed and truncated-stream fixtures | Unchanged |
+| `control-api` | Health, database, Alembic with tenancy and key tables, dev seed | Management API under `/api/v1` (Phase 3 onward) |
 | `web` | Shell showing live gateway and control API readiness | Connect, Insights, Lab (Phases 3, 5, 6) |
-| `postgres` | Holds only `alembic_version` | Product tables from SPEC.md section 12, added by the phase that uses each |
-| `redis` | Running and health-checked, **not used yet** | Policy cache, rate limits, circuit state (Phases 2 and 4) |
-| `worker`, `local-llm` | Not present | Added when a phase gives them work |
+| `postgres` | `organizations`, `projects`, `virtual_api_keys` | The remaining tables from SPEC.md section 12, added by the phase that uses each |
+| `redis` | Running and health-checked, **not used yet** | Policy cache, rate limits, circuit state (Phases 2, 4) |
+| `worker` | Not present | Added when a phase gives it work |
 
-The data plane and the control plane are already separate processes. The web
-app is a client of both services over the internal network and never calls
-them from the browser. The gateway does not depend on the database.
+Inside the gateway, in request order: `request_validation/body_limit` (size
+cap) -> `auth/` (key to project context) -> `request_validation/aliases`
+(`tenax/auto`, `tenax/<class>`, explicit alias) -> `providers/` (capability
+check, request shaping) -> `execution/dispatcher` (one attempt, one deadline)
+or `execution/stream` (first chunk before the response; relay; interruption
+convention). Readiness depends only on the gateway's own database, not on
+provider health.
 
 ## Where decisions are recorded
 
 Significant choices, and the reasoning behind them, are in
 [`docs/adr/`](../adr/). Start with
-[ADR 0001](../adr/0001-repository-layout.md).
+[ADR 0001](../adr/0001-repository-layout.md); the Phase 1 decisions are ADRs
+[0010](../adr/0010-virtual-keys-and-authentication.md) to
+[0013](../adr/0013-alias-and-task-class-resolution.md).

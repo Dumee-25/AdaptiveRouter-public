@@ -25,16 +25,26 @@
             "type": "array"
           },
           "model": {
-            "description": "The model alias. Only \"tenax/auto\" for now.",
+            "description": "A model alias: \"tenax/auto\", \"tenax/<task-class>\" or an explicit alias.",
             "minLength": 1,
             "title": "Model",
             "type": "string"
           },
           "stream": {
             "default": false,
-            "description": "Streaming is not available yet.",
             "title": "Stream",
             "type": "boolean"
+          },
+          "stream_options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StreamOptions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only valid with stream=true. include_usage adds a final usage chunk."
           },
           "temperature": {
             "anyOf": [
@@ -202,12 +212,15 @@
       },
       "ErrorCode": {
         "enum": [
+          "UNAUTHORIZED",
+          "FORBIDDEN",
           "INVALID_REQUEST",
           "UNSUPPORTED_FEATURE",
           "UNKNOWN_MODEL_ALIAS",
           "UPSTREAM_TIMEOUT",
           "UPSTREAM_UNAVAILABLE",
           "UPSTREAM_REJECTED",
+          "STREAM_INTERRUPTED",
           "INTERNAL_ERROR"
         ],
         "title": "ErrorCode",
@@ -243,6 +256,93 @@
           "status"
         ],
         "title": "LiveResponse",
+        "type": "object"
+      },
+      "ModelCapabilities": {
+        "properties": {
+          "chat": {
+            "title": "Chat",
+            "type": "boolean"
+          },
+          "developer_role": {
+            "title": "Developer Role",
+            "type": "boolean"
+          },
+          "stream_usage": {
+            "title": "Stream Usage",
+            "type": "boolean"
+          },
+          "streaming": {
+            "title": "Streaming",
+            "type": "boolean"
+          },
+          "system_messages": {
+            "title": "System Messages",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "chat",
+          "streaming",
+          "stream_usage",
+          "system_messages",
+          "developer_role"
+        ],
+        "title": "ModelCapabilities",
+        "type": "object"
+      },
+      "ModelEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/ModelCapabilities"
+          },
+          "created": {
+            "default": 0,
+            "title": "Created",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "object": {
+            "default": "model",
+            "title": "Object",
+            "type": "string"
+          },
+          "owned_by": {
+            "default": "tenax",
+            "title": "Owned By",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "capabilities"
+        ],
+        "title": "ModelEntry",
+        "type": "object"
+      },
+      "ModelList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ModelEntry"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "object": {
+            "default": "list",
+            "title": "Object",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "ModelList",
         "type": "object"
       },
       "ReadyResponse": {
@@ -305,6 +405,18 @@
         "title": "ResponseMessage",
         "type": "object"
       },
+      "StreamOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "include_usage": {
+            "default": false,
+            "title": "Include Usage",
+            "type": "boolean"
+          }
+        },
+        "title": "StreamOptions",
+        "type": "object"
+      },
       "Usage": {
         "additionalProperties": true,
         "properties": {
@@ -329,12 +441,19 @@
         "title": "Usage",
         "type": "object"
       }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "description": "A Tenax virtual API key: `tx_<live|test>_...`.",
+        "scheme": "bearer",
+        "type": "http"
+      }
     }
   },
   "info": {
-    "description": "Tenax data plane. **Phase 0 build:** only the development-only `POST /v1/chat/completions` pass-through exists. It has no authentication, routing or streaming, and Phase 1 replaces it.",
+    "description": "Tenax data plane: an OpenAI-compatible Chat Completions endpoint. **Phase 1 build:** authenticated, non-streaming and SSE. `tenax/auto` and `tenax/<task-class>` resolve to a single configured deployment; routing among deployments arrives in Phase 2.",
     "title": "Tenax Gateway",
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -361,7 +480,6 @@
     },
     "/health/ready": {
       "get": {
-        "description": "Phase 0: ready means the development upstream answers its own readiness probe.\n\nPhase 1 replaces this with the dependencies the real hot path needs.",
         "operationId": "ready_health_ready_get",
         "responses": {
           "200": {
@@ -385,7 +503,7 @@
             "description": "A dependency is unavailable"
           }
         },
-        "summary": "Gateway can serve requests",
+        "summary": "The gateway can authenticate and serve requests",
         "tags": [
           "health"
         ]
@@ -393,7 +511,7 @@
     },
     "/v1/chat/completions": {
       "post": {
-        "description": "Forward a non-streaming chat completion to the development upstream.\n\n**Development only.** No authentication, routing, streaming or metering.\nThe `model` must be `tenax/auto`; it is mapped to the configured upstream model.",
+        "description": "Send a chat request to the model chosen for `model`.\n\n`model` is `tenax/auto`, `tenax/<task-class>` or an alias from `GET /v1/models`.\nParameters outside the documented subset are rejected, not ignored.",
         "operationId": "create_chat_completion_v1_chat_completions_post",
         "requestBody": {
           "content": {
@@ -412,9 +530,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ChatCompletionResponse"
                 }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Successful Response"
+            "description": "A chat completion, or with `stream: true` a `text/event-stream` of `chat.completion.chunk` events ending in `data: [DONE]`. A stream that fails after it began ends with a `data: {\"error\": ...}` event (code `STREAM_INTERRUPTED`) and no `[DONE]`."
           },
           "400": {
             "content": {
@@ -426,6 +549,26 @@
             },
             "description": "Invalid or unsupported request"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid API key"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The key may not call inference"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -436,6 +579,16 @@
             },
             "description": "Unknown model alias"
           },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request body too large"
+          },
           "502": {
             "content": {
               "application/json": {
@@ -444,7 +597,7 @@
                 }
               }
             },
-            "description": "The upstream rejected or returned garbage"
+            "description": "The upstream rejected the request"
           },
           "503": {
             "content": {
@@ -467,9 +620,50 @@
             "description": "The upstream timed out"
           }
         },
-        "summary": "Create a chat completion (development-only pass-through)",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create a chat completion",
         "tags": [
-          "chat (development only)"
+          "chat"
+        ]
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "operationId": "list_models_v1_models_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List the model aliases this key may use",
+        "tags": [
+          "models"
         ]
       }
     }

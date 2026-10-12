@@ -1,6 +1,6 @@
 # ADR 0009: The Phase 0 gateway endpoint is a development-only pass-through
 
-- Status: Accepted. Superseded by the Phase 1 hot path when that lands.
+- Status: Superseded. The Phase 1 gateway replaced the pass-through; see ADRs 0010 to 0013.
 - Date: 2026-10-12
 
 ## Context

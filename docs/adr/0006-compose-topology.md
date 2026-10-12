@@ -14,10 +14,17 @@ that `docker compose up` starts a healthy stack. Ports must be published on
 
 - **Services:** `web`, `gateway`, `control-api`, `postgres`, `redis` and
   `mock-llm`, each with a health check, plus a one-shot `migrate` job.
-  `worker` and `local-llm` are not defined: nothing in Phase 0 gives them work.
+  `worker` is not defined: nothing gives it work yet. `local-llm` is not defined
+  either: the gateway reaches the Ollama already installed on the developer's
+  machine instead of a 3.6 GB container (ADR 0011).
 - **Health checks** use `/health/ready` for the gateway and control API, so
   `depends_on: service_healthy` means "can serve". Images without curl use a
   one-line `python -c` or `node -e` probe.
+- **Seed.** `seed` (development only, ADR 0010) runs after `migrate`; the
+  gateway waits for it. It registers a synthetic org, project and key.
+- **Host access.** The gateway has `extra_hosts: host.docker.internal:host-gateway`
+  so it can reach an Ollama running on the developer's machine; the egress
+  allowlist (ADR 0011) still decides whether it may.
 - **Migrations** run in `migrate` (`alembic upgrade head`) using the control
   API image. `control-api` waits for it with `service_completed_successfully`
   and its readiness fails if the schema is not at head (ADR 0007).

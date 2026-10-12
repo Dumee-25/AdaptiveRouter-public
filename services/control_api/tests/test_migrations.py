@@ -1,16 +1,42 @@
 import io
+from pathlib import Path
 
+import pytest
 from alembic import command
+from alembic.autogenerate import compare_metadata
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from sqlalchemy import Engine, create_engine, inspect
 
+from app import models  # noqa: F401  (registers the tables)
+from app.db import Base
 from app.schema_state import ALEMBIC_INI, alembic_config
+
+TABLES = {"organizations", "projects", "virtual_api_keys"}
+
+
+def _config(url: str) -> Config:
+    config = alembic_config()
+    config.set_main_option("sqlalchemy.url", url)
+    return config
+
+
+@pytest.fixture
+def sqlite_url(tmp_path: Path) -> str:
+    return f"sqlite:///{(tmp_path / 'migrated.sqlite').as_posix()}"
+
+
+@pytest.fixture
+def migrated_engine(sqlite_url: str) -> Engine:
+    command.upgrade(_config(sqlite_url), "head")
+    return create_engine(sqlite_url)
 
 
 def test_there_is_exactly_one_head() -> None:
     script = ScriptDirectory.from_config(alembic_config())
 
-    assert script.get_heads() == ["0001"]
+    assert script.get_heads() == ["0002"]
 
 
 def test_upgrade_renders_offline_without_a_database() -> None:
@@ -22,5 +48,28 @@ def test_upgrade_renders_offline_without_a_database() -> None:
 
     sql = output.getvalue()
     assert "CREATE TABLE alembic_version" in sql
-    assert "INSERT INTO alembic_version" in sql
-    assert "'0001'" in sql
+    assert "CREATE TABLE virtual_api_keys" in sql
+    assert "JSONB" in sql  # the PostgreSQL variant is used
+    assert "'0002'" in sql
+
+
+def test_upgrade_creates_the_tables(migrated_engine: Engine) -> None:
+    assert set(inspect(migrated_engine).get_table_names()) >= TABLES
+
+
+def test_models_and_migrations_agree(migrated_engine: Engine) -> None:
+    # A column added to a model without a migration (or the reverse) shows up here.
+    with migrated_engine.connect() as connection:
+        diff = compare_metadata(MigrationContext.configure(connection), Base.metadata)
+
+    assert diff == []
+
+
+def test_downgrade_removes_only_the_tenancy_tables(sqlite_url: str) -> None:
+    config = _config(sqlite_url)
+    command.upgrade(config, "head")
+
+    command.downgrade(config, "0001")
+
+    tables = set(inspect(create_engine(sqlite_url)).get_table_names())
+    assert tables == {"alembic_version"}
