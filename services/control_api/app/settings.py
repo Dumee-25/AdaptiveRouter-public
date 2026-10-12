@@ -25,3 +25,38 @@ class Settings(BaseSettings):
     # The gateway's deployment catalog. Only the seed reads it, to check that a
     # policy refers to deployments that exist; the gateway owns its format.
     deployments_file: Path | None = None
+
+    # --- management-plane sign-in (SPEC.md section 11.2) ------------------------------------
+    # Browser origins allowed to make cookie-authenticated changes (comma separated).
+    # The web app's server relays the browser's Origin header; a request that carries
+    # another one is refused, in addition to the CSRF token check.
+    web_origins: str = "http://127.0.0.1:13000,http://localhost:13000"
+    session_ttl_seconds: int = Field(default=12 * 3600, ge=60)
+    # Whether anyone may create an account. On by default in development only.
+    signup_enabled: bool | None = None
+    # The Secure cookie attribute. On everywhere except development.
+    secure_cookies: bool | None = None
+    password_min_length: int = Field(default=12, ge=8)
+    # After this many consecutive failures an account refuses sign-in for a while.
+    login_max_failures: int = Field(default=10, ge=1)
+    login_lock_seconds: int = Field(default=900, ge=1)
+    # argon2id cost (the library's recommended low-memory profile). Tests lower it.
+    argon2_time_cost: int = Field(default=3, ge=1)
+    argon2_memory_kib: int = Field(default=65536, ge=8)
+    argon2_parallelism: int = Field(default=4, ge=1)
+
+    @property
+    def signup_allowed(self) -> bool:
+        if self.signup_enabled is not None:
+            return self.signup_enabled
+        return self.app_env == "development"
+
+    @property
+    def cookies_secure(self) -> bool:
+        if self.secure_cookies is not None:
+            return self.secure_cookies
+        return self.app_env != "development"
+
+    @property
+    def allowed_origins(self) -> frozenset[str]:
+        return frozenset(o.strip().rstrip("/") for o in self.web_origins.split(",") if o.strip())

@@ -1,29 +1,71 @@
 """Tenax control API: ASGI entry point (``uvicorn app.main:app``).
 
-Phase 0 has health endpoints only. The management API (``/api/v1/...``,
-SPEC.md section 11) arrives with the phases that back it with real tables.
+The management plane (SPEC.md section 11): sign-in, organizations and their
+members, projects, and the Connect resources that follow. Every route except
+sign-up, sign-in and health needs a session, and every resource is reached
+through the organization that owns it.
 """
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import FastAPI
 from sqlalchemy import Engine
 
 from app.api import health
+from app.api.v1 import auth, organizations, projects
 from app.db import create_db_engine
+from app.errors import register_exception_handlers
+from app.identity.passwords import PasswordService
+from app.request_id import RequestIdMiddleware
 from app.settings import Settings
 
-API_VERSION = "0.1.0"
+API_VERSION = "0.2.0"
 
 
-def create_app(settings: Settings | None = None, *, engine: Engine | None = None) -> FastAPI:
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _document_error_envelope_only(app: FastAPI) -> None:
+    """Drop FastAPI's automatic 422 documentation.
+
+    Validation failures use the 400 error envelope (SPEC.md section 11.2), which
+    each route documents itself. Leaving FastAPI's own 422 entry would publish a
+    contract this API does not honour.
+    """
+    generate = app.openapi
+
+    def openapi() -> dict[str, Any]:
+        if app.openapi_schema is None:
+            schema = generate()
+            for path_item in schema.get("paths", {}).values():
+                for operation in path_item.values():
+                    responses = operation.get("responses", {})
+                    if responses.get("422", {}).get("description") == "Validation Error":
+                        responses.pop("422")
+            schemas = schema.get("components", {}).get("schemas", {})
+            schemas.pop("HTTPValidationError", None)
+            schemas.pop("ValidationError", None)
+        return app.openapi_schema or {}
+
+    app.openapi = openapi  # type: ignore[method-assign]
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    engine: Engine | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> FastAPI:
     """Build the application.
 
     Settings and the engine are resolved at startup, not at import, so the
-    OpenAPI document can be generated without a database URL. ``engine`` lets
-    tests supply their own.
+    OpenAPI document can be generated without a database URL. ``engine`` and
+    ``clock`` let tests supply their own.
     """
 
     @asynccontextmanager
@@ -31,14 +73,23 @@ def create_app(settings: Settings | None = None, *, engine: Engine | None = None
         logging.basicConfig(
             level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
         )
+        resolved = settings or (
+            Settings() if engine is None else Settings(database_url=str(engine.url))
+        )
         db_engine = engine
         if db_engine is None:
-            resolved = settings or Settings()  # DATABASE_URL is required, from the environment
             db_engine = create_db_engine(
                 resolved.database_url,
                 connect_timeout_seconds=resolved.database_connect_timeout_seconds,
             )
         app.state.engine = db_engine
+        app.state.settings = resolved
+        app.state.clock = clock or _utc_now
+        app.state.passwords = PasswordService(
+            time_cost=resolved.argon2_time_cost,
+            memory_kib=resolved.argon2_memory_kib,
+            parallelism=resolved.argon2_parallelism,
+        )
         try:
             yield
         finally:
@@ -49,12 +100,20 @@ def create_app(settings: Settings | None = None, *, engine: Engine | None = None
         title="Tenax Control API",
         version=API_VERSION,
         description=(
-            "Tenax management plane. **Phase 0 build:** health endpoints only; "
-            "the management API arrives in later phases."
+            "Tenax management plane. Sign in with `POST /api/v1/auth/login`; changes made "
+            "with the session cookie must send the CSRF token in `x-csrf-token`. A resource "
+            "of another organization is reported as not found."
         ),
         lifespan=lifespan,
     )
+    # Added first, so it runs inside the request-id middleware (which is outermost).
+    app.add_middleware(RequestIdMiddleware)
+    register_exception_handlers(app)
+    _document_error_envelope_only(app)
     app.include_router(health.router)
+    app.include_router(auth.router)
+    app.include_router(organizations.router)
+    app.include_router(projects.router)
     return app
 
 

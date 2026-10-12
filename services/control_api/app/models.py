@@ -1,12 +1,12 @@
-"""Tenancy and virtual API key tables (SPEC.md section 12.1).
+"""The control API's tables (SPEC.md section 12.1).
 
-Only the tables Phase 1 uses. Every tenant-owned row carries ``org_id`` and
-``project_id`` so later phases add isolation without a schema rewrite. The
-migration (``migrations/versions/0002_tenancy_and_keys.py``) is the source of
-truth; a test checks these models and the migrations agree.
+Only the tables a phase uses. Every tenant-owned row carries ``org_id`` and
+``project_id`` so isolation is a query predicate and a foreign key, not a
+rewrite. The migrations under ``migrations/versions`` are the source of truth; a
+test checks these models and the migrations agree.
 
-The gateway reads ``virtual_api_keys`` and ``projects`` with its own minimal
-table definitions (``services/gateway/app/auth/tables.py``).
+The gateway reads some of these tables with its own minimal table definitions
+(``services/gateway/app/auth/tables.py`` and ``app/routing/tables.py``).
 """
 
 import uuid
@@ -359,3 +359,62 @@ class ShadowDecision(Base):
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.func.now()
     )
+
+
+# --- identity (Phase 3) ---------------------------------------------------------------------
+
+
+class User(Base):
+    """A person who signs in to the management plane. Not a gateway caller: those are keys."""
+
+    __tablename__ = "users"
+    __table_args__ = (sa.CheckConstraint("status IN ('active', 'disabled')", name="status_valid"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    # Stored lower-cased; unique across the platform.
+    email: Mapped[str] = mapped_column(sa.String(320), unique=True)
+    # An argon2id hash, never the password.
+    password_hash: Mapped[str] = mapped_column(sa.String(255))
+    display_name: Mapped[str | None] = mapped_column(sa.String(200), nullable=True)
+    status: Mapped[str] = mapped_column(sa.String(20), default="active")
+    # Consecutive failed sign-ins, and the time until which sign-in is refused.
+    failed_login_count: Mapped[int] = mapped_column(sa.Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class OrganizationMembership(Base):
+    """Which role a user holds in an organization. Authorization starts here (SPEC.md 13.1)."""
+
+    __tablename__ = "organization_memberships"
+    __table_args__ = (
+        sa.UniqueConstraint("org_id", "user_id", name="uq_organization_memberships_org_id_user_id"),
+        sa.CheckConstraint(
+            "role IN ('owner', 'admin', 'engineer', 'analyst', 'viewer')", name="role_valid"
+        ),
+        sa.Index("ix_organization_memberships_user_id", "user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.ForeignKey("organizations.id"))
+    user_id: Mapped[uuid.UUID] = mapped_column(sa.ForeignKey("users.id"))
+    role: Mapped[str] = mapped_column(sa.String(20))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class UserSession(Base):
+    """A management-plane sign-in. The cookie holds a random token; only its hash is stored."""
+
+    __tablename__ = "sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(sa.ForeignKey("users.id"))
+    token_hash: Mapped[str] = mapped_column(sa.String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
