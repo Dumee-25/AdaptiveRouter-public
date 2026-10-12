@@ -65,6 +65,15 @@ class VaultError(Exception):
     """
 
 
+def credential_context(org_id: object, provider_account_id: object) -> str:
+    """What a sealed credential is bound to: it opens only for this organization and account.
+
+    Both services use this one definition, so what the control API seals the
+    gateway can open, and a blob copied to another row never will.
+    """
+    return f"{org_id}:{provider_account_id}"
+
+
 # --- key material ---------------------------------------------------------------------
 
 

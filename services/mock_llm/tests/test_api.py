@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import scenarios
-from app.main import app
+from app.main import app, create_app, fingerprint
 from app.scenarios import FIXED_CONTENT, FIXED_ID, stream_events
 from app.schemas import ChatCompletionRequest
 from app.stats import STATS
@@ -207,3 +207,61 @@ def test_stats_endpoint_and_reset() -> None:
     assert stats["streams_completed"] == 1
 
     assert client.post("/_mock/reset").json()["requests_total"] == 0
+
+
+# --- provider-style key checking (MOCK_ACCEPTED_API_KEYS) ------------------------------------
+
+
+def keyed_client(*keys: str) -> TestClient:
+    return TestClient(create_app(accepted_api_keys=keys))
+
+
+def test_without_configured_keys_any_request_is_accepted() -> None:
+    response = client.post("/v1/chat/completions", json=request_for("mock-llm-1"))
+
+    assert response.status_code == 200
+    assert client.get("/_mock/credentials").json() == {}  # nothing to tell apart
+
+
+def test_a_keyed_mock_refuses_a_missing_or_wrong_key_like_a_provider() -> None:
+    keyed = keyed_client("good-key")
+
+    missing = keyed.post("/v1/chat/completions", json=request_for("mock-llm-1"))
+    wrong = keyed.post(
+        "/v1/chat/completions",
+        json=request_for("mock-llm-1"),
+        headers={"Authorization": "Bearer bad-key"},
+    )
+    not_bearer = keyed.post(
+        "/v1/chat/completions",
+        json=request_for("mock-llm-1"),
+        headers={"Authorization": "Basic good-key"},
+    )
+
+    for response in (missing, wrong, not_bearer):
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "invalid_api_key"
+    assert STATS.unauthorized_total == 3
+
+
+def test_a_keyed_mock_serves_an_accepted_key_and_records_only_its_fingerprint() -> None:
+    keyed = keyed_client("first-key", "second-key")
+
+    for key in ("first-key", "second-key", "second-key"):
+        response = keyed.post(
+            "/v1/chat/completions",
+            json=request_for("mock-llm-1"),
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        assert response.status_code == 200
+
+    seen = keyed.get("/_mock/credentials").json()
+    assert seen == {fingerprint("first-key"): 1, fingerprint("second-key"): 2}
+    assert "first-key" not in json.dumps(seen)  # a label, never the key
+    assert keyed.get("/_mock/stats").json()["unauthorized_total"] == 0
+
+
+def test_the_fingerprint_is_stable_and_short() -> None:
+    assert fingerprint("k") == fingerprint("k")
+    assert fingerprint("k") != fingerprint("l")
+    assert len(fingerprint("k")) == 16

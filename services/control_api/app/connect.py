@@ -16,7 +16,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from tenax_security.vault import CredentialSealer
+from tenax_security.vault import CredentialSealer, credential_context
 
 from app.models import (
     AliasDeployment,
@@ -33,11 +33,6 @@ _MIN_SECRET_FOR_HINT = 12
 
 
 # --- credentials --------------------------------------------------------------------------
-
-
-def credential_context(org_id: UUID, provider_account_id: UUID) -> str:
-    """What a sealed credential is bound to: it opens only for this organization and account."""
-    return f"{org_id}:{provider_account_id}"
 
 
 @dataclass(frozen=True, slots=True)

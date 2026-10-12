@@ -11,6 +11,7 @@ recorded too, without any upstream call (observe mode, SPEC.md section 7.10).
 
 import logging
 import time
+from dataclasses import replace
 from typing import Annotated
 from uuid import UUID
 
@@ -18,13 +19,14 @@ from adaptive_router import Decision, PolicyConfigurationError, decide
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.responses import Response
+from tenax_security.vault import CredentialOpener, VaultError, credential_context
 
 from app.auth.dependency import AuthContext, authenticate
-from app.catalog import Catalog
 from app.errors import ErrorCode, ErrorResponse, GatewayError
 from app.execution import dispatcher, stream
 from app.providers.base import (
     ChatRequest,
+    Deployment,
     Message,
     ProviderAdapter,
     ProviderError,
@@ -33,7 +35,12 @@ from app.providers.base import (
     UsageSource,
 )
 from app.request_id import get_request_id
-from app.request_validation.aliases import TASK_CLASS_HEADER, ResolvedModel, resolve_model
+from app.request_validation.aliases import (
+    TASK_CLASS_HEADER,
+    ResolvedModel,
+    bind_alias,
+    parse_model,
+)
 from app.routing.recorder import (
     DecisionRecorder,
     OutputObservation,
@@ -122,12 +129,40 @@ def _route_headers(
     return headers
 
 
+def _with_credential(opener: CredentialOpener, deployment: Deployment) -> Deployment:
+    """The deployment with its credential opened, for this call only.
+
+    Opened at the moment of use and never cached on the catalog or logged. A
+    credential that cannot be opened (a key was rotated out, or the row was
+    tampered with) is a configuration fault, not the caller's, and is reported
+    without any detail.
+    """
+    if deployment.sealed_credential is None:
+        return deployment
+    if deployment.org_id is None or deployment.provider_account_id is None:
+        raise GatewayError(ErrorCode.INTERNAL_ERROR, "The provider credential could not be used.")
+    try:
+        secret = opener.open(
+            deployment.sealed_credential,
+            context=credential_context(deployment.org_id, deployment.provider_account_id),
+        )
+    except VaultError:
+        logger.error(
+            "the credential of provider account %s could not be opened",
+            deployment.provider_account_id,
+        )
+        raise GatewayError(
+            ErrorCode.INTERNAL_ERROR, "The provider credential could not be used."
+        ) from None
+    return replace(deployment, api_key=secret)
+
+
 def _observe_output(
     recorder: DecisionRecorder,
     *,
     auth: AuthContext,
     task_class: str,
-    alias: str,
+    deployment_id: UUID | None,
     usage: Usage | None,
 ) -> None:
     """Feed the output-token rolling average (SPEC.md section 7.4).
@@ -135,7 +170,7 @@ def _observe_output(
     Only provider-reported usage counts. Estimated or unknown usage, which is
     what an interrupted stream leaves, is not a measurement.
     """
-    if usage is None or usage.source is not UsageSource.REPORTED:
+    if deployment_id is None or usage is None or usage.source is not UsageSource.REPORTED:
         return
     if usage.completion_tokens is None or usage.completion_tokens < 0:
         return
@@ -144,14 +179,20 @@ def _observe_output(
             org_id=auth.org_id,
             project_id=auth.project_id,
             task_class=task_class,
-            alias=alias,
+            deployment_id=deployment_id,
             output_tokens=usage.completion_tokens,
         )
     )
 
 
 def _served_record(
-    decision: Decision, *, route_id: UUID, request_id: str, auth: AuthContext, policy: PolicyRef
+    decision: Decision,
+    *,
+    route_id: UUID,
+    request_id: str,
+    auth: AuthContext,
+    policy: PolicyRef,
+    deployment_id: UUID | None,
 ) -> ServedDecision:
     explanation = decision.to_dict(policy_version=policy.version)
     return ServedDecision(
@@ -163,6 +204,7 @@ def _served_record(
         task_class=decision.task_class,
         strategy=decision.strategy,
         selected_alias=decision.selected,
+        selected_deployment_id=deployment_id,
         reason=decision.selection_reason,
         schema_version=decision.schema_version,
         explanation=explanation,
@@ -242,8 +284,8 @@ async def create_chat_completion(
     started = time.monotonic()
     request_id = get_request_id(request)
     settings: Settings = request.app.state.settings
-    catalog: Catalog = request.app.state.catalog
     routing: RoutingService = request.app.state.routing
+    opener: CredentialOpener = request.app.state.opener
     recorder: DecisionRecorder = request.app.state.recorder
 
     if body.stream_options is not None and not body.stream:
@@ -252,13 +294,19 @@ async def create_chat_completion(
         )
     policy_name = policy_name_from_header(request.headers.get(POLICY_HEADER))
 
-    resolved = resolve_model(
+    parsed = parse_model(
         body.model,
         header_task_class=request.headers.get(TASK_CLASS_HEADER),
         project_task_classes=auth.task_classes,
-        catalog=catalog,
     )
     chat = _to_chat_request(body)
+
+    # The project's catalog, the policy in force and the evidence, read together.
+    snapshot = await routing.snapshot(
+        auth.project_id, policy_name=policy_name, task_class=parsed.task_class
+    )
+    catalog = snapshot.catalog
+    resolved = bind_alias(parsed, catalog)  # an unknown explicit alias is a 404 here
 
     # A caller who named a deployment is told plainly when it cannot do what they
     # asked (a capability error), rather than being given a policy verdict.
@@ -272,9 +320,6 @@ async def create_chat_completion(
                 f"The model alias {resolved.requested!r} does not support {exc.feature}.",
             ) from exc
 
-    snapshot = await routing.snapshot(
-        auth.project_id, policy_name=policy_name, task_class=resolved.task_class
-    )
     served_policy = snapshot.served
     if served_policy is None:  # snapshot() raises POLICY_NOT_FOUND; this is belt and braces
         raise GatewayError(ErrorCode.POLICY_NOT_FOUND, "No routing policy applies to this request.")
@@ -284,16 +329,25 @@ async def create_chat_completion(
         chat, task_class=resolved.task_class, explicit_alias=named.alias if named else None
     )
     try:
-        decision = decide(routing.inputs(snapshot, served_policy, features, catalog.candidates))
+        decision = decide(routing.inputs(snapshot, served_policy, features))
     except PolicyConfigurationError as exc:
         logger.error("policy %s@%s is not usable: %s", policy.name, policy.version, exc)
         raise GatewayError(
             ErrorCode.INTERNAL_ERROR, "The routing policy could not be applied."
         ) from exc
 
+    selected_deployment = catalog.get(decision.selected) if decision.selected else None
+    selected_id = selected_deployment.deployment_id if selected_deployment else None
     route_id = new_route_id()
     recorder.submit(
-        _served_record(decision, route_id=route_id, request_id=request_id, auth=auth, policy=policy)
+        _served_record(
+            decision,
+            route_id=route_id,
+            request_id=request_id,
+            auth=auth,
+            policy=policy,
+            deployment_id=selected_id,
+        )
     )
     # Observe mode: what the shadow policy would have chosen, from this same
     # snapshot. It is computed and stored off this request, and a request that
@@ -306,10 +360,14 @@ async def create_chat_completion(
                 org_id=auth.org_id,
                 project_id=auth.project_id,
                 served_alias=decision.selected,
+                served_deployment_id=selected_id,
                 policy=snapshot.shadow.ref,
-                inputs=routing.inputs(
-                    snapshot, snapshot.shadow, shadow_features, catalog.candidates
-                ),
+                inputs=routing.inputs(snapshot, snapshot.shadow, shadow_features),
+                deployment_ids={
+                    d.alias: d.deployment_id
+                    for d in catalog.deployments
+                    if d.deployment_id is not None
+                },
             )
         )
 
@@ -342,7 +400,9 @@ async def create_chat_completion(
             ErrorCode.UNSUPPORTED_FEATURE,
             f"The model alias {deployment.alias!r} does not support {exc.feature}.",
         ) from exc
-    prepared = adapter.prepare_request(chat, deployment)
+    # Opened only now, for this one call (SPEC.md section 13.2).
+    callable_deployment = _with_credential(opener, deployment)
+    prepared = adapter.prepare_request(chat, callable_deployment)
 
     candidate = catalog.candidates.get(deployment.alias)
     headers = _route_headers(
@@ -378,7 +438,7 @@ async def create_chat_completion(
 
     if not chat.stream:
         try:
-            result = await dispatcher.complete(adapter, deployment, prepared)
+            result = await dispatcher.complete(adapter, callable_deployment, prepared)
         except ProviderError as exc:
             log(streamed=False, outcome=str(exc.kind), detail=exc.detail)
             raise dispatcher.to_gateway_error(exc) from exc
@@ -386,14 +446,14 @@ async def create_chat_completion(
             recorder,
             auth=auth,
             task_class=resolved.task_class,
-            alias=deployment.alias,
+            deployment_id=deployment.deployment_id,
             usage=result.usage,
         )
         log(streamed=False, outcome="ok", usage=result.usage.source.value)
         return JSONResponse(result.payload, headers=headers)
 
     try:
-        first, events = await stream.open_stream(adapter, deployment, prepared)
+        first, events = await stream.open_stream(adapter, callable_deployment, prepared)
     except ProviderError as exc:
         log(streamed=True, outcome=str(exc.kind), detail=exc.detail)
         raise dispatcher.to_gateway_error(exc) from exc
@@ -406,7 +466,7 @@ async def create_chat_completion(
                 recorder,
                 auth=auth,
                 task_class=resolved.task_class,
-                alias=deployment.alias,
+                deployment_id=deployment.deployment_id,
                 usage=outcome.usage,
             )
         elif outcome.client_disconnected:

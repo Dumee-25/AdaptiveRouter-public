@@ -6,9 +6,9 @@ from uuid import UUID
 import pytest
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
-from tenax_security.vault import CredentialOpener, VaultError
+from tenax_security.vault import CredentialOpener, VaultError, credential_context
 
-from app.connect import ProbeResult, credential_context
+from app.connect import ProbeResult
 from app.models import (
     AuditEvent,
     CapabilityProfile,

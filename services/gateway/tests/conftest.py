@@ -26,15 +26,19 @@ from adaptive_router import (
     CapabilityProfile,
     EvaluationSetInfo,
     LatencyPrior,
-    OutputTokenStats,
     PolicyDocument,
-    QualityResult,
     RateCard,
     document_hash,
     parse_policy,
 )
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from tenax_security.vault import (
+    CredentialOpener,
+    CredentialSealer,
+    opener_from_config,
+    sealer_from_config,
+)
 from tenax_security.virtual_keys import hash_key
 
 from app.auth.store import KeyRecord
@@ -42,7 +46,13 @@ from app.catalog import Catalog
 from app.main import create_app
 from app.providers.base import Capabilities, Deployment
 from app.routing.recorder import OutputObservation, ServedDecision, ShadowDecisionRecord
-from app.routing.snapshot import LoadedPolicy, PolicyRef, RoutingSnapshot
+from app.routing.snapshot import (
+    LoadedPolicy,
+    OutputStatsRecord,
+    PolicyRef,
+    QualityRecord,
+    RoutingSnapshot,
+)
 from app.settings import Settings
 
 SyncHandler = Callable[[httpx2.Request], httpx2.Response]
@@ -55,6 +65,7 @@ AUTH = {"Authorization": f"Bearer {DEV_KEY}"}
 ORG_ID = uuid.UUID(int=1)
 PROJECT_ID = uuid.UUID(int=2)
 KEY_ID = uuid.UUID(int=3)
+DEV_ENCRYPTION_KEY = "gateway-test-placeholder"
 
 UPSTREAM_COMPLETION: dict[str, Any] = {
     "id": "chatcmpl-test-1",
@@ -118,6 +129,18 @@ class FakeKeyStore:
         return self.healthy
 
 
+_IDS = uuid.UUID(int=0xDEC1DE)
+
+
+def deployment_id_for(alias: str) -> uuid.UUID:
+    """A stable id per test alias, so evidence recorded for it can be addressed."""
+    return uuid.uuid5(_IDS, f"deployment/{alias}")
+
+
+def account_id_for(alias: str) -> uuid.UUID:
+    return uuid.uuid5(_IDS, f"account/{alias}")
+
+
 def make_deployment(alias: str = "mock-ok", **overrides: Any) -> Deployment:
     base = Deployment(
         alias=alias,
@@ -129,8 +152,39 @@ def make_deployment(alias: str = "mock-ok", **overrides: Any) -> Deployment:
         first_byte_timeout_seconds=2,
         stream_idle_timeout_seconds=2,
         request_deadline_seconds=5,
+        deployment_id=deployment_id_for(alias),
+        org_id=ORG_ID,
+        provider_account_id=account_id_for(alias),
     )
     return replace(base, **overrides)
+
+
+@pytest.fixture(scope="session")
+def sealer() -> CredentialSealer:
+    return sealer_from_config(
+        public_keys_json=None,
+        active_key_id=None,
+        dev_secret=DEV_ENCRYPTION_KEY,
+        allow_dev_key=True,
+    )
+
+
+@pytest.fixture(scope="session")
+def opener() -> CredentialOpener:
+    return opener_from_config(
+        private_keys_json=None, dev_secret=DEV_ENCRYPTION_KEY, allow_dev_key=True
+    )
+
+
+def sealed_for(sealer: CredentialSealer, deployment: Deployment, secret: str) -> bytes:
+    """What the control API would have stored for this deployment's account."""
+    from tenax_security.vault import credential_context
+
+    assert deployment.org_id is not None
+    assert deployment.provider_account_id is not None
+    return sealer.seal(
+        secret, context=credential_context(deployment.org_id, deployment.provider_account_id)
+    )
 
 
 def candidate_for(deployment: Deployment, **overrides: Any) -> Candidate:
@@ -232,21 +286,28 @@ class FakeRoutingStore:
         self,
         default: PolicyDocument | None,
         *,
+        catalog: Catalog | None = None,
         named: Mapping[str, PolicyDocument] | None = None,
         shadow: PolicyDocument | None = None,
         evaluation_sets: Mapping[str, EvaluationSetInfo] | None = None,
-        quality_results: Collection[QualityResult] = (),
-        output_stats: OutputTokenStats | None = None,
+        quality_results: Collection[QualityRecord] = (),
+        output_stats: OutputStatsRecord | None = None,
     ) -> None:
         self.default = default
+        self.catalog_value = catalog if catalog is not None else Catalog()
         self.named = dict(named or {})
         self.shadow = shadow
         self.evaluation_sets = dict(evaluation_sets or {})
         self.quality_results = tuple(quality_results)
-        self.output_stats = output_stats or OutputTokenStats()
+        self.output_stats = output_stats or OutputStatsRecord()
         self.fail = False
         self.healthy = True
         self.requests: list[tuple[uuid.UUID, str | None, str]] = []
+
+    async def catalog(self, project_id: uuid.UUID) -> Catalog:
+        if self.fail:
+            raise ConnectionError("database is down")
+        return self.catalog_value
 
     async def snapshot(
         self, project_id: uuid.UUID, *, policy_name: str | None, task_class: str
@@ -257,6 +318,7 @@ class FakeRoutingStore:
         document = self.named.get(policy_name) if policy_name else self.default
         sets = {n: s for n, s in self.evaluation_sets.items() if s.task_class == task_class}
         return RoutingSnapshot(
+            catalog=self.catalog_value,
             served=None if document is None else loaded(document),
             shadow=None if self.shadow is None else loaded(self.shadow),
             evaluation_sets=sets,
@@ -370,13 +432,28 @@ def writer() -> RecordingWriter:
     return RecordingWriter()
 
 
+def _routing_for(catalog: Catalog | None, routing: FakeRoutingStore | None) -> FakeRoutingStore:
+    """The routing state for a test: the given store, carrying the given catalog."""
+    if routing is None:
+        return default_routing_store(catalog or make_catalog())
+    if catalog is not None:
+        routing.catalog_value = catalog
+    elif not routing.catalog_value.deployments:
+        routing.catalog_value = make_catalog()
+    return routing
+
+
 def default_routing_store(catalog: Catalog) -> FakeRoutingStore:
     """A policy that routes to the catalog's first deployment, as before routing existed."""
-    return FakeRoutingStore(policy_document([d.alias for d in catalog.deployments]))
+    return FakeRoutingStore(
+        policy_document([d.alias for d in catalog.deployments]), catalog=catalog
+    )
 
 
 @pytest.fixture
-def gateway(key_store: FakeKeyStore, writer: RecordingWriter) -> Iterator[GatewayFactory]:
+def gateway(
+    key_store: FakeKeyStore, writer: RecordingWriter, opener: CredentialOpener
+) -> Iterator[GatewayFactory]:
     """Build a started gateway whose upstream is answered by ``handler``.
 
     The routing state is ``routing`` if given, otherwise a ``priority`` policy over
@@ -392,13 +469,13 @@ def gateway(key_store: FakeKeyStore, writer: RecordingWriter) -> Iterator[Gatewa
         routing: FakeRoutingStore | None = None,
         **settings: Any,
     ) -> TestClient:
-        chosen = catalog or make_catalog()
+        routing_store = _routing_for(catalog, routing)
         app = create_app(
             Settings(**settings),
-            catalog=chosen,
             key_store=store or key_store,
-            routing_store=routing or default_routing_store(chosen),
+            routing_store=routing_store,
             decision_writer=writer,
+            opener=opener,
             upstream_transport=httpx2.MockTransport(handler),
         )
         client = TestClient(app, raise_server_exceptions=False)
@@ -510,7 +587,7 @@ def sse_events(body: bytes) -> list[str]:
 
 @pytest.fixture
 async def running_app(
-    key_store: FakeKeyStore, writer: RecordingWriter
+    key_store: FakeKeyStore, writer: RecordingWriter, opener: CredentialOpener
 ) -> AsyncIterator[Callable[..., FastAPI]]:
     """A factory for apps that are started (lifespan run) inside the test's event loop."""
     stack: list[Any] = []
@@ -523,13 +600,12 @@ async def running_app(
         routing: FakeRoutingStore | None = None,
         **settings: Any,
     ) -> FastAPI:
-        chosen = catalog or make_catalog()
         app = create_app(
             Settings(**settings),
-            catalog=chosen,
             key_store=store or key_store,
-            routing_store=routing or default_routing_store(chosen),
+            routing_store=_routing_for(catalog, routing),
             decision_writer=writer,
+            opener=opener,
             upstream_transport=httpx2.MockTransport(handler),
         )
         context = app.router.lifespan_context(app)

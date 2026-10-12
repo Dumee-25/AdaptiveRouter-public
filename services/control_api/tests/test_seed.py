@@ -10,13 +10,13 @@ from tenax_security.vault import (
     CredentialOpener,
     CredentialSealer,
     VaultError,
+    credential_context,
     opener_from_config,
     sealer_from_config,
 )
 from tenax_security.virtual_keys import hash_key
 
 from app import policies
-from app.connect import credential_context
 from app.identity.passwords import PasswordService
 from app.models import (
     AliasDeployment,

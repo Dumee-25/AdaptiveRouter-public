@@ -15,14 +15,21 @@ than *choosing*:
 import asyncio
 import logging
 import re
-from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID
 
-from adaptive_router import Candidate, Decision, PolicyDocument, RoutingInputs, RoutingRequest
+from adaptive_router import (
+    Decision,
+    OutputTokenStats,
+    PolicyDocument,
+    QualityResult,
+    RoutingInputs,
+    RoutingRequest,
+)
 from adaptive_router.policies import NAME_PATTERN
 
+from app.catalog import Catalog
 from app.errors import ErrorCode, GatewayError
 from app.providers.base import ChatRequest, Deployment
 from app.routing.snapshot import LoadedPolicy, RoutingSnapshot
@@ -124,20 +131,63 @@ class RoutingService:
             raise GatewayError(ErrorCode.POLICY_NOT_FOUND, message)
         return snapshot
 
+    async def catalog(self, project_id: UUID) -> Catalog:
+        """The project's catalog alone, with the same fail-closed behaviour."""
+        try:
+            async with asyncio.timeout(self._timeout):
+                return await self._store.catalog(project_id)
+        except Exception as exc:
+            logger.error("catalog unavailable (%s)", type(exc).__name__)
+            raise GatewayError(
+                ErrorCode.INTERNAL_ERROR,
+                "Routing is temporarily unavailable.",
+                http_status=503,
+                retryable=True,
+            ) from exc
+
     @staticmethod
     def inputs(
-        snapshot: RoutingSnapshot,
-        policy: LoadedPolicy,
-        request: RoutingRequest,
-        candidates: Mapping[str, Candidate],
+        snapshot: RoutingSnapshot, policy: LoadedPolicy, request: RoutingRequest
     ) -> RoutingInputs:
+        """The engine's inputs: the snapshot's evidence mapped onto the catalog's aliases.
+
+        Evidence is stored per deployment. An alias that points at a deployment
+        inherits that deployment's results and averages; one that points
+        elsewhere does not.
+        """
+        aliases_of: dict[UUID, list[str]] = {}
+        for deployment in snapshot.catalog.deployments:
+            if deployment.deployment_id is not None:
+                aliases_of.setdefault(deployment.deployment_id, []).append(deployment.alias)
+
+        results = tuple(
+            QualityResult(
+                evaluation_set=record.evaluation_set,
+                evaluation_set_version=record.evaluation_set_version,
+                deployment_alias=alias,
+                capability_version=record.capability_version,
+                sample_count=record.sample_count,
+                pass_rate=record.pass_rate,
+                evaluated_at=record.evaluated_at,
+            )
+            for record in snapshot.quality_results
+            for alias in aliases_of.get(record.deployment_id, ())
+        )
+        stats = OutputTokenStats(
+            by_deployment={
+                alias: stat
+                for deployment_id, stat in snapshot.output_stats.by_deployment.items()
+                for alias in aliases_of.get(deployment_id, ())
+            },
+            task_class=snapshot.output_stats.task_class,
+        )
         return RoutingInputs(
             request=request,
             policy=policy.document,
-            candidates=candidates,
+            candidates=snapshot.catalog.candidates,
             evaluation_sets=snapshot.evaluation_sets,
-            quality_results=snapshot.quality_results,
-            output_stats=snapshot.output_stats,
+            quality_results=results,
+            output_stats=stats,
         )
 
 

@@ -20,6 +20,7 @@ Three kinds of item:
 import asyncio
 import contextlib
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -32,7 +33,12 @@ from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.routing.snapshot import PolicyRef
-from app.routing.tables import output_token_stats, routing_decisions, shadow_decisions
+from app.routing.tables import (
+    AGGREGATE_DEPLOYMENT_ID,
+    output_token_stats,
+    routing_decisions,
+    shadow_decisions,
+)
 
 logger = logging.getLogger("tenax.gateway.recorder")
 
@@ -51,6 +57,8 @@ class ServedDecision:
     task_class: str
     strategy: str
     selected_alias: str | None
+    # The deployment the alias resolved to at decision time (a record, not a reference).
+    selected_deployment_id: UUID | None
     reason: str
     schema_version: int
     # Decision.to_dict(): every number the engine computed, as of decision time.
@@ -65,8 +73,11 @@ class ShadowEvaluation:
     org_id: UUID
     project_id: UUID
     served_alias: str | None
+    served_deployment_id: UUID | None
     policy: PolicyRef
     inputs: RoutingInputs
+    # alias -> the deployment each resolved to in the snapshot, to record which was meant.
+    deployment_ids: Mapping[str, UUID]
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +87,9 @@ class ShadowDecisionRecord:
     project_id: UUID
     shadow_policy_version_id: UUID
     would_select_alias: str | None
+    would_select_deployment_id: UUID | None
     served_alias: str | None
+    served_deployment_id: UUID | None
     explanation: dict[str, Any]
     # Estimates for the shadow route, which was never executed.
     estimated_cost_usd: Decimal | None
@@ -89,7 +102,8 @@ class OutputObservation:
     org_id: UUID
     project_id: UUID
     task_class: str
-    alias: str
+    # The deployment that produced the output: evidence follows the model, not its alias.
+    deployment_id: UUID
     output_tokens: int
 
 
@@ -182,7 +196,11 @@ class DecisionRecorder:
                     project_id=item.project_id,
                     shadow_policy_version_id=item.policy.version_id,
                     would_select_alias=decision.selected,
+                    would_select_deployment_id=(
+                        item.deployment_ids.get(decision.selected) if decision.selected else None
+                    ),
                     served_alias=item.served_alias,
+                    served_deployment_id=item.served_deployment_id,
                     explanation=decision.to_dict(policy_version=item.policy.version),
                     estimated_cost_usd=None if selected is None else selected.estimated_cost_usd,
                     predicted_latency_ms=None
@@ -213,6 +231,7 @@ class SqlDecisionWriter:
                     task_class=record.task_class,
                     strategy=record.strategy,
                     selected_alias=record.selected_alias,
+                    selected_deployment_id=record.selected_deployment_id,
                     reason=record.reason,
                     schema_version=record.schema_version,
                     candidate_snapshot=record.explanation,
@@ -232,7 +251,9 @@ class SqlDecisionWriter:
                     project_id=record.project_id,
                     shadow_policy_version_id=record.shadow_policy_version_id,
                     would_select_alias=record.would_select_alias,
+                    would_select_deployment_id=record.would_select_deployment_id,
                     served_alias=record.served_alias,
+                    served_deployment_id=record.served_deployment_id,
                     candidate_snapshot=record.explanation,
                     estimated_cost_usd=record.estimated_cost_usd,
                     predicted_latency_ms=record.predicted_latency_ms,
@@ -247,12 +268,12 @@ class SqlDecisionWriter:
         now = datetime.now(UTC)
 
         async with self._engine.begin() as connection:
-            # The task-class aggregate ("") and the deployment's own row.
-            for alias in ("", observation.alias):
+            # The task-class aggregate and the deployment's own row.
+            for deployment_id in (AGGREGATE_DEPLOYMENT_ID, observation.deployment_id):
                 statement = insert(table).values(
                     project_id=observation.project_id,
                     task_class=observation.task_class,
-                    deployment_alias=alias,
+                    deployment_id=deployment_id,
                     org_id=observation.org_id,
                     sample_count=1,
                     rolling_average=Decimal(observation.output_tokens),
@@ -268,7 +289,7 @@ class SqlDecisionWriter:
                     index_elements=[
                         table.c.project_id,
                         table.c.task_class,
-                        table.c.deployment_alias,
+                        table.c.deployment_id,
                     ],
                     set_={
                         "sample_count": count,

@@ -13,17 +13,11 @@ from decimal import Decimal
 from typing import Any
 
 import httpx2
-from adaptive_router import (
-    EvaluationSetInfo,
-    LatencyPrior,
-    OutputTokenStats,
-    QualityResult,
-    RateCard,
-    TokenStat,
-)
+from adaptive_router import EvaluationSetInfo, LatencyPrior, RateCard, TokenStat
 from fastapi.testclient import TestClient
 
 from app.providers.base import Capabilities
+from app.routing.snapshot import OutputStatsRecord, QualityRecord
 from tests.conftest import (
     AUTH,
     ORG_ID,
@@ -35,6 +29,7 @@ from tests.conftest import (
     UpstreamLog,
     candidate_for,
     catalog_of,
+    deployment_id_for,
     make_deployment,
     policy_document,
     upstream_ok,
@@ -280,19 +275,16 @@ class StuckWriter(RecordingWriter):
         await asyncio.sleep(3600)
 
 
-def test_a_stuck_database_neither_delays_nor_fails_responses(
-    key_store: Any,
-) -> None:
+def test_a_stuck_database_neither_delays_nor_fails_responses(key_store: Any, opener: Any) -> None:
     from app.main import create_app
     from app.settings import Settings
 
-    chosen = catalog()
     app = create_app(
         Settings(decision_queue_size=2, decision_flush_seconds=0.05),
-        catalog=chosen,
         key_store=key_store,
-        routing_store=FakeRoutingStore(cheapest()),
+        routing_store=FakeRoutingStore(cheapest(), catalog=catalog()),
         decision_writer=StuckWriter(),
+        opener=opener,
         upstream_transport=httpx2.MockTransport(upstream_ok),
     )
     with TestClient(app) as client:
@@ -482,11 +474,11 @@ def _gated() -> Any:
     )
 
 
-def _result(alias: str, pass_rate: str, *, set_version: int = 2) -> QualityResult:
-    return QualityResult(
+def _result(alias: str, pass_rate: str, *, set_version: int = 2) -> QualityRecord:
+    return QualityRecord(
         evaluation_set="tickets",
         evaluation_set_version=set_version,
-        deployment_alias=alias,
+        deployment_id=deployment_id_for(alias),
         capability_version=1,
         sample_count=50,
         pass_rate=Decimal(pass_rate),
@@ -541,7 +533,9 @@ def test_results_for_an_older_evaluation_set_are_stale_and_say_so(
 def test_observed_output_lengths_reach_the_estimate(
     gateway: GatewayFactory, writer: RecordingWriter
 ) -> None:
-    stats = OutputTokenStats(by_deployment={"cheap": TokenStat(sample_count=40, average=700.0)})
+    stats = OutputStatsRecord(
+        by_deployment={deployment_id_for("cheap"): TokenStat(sample_count=40, average=700.0)}
+    )
     client = gateway(catalog=catalog(), routing=FakeRoutingStore(cheapest(), output_stats=stats))
 
     assert post(client).status_code == 200
@@ -564,10 +558,10 @@ def test_completed_requests_with_reported_usage_feed_the_rolling_average(
 
     wait_until(lambda: len(writer.observations) == 1)
     observation = writer.observations[0]
-    assert (observation.project_id, observation.task_class, observation.alias) == (
+    assert (observation.project_id, observation.task_class, observation.deployment_id) == (
         PROJECT_ID,
         "classify",
-        "cheap",
+        deployment_id_for("cheap"),
     )
     assert observation.output_tokens == 4  # UPSTREAM_COMPLETION reports 4 completion tokens
 

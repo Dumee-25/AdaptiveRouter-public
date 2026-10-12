@@ -8,8 +8,13 @@ and (with ``--local-llm``) a real model on the developer's machine.
 Phase 2 adds routing: three different workloads get different choices for
 stated reasons, a refusal explains itself, a policy change applies to the next
 request, observe mode records a shadow decision without calling an upstream, and
-the decision records are read back from the real PostgreSQL schema. Standard
-library only; run it through ``tasks.py smoke``.
+the decision records are read back from the real PostgreSQL schema.
+
+Phase 3 adds Connect: the catalog and the provider credentials live in the
+database, so the checks prove that the credential reaching the provider is the
+one stored sealed (and that nothing else holds it), and that signed-in members of
+two organizations configure and use providers without reaching each other's.
+Standard library only; run it through ``tasks.py smoke``.
 
 Checks use ``expect`` rather than ``assert`` so they still run under
 ``python -O``.
@@ -17,6 +22,7 @@ Checks use ``expect`` rather than ``assert`` so they still run under
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -47,6 +53,10 @@ ONE_SHOTS = ("migrate", "seed")
 UP_TIMEOUT_SECONDS = 300
 FIXED_CONTENT = "This is a deterministic response from mock-llm."
 MESSAGES = [{"role": "user", "content": "Say hello."}]
+# The developer's own Ollama, as seen from the host running this script (the stack
+# reaches the same server as host.docker.internal:11434). Local models only.
+OLLAMA_URL = os.environ.get("TENAX_OLLAMA_URL", "http://127.0.0.1:11434")
+LOCAL_MODEL = "llama3.2:latest"
 
 
 class CheckFailed(Exception):
@@ -148,12 +158,22 @@ def published_address(service: str, container_port: int) -> str:
     return address
 
 
-def dev_api_key() -> str:
-    """The key the seed job registers, as Compose resolves it (so .env overrides count)."""
+def seed_setting(name: str) -> str:
+    """A value the seed job runs with, as Compose resolves it (so .env overrides count)."""
     result = compose("config", "--format", "json", capture=True)
     expect(result.returncode == 0, "docker compose config failed")
     config = json.loads(result.stdout)
-    return str(config["services"]["seed"]["environment"]["DEV_SEED_API_KEY"])
+    return str(config["services"]["seed"]["environment"][name])
+
+
+def dev_api_key() -> str:
+    """The key the seed job registers."""
+    return seed_setting("DEV_SEED_API_KEY")
+
+
+def fingerprint(secret: str) -> str:
+    """How mock-llm labels a credential it accepted (never the credential itself)."""
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()[:16]
 
 
 def http(
@@ -161,6 +181,8 @@ def http(
     url: str,
     body: object | None = None,
     headers: dict[str, str] | None = None,
+    *,
+    timeout: float = 30,
 ) -> tuple[int, dict[str, str], Any]:
     # URLs are always "http://" plus an address reported by `docker compose port`.
     data = json.dumps(body).encode() if body is not None else None
@@ -171,7 +193,7 @@ def http(
         headers={"Content-Type": "application/json", **(headers or {})},
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
             status, response_headers, raw = response.status, response.headers, response.read()
     except urllib.error.HTTPError as err:
         status, response_headers, raw = err.code, err.headers, err.read()
@@ -496,9 +518,10 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
             request_id = headers["x-tenax-request-id"]
             if name == "bulk":
                 # Cheapest means the local model. Without Ollama running the routed
-                # call fails upstream (failover is Phase 4); the choice is the point.
-                expect(status in (200, 503), (status, payload))
-                if local_llm:
+                # call fails upstream (503), and a model that is not loaded yet can
+                # time out (504); failover is Phase 4. The choice is the point.
+                expect(status in (200, 503, 504), (status, payload))
+                if local_llm:  # the model was warmed up first: it must answer
                     expect(status == 200, (status, payload))
             else:
                 expect(status == 200, (name, status, payload))
@@ -587,8 +610,9 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
 
     def output_lengths_are_learned_from_reported_usage() -> None:
         row = sql_eventually(
-            "SELECT sample_count || '|' || rolling_average FROM output_token_stats "
-            "WHERE task_class = 'general' AND deployment_alias = 'mock-fast'",
+            "SELECT s.sample_count || '|' || s.rolling_average FROM output_token_stats s "
+            "JOIN deployments d ON d.id = s.deployment_id "
+            "WHERE s.task_class = 'general' AND d.name = 'mock-fast'",
             until=bool,
         )
         count, average = row.split("|")
@@ -614,6 +638,41 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
         )
         expect(after == before, "published versions changed")
 
+    # --- credentials (Phase 3) -------------------------------------------
+
+    def the_provider_receives_the_credential_sealed_in_the_database() -> None:
+        # Every call the checks above made carried a key: mock-llm refuses calls
+        # without an accepted one. It saw exactly one credential, and it is the one
+        # the seed sealed for the provider account. The gateway's environment has
+        # no provider credential at all.
+        provider_key = seed_setting("DEV_MOCK_PROVIDER_KEY")
+        seen = http("GET", f"{mock}/_mock/credentials")[2]
+        expect(set(seen) == {fingerprint(provider_key)}, seen)
+        expect(http("GET", f"{mock}/_mock/stats")[2]["unauthorized_total"] == 0, "calls refused")
+
+    def no_provider_credential_is_in_the_gateways_environment() -> None:
+        provider_key = seed_setting("DEV_MOCK_PROVIDER_KEY")
+        result = compose("exec", "-T", "gateway", "env", capture=True)
+        expect(result.returncode == 0, result.stderr)
+        expect(provider_key not in result.stdout, "the gateway's environment holds a credential")
+        expect("MOCK_ACCEPTED_API_KEYS" not in result.stdout, "the gateway knows the mock's keys")
+
+    def the_database_holds_credentials_sealed_never_plain() -> None:
+        provider_key = seed_setting("DEV_MOCK_PROVIDER_KEY")
+        plain = sql(
+            "SELECT count(*) FROM provider_accounts "
+            "WHERE position(convert_to(:'secret', 'UTF8') in secret_sealed) > 0",
+            secret=provider_key,
+        )
+        expect(plain == "0", f"{plain} provider accounts hold the credential in the clear")
+        sealed = sql(
+            "SELECT count(*) FROM provider_accounts WHERE secret_sealed IS NOT NULL "
+            "AND convert_from(substring(secret_sealed from 1 for 4), 'UTF8') <> 'TXV1'"
+        )
+        expect(sealed == "0", f"{sealed} credentials are not in the sealed format")
+        stored = sql("SELECT count(*) FROM provider_accounts WHERE secret_sealed IS NOT NULL")
+        expect(int(stored) >= 1, "the seeded provider account has no stored credential")
+
     # --- the official SDK -----------------------------------------------
 
     def official_sdk() -> None:
@@ -634,6 +693,18 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
 
     # --- a real model (optional) ---------------------------------------
 
+    def local_model_is_loaded() -> None:
+        """Load the model before anything times it, so a cold start is not a failure."""
+        body = {"model": LOCAL_MODEL, "prompt": "", "stream": False, "keep_alive": "15m"}
+        try:
+            status, _, payload = http("POST", f"{OLLAMA_URL}/api/generate", body, timeout=240)
+        except OSError as exc:
+            raise CheckFailed(
+                f"Ollama is not reachable at {OLLAMA_URL} ({exc}); start it, "
+                "or run the smoke test without --local-llm"
+            ) from exc
+        expect(status == 200, (status, payload))
+
     def real_local_model() -> None:
         prompt = [{"role": "user", "content": "Reply with exactly one word: pong"}]
         body = {"model": "local", "messages": prompt, "max_tokens": 16, "temperature": 0}
@@ -649,6 +720,8 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
         expect(status == 200 and events[-1] == "[DONE]", (status, events[-3:]))
         expect(event_content(events).strip(), events)
 
+    if local_llm:
+        results.check("the local model is loaded (warm-up)", local_model_is_loaded)
     results.check("gateway /health/live and /health/ready", gateway_health)
     results.check("control API ready, database migrated", control_api_health)
     results.check("web serves a page and reports both services ok", web_shows_real_health)
@@ -710,6 +783,18 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
     results.check(
         "a published policy version cannot be changed in the database",
         published_policy_versions_cannot_be_edited,
+    )
+    results.check(
+        "the provider is called with the credential sealed in the database, and no other",
+        the_provider_receives_the_credential_sealed_in_the_database,
+    )
+    results.check(
+        "the gateway's environment holds no provider credential",
+        no_provider_credential_is_in_the_gateways_environment,
+    )
+    results.check(
+        "stored credentials are sealed blobs, never plaintext",
+        the_database_holds_credentials_sealed_never_plain,
     )
     results.check("the official OpenAI SDK works against the gateway", official_sdk)
     if local_llm:

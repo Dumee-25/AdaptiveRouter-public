@@ -18,22 +18,30 @@ from typing import Any, Protocol
 from uuid import UUID
 
 import sqlalchemy as sa
-from adaptive_router import (
-    EvaluationSetInfo,
-    OutputTokenStats,
-    PolicyDocument,
-    QualityResult,
-    TokenStat,
-    parse_policy,
-)
+from adaptive_router import EvaluationSetInfo, PolicyDocument, TokenStat, parse_policy
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.auth.tables import projects
-from app.routing.snapshot import LoadedPolicy, PolicyRef, RoutingSnapshot
+from app.catalog import Catalog
+from app.routing.catalog_store import CatalogRow, CatalogRules, build_catalog
+from app.routing.snapshot import (
+    LoadedPolicy,
+    OutputStatsRecord,
+    PolicyRef,
+    QualityRecord,
+    RoutingSnapshot,
+)
 from app.routing.tables import (
+    AGGREGATE_DEPLOYMENT_ID,
+    alias_deployments,
+    capability_profiles,
+    deployments,
     evaluation_sets,
+    model_aliases,
     output_token_stats,
+    provider_accounts,
     quality_gate_results,
+    rate_cards,
     routing_policies,
     routing_policy_versions,
 )
@@ -53,7 +61,11 @@ class RoutingStore(Protocol):
     async def snapshot(
         self, project_id: UUID, *, policy_name: str | None, task_class: str
     ) -> RoutingSnapshot:
-        """The policy in force (named, or the project's default) and its evidence."""
+        """The project's catalog, the policy in force (named, or its default) and the evidence."""
+        ...
+
+    async def catalog(self, project_id: UUID) -> Catalog:
+        """Just the project's catalog (for ``GET /v1/models``)."""
         ...
 
     async def ping(self) -> bool:
@@ -79,8 +91,15 @@ def _ref(row: Any) -> PolicyRef | None:
 
 
 class SqlRoutingStore:
-    def __init__(self, engine: AsyncEngine, *, cache_size: int = DOCUMENT_CACHE_SIZE) -> None:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        rules: CatalogRules,
+        *,
+        cache_size: int = DOCUMENT_CACHE_SIZE,
+    ) -> None:
         self._engine = engine
+        self._rules = rules
         self._cache_size = cache_size
         self._documents: OrderedDict[tuple[UUID, str], PolicyDocument] = OrderedDict()
 
@@ -93,6 +112,12 @@ class SqlRoutingStore:
                     evaluation_sets,
                     quality_gate_results,
                     output_token_stats,
+                    provider_accounts,
+                    deployments,
+                    capability_profiles,
+                    rate_cards,
+                    model_aliases,
+                    alias_deployments,
                 ):
                     await connection.execute(sa.select(table).limit(1))
         except sa.exc.SQLAlchemyError:
@@ -103,6 +128,7 @@ class SqlRoutingStore:
         self, project_id: UUID, *, policy_name: str | None, task_class: str
     ) -> RoutingSnapshot:
         async with self._engine.connect() as connection:
+            catalog = await self._catalog(connection, project_id)
             served_ref = await self._served_pointer(connection, project_id, policy_name)
             shadow_ref = await self._shadow_pointer(connection, project_id)
             served = await self._load(connection, project_id, served_ref)
@@ -110,12 +136,110 @@ class SqlRoutingStore:
             sets, results = await self._evidence(connection, project_id, task_class)
             stats = await self._output_stats(connection, project_id, task_class)
         return RoutingSnapshot(
+            catalog=catalog,
             served=served,
             shadow=shadow,
             evaluation_sets=sets,
             quality_results=results,
             output_stats=stats,
         )
+
+    async def catalog(self, project_id: UUID) -> Catalog:
+        async with self._engine.connect() as connection:
+            return await self._catalog(connection, project_id)
+
+    # --- the catalog -------------------------------------------------------------
+
+    async def _catalog(self, connection: AsyncConnection, project_id: UUID) -> Catalog:
+        """The project's aliases, each with the deployment behind it.
+
+        Everything is scoped by the project, and a deployment is only joined
+        through the organization that owns both it and the alias, so another
+        tenant's row cannot be reached even by a bad foreign key.
+        """
+        today = datetime.now(UTC).date()
+        latest_rate = (
+            sa.select(rate_cards.c.id)
+            .where(rate_cards.c.deployment_id == deployments.c.id, rate_cards.c.valid_from <= today)
+            .order_by(rate_cards.c.valid_from.desc(), rate_cards.c.created_at.desc())
+            .limit(1)
+            .correlate(deployments)
+            .scalar_subquery()
+        )
+        statement = (
+            sa.select(
+                model_aliases.c.alias,
+                alias_deployments.c.priority,
+                deployments.c.id.label("deployment_id"),
+                deployments.c.org_id,
+                deployments.c.name.label("deployment_name"),
+                deployments.c.model_id,
+                deployments.c.region,
+                deployments.c.region_verified,
+                deployments.c.enabled,
+                deployments.c.capability_version,
+                deployments.c.connect_timeout_seconds,
+                deployments.c.first_byte_timeout_seconds,
+                deployments.c.stream_idle_timeout_seconds,
+                deployments.c.request_deadline_seconds,
+                deployments.c.latency_prior,
+                deployments.c.reliability_prior,
+                provider_accounts.c.id.label("provider_account_id"),
+                provider_accounts.c.provider_type,
+                provider_accounts.c.vendor,
+                provider_accounts.c.base_url,
+                provider_accounts.c.status.label("provider_status"),
+                provider_accounts.c.secret_sealed,
+                capability_profiles.c.capabilities,
+                capability_profiles.c.context_window,
+                capability_profiles.c.max_output_tokens,
+                rate_cards.c.currency,
+                rate_cards.c.input_per_million,
+                rate_cards.c.output_per_million,
+                rate_cards.c.source.label("rate_source"),
+                rate_cards.c.verified.label("rate_verified"),
+                rate_cards.c.valid_from,
+            )
+            .select_from(
+                model_aliases.join(
+                    alias_deployments,
+                    sa.and_(
+                        alias_deployments.c.alias_id == model_aliases.c.id,
+                        alias_deployments.c.org_id == model_aliases.c.org_id,
+                        alias_deployments.c.project_id == model_aliases.c.project_id,
+                    ),
+                )
+                .join(
+                    deployments,
+                    sa.and_(
+                        deployments.c.id == alias_deployments.c.deployment_id,
+                        deployments.c.org_id == model_aliases.c.org_id,
+                    ),
+                )
+                .join(
+                    provider_accounts,
+                    sa.and_(
+                        provider_accounts.c.id == deployments.c.provider_account_id,
+                        provider_accounts.c.org_id == deployments.c.org_id,
+                    ),
+                )
+                .join(
+                    capability_profiles,
+                    sa.and_(
+                        capability_profiles.c.deployment_id == deployments.c.id,
+                        capability_profiles.c.version == deployments.c.capability_version,
+                    ),
+                )
+                .outerjoin(rate_cards, rate_cards.c.id == latest_rate)
+            )
+            .where(
+                model_aliases.c.project_id == project_id,
+                model_aliases.c.status == "active",
+                alias_deployments.c.approval_status == "approved",
+            )
+        )
+        rows = (await connection.execute(statement)).all()
+        return build_catalog([_catalog_row(row) for row in rows], self._rules)
 
     # --- pointers ----------------------------------------------------------------
 
@@ -212,7 +336,7 @@ class SqlRoutingStore:
 
     async def _evidence(
         self, connection: AsyncConnection, project_id: UUID, task_class: str
-    ) -> tuple[dict[str, EvaluationSetInfo], tuple[QualityResult, ...]]:
+    ) -> tuple[dict[str, EvaluationSetInfo], tuple[QualityRecord, ...]]:
         # A gate's evaluation set must be for the task class it gates (checked when
         # the policy is published), so the sets of the request's task class are
         # all the engine can use.
@@ -240,10 +364,10 @@ class SqlRoutingStore:
             await connection.execute(sa.select(r).where(r.c.evaluation_set_id.in_(list(names))))
         ).all()
         results = tuple(
-            QualityResult(
+            QualityRecord(
                 evaluation_set=names[row.evaluation_set_id],
                 evaluation_set_version=row.evaluation_set_version,
-                deployment_alias=row.deployment_alias,
+                deployment_id=row.deployment_id,
                 capability_version=row.capability_version,
                 sample_count=row.sample_count,
                 pass_rate=Decimal(row.pass_rate),
@@ -255,11 +379,11 @@ class SqlRoutingStore:
 
     async def _output_stats(
         self, connection: AsyncConnection, project_id: UUID, task_class: str
-    ) -> OutputTokenStats:
+    ) -> OutputStatsRecord:
         rows = (
             await connection.execute(
                 sa.select(
-                    output_token_stats.c.deployment_alias,
+                    output_token_stats.c.deployment_id,
                     output_token_stats.c.sample_count,
                     output_token_stats.c.rolling_average,
                 ).where(
@@ -268,12 +392,52 @@ class SqlRoutingStore:
                 )
             )
         ).all()
-        by_deployment: dict[str, TokenStat] = {}
+        by_deployment: dict[UUID, TokenStat] = {}
         aggregate: TokenStat | None = None
         for row in rows:
             stat = TokenStat(sample_count=row.sample_count, average=float(row.rolling_average))
-            if row.deployment_alias == "":
+            if row.deployment_id == AGGREGATE_DEPLOYMENT_ID:
                 aggregate = stat
             else:
-                by_deployment[row.deployment_alias] = stat
-        return OutputTokenStats(by_deployment=by_deployment, task_class=aggregate)
+                by_deployment[row.deployment_id] = stat
+        return OutputStatsRecord(by_deployment=by_deployment, task_class=aggregate)
+
+
+def _catalog_row(row: Any) -> CatalogRow:
+    return CatalogRow(
+        alias=row.alias,
+        priority=row.priority,
+        deployment_id=row.deployment_id,
+        org_id=row.org_id,
+        deployment_name=row.deployment_name,
+        model_id=row.model_id,
+        region=row.region,
+        region_verified=bool(row.region_verified),
+        enabled=bool(row.enabled),
+        capability_version=row.capability_version,
+        connect_timeout_seconds=row.connect_timeout_seconds,
+        first_byte_timeout_seconds=row.first_byte_timeout_seconds,
+        stream_idle_timeout_seconds=row.stream_idle_timeout_seconds,
+        request_deadline_seconds=row.request_deadline_seconds,
+        latency_prior=row.latency_prior if isinstance(row.latency_prior, dict) else None,
+        reliability_prior=row.reliability_prior,
+        provider_account_id=row.provider_account_id,
+        provider_type=row.provider_type,
+        vendor=row.vendor,
+        base_url=row.base_url,
+        provider_status=row.provider_status,
+        sealed_credential=bytes(row.secret_sealed) if row.secret_sealed is not None else None,
+        capabilities=row.capabilities if isinstance(row.capabilities, dict) else {},
+        context_window=row.context_window,
+        max_output_tokens=row.max_output_tokens,
+        rate_currency=row.currency,
+        rate_input_per_million=None
+        if row.input_per_million is None
+        else Decimal(row.input_per_million),
+        rate_output_per_million=None
+        if row.output_per_million is None
+        else Decimal(row.output_per_million),
+        rate_source=row.rate_source,
+        rate_verified=bool(row.rate_verified),
+        rate_valid_from=row.valid_from,
+    )

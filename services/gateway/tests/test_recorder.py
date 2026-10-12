@@ -22,7 +22,12 @@ from app.routing.recorder import (
     SqlDecisionWriter,
 )
 from app.routing.snapshot import PolicyRef
-from app.routing.tables import output_token_stats, routing_decisions, shadow_decisions
+from app.routing.tables import (
+    AGGREGATE_DEPLOYMENT_ID,
+    output_token_stats,
+    routing_decisions,
+    shadow_decisions,
+)
 from tests.conftest import (
     RecordingWriter,
     candidate_for,
@@ -35,6 +40,8 @@ pytestmark = pytest.mark.anyio
 
 ORG = uuid.UUID(int=1)
 PROJECT = uuid.UUID(int=2)
+FAST_ID = uuid.UUID(int=0xFA57)
+CHEAP_ID = uuid.UUID(int=0xC4EA)
 
 
 def served(request_id: str = "req_1", **overrides: Any) -> ServedDecision:
@@ -47,6 +54,7 @@ def served(request_id: str = "req_1", **overrides: Any) -> ServedDecision:
         "task_class": "classify",
         "strategy": "weighted",
         "selected_alias": "fast",
+        "selected_deployment_id": FAST_ID,
         "reason": "HIGHEST_ELIGIBLE_WEIGHTED_SCORE",
         "schema_version": 1,
         "explanation": {"selected_deployment": "fast", "candidates": [{"deployment": "fast"}]},
@@ -57,9 +65,9 @@ def served(request_id: str = "req_1", **overrides: Any) -> ServedDecision:
 
 
 def observation(
-    tokens: int, alias: str = "fast", task_class: str = "classify"
+    tokens: int, deployment_id: uuid.UUID = FAST_ID, task_class: str = "classify"
 ) -> OutputObservation:
-    return OutputObservation(ORG, PROJECT, task_class, alias, tokens)
+    return OutputObservation(ORG, PROJECT, task_class, deployment_id, tokens)
 
 
 def shadow_job(request_id: str = "req_1") -> ShadowEvaluation:
@@ -75,8 +83,10 @@ def shadow_job(request_id: str = "req_1") -> ShadowEvaluation:
         org_id=ORG,
         project_id=PROJECT,
         served_alias="b",
+        served_deployment_id=CHEAP_ID,
         policy=policy.ref,
         inputs=inputs,
+        deployment_ids={"a": FAST_ID, "b": CHEAP_ID},
     )
 
 
@@ -222,6 +232,7 @@ async def test_a_served_decision_is_stored_with_its_explanation(engine: AsyncEng
     assert (row.org_id, row.project_id) == (ORG, PROJECT)
     assert row.policy_version_id == record.policy_version_id
     assert (row.strategy, row.selected_alias) == ("weighted", "fast")
+    assert row.selected_deployment_id == FAST_ID
     assert row.reason == "HIGHEST_ELIGIBLE_WEIGHTED_SCORE"
     assert row.candidate_snapshot["candidates"] == [{"deployment": "fast"}]
     assert row.margin == {"runner_up_deployment": "cheap", "score_margin": 0.0625}
@@ -250,6 +261,7 @@ async def test_a_shadow_decision_is_stored_as_an_estimate(engine: AsyncEngine) -
     (row,) = await rows(engine, shadow_decisions)
     assert row.request_id == "req_5"
     assert (row.would_select_alias, row.served_alias) == ("a", "b")
+    assert (row.would_select_deployment_id, row.served_deployment_id) == (FAST_ID, CHEAP_ID)
     assert row.estimated_cost_usd is not None
     assert row.predicted_latency_ms is not None
     assert row.candidate_snapshot["strategy"] == "lowest_estimated_cost"
@@ -259,20 +271,18 @@ async def test_output_observations_keep_a_running_average(engine: AsyncEngine) -
     writer = SqlDecisionWriter(engine)
 
     for tokens in (100, 200, 300):
-        await writer.observe_output(observation(tokens, alias="fast"))
-    await writer.observe_output(observation(500, alias="cheap"))
+        await writer.observe_output(observation(tokens, FAST_ID))
+    await writer.observe_output(observation(500, CHEAP_ID))
 
-    by_alias = {r.deployment_alias: r for r in await rows(engine, output_token_stats)}
-    assert (by_alias["fast"].sample_count, Decimal(by_alias["fast"].rolling_average)) == (
+    by_id = {r.deployment_id: r for r in await rows(engine, output_token_stats)}
+    assert (by_id[FAST_ID].sample_count, Decimal(by_id[FAST_ID].rolling_average)) == (
         3,
         Decimal("200"),
     )
-    assert by_alias["cheap"].sample_count == 1
+    assert by_id[CHEAP_ID].sample_count == 1
     # the task-class aggregate sees every deployment: (100 + 200 + 300 + 500) / 4
-    assert (by_alias[""].sample_count, Decimal(by_alias[""].rolling_average)) == (
-        4,
-        Decimal("275"),
-    )
+    aggregate = by_id[AGGREGATE_DEPLOYMENT_ID]
+    assert (aggregate.sample_count, Decimal(aggregate.rolling_average)) == (4, Decimal("275"))
 
 
 async def test_the_average_keeps_adapting_once_the_window_is_full(
@@ -284,7 +294,7 @@ async def test_the_average_keeps_adapting_once_the_window_is_full(
     for tokens in (10, 20, 30, 40, 50):
         await writer.observe_output(observation(tokens))
 
-    (row,) = [r for r in await rows(engine, output_token_stats) if r.deployment_alias == "fast"]
+    (row,) = [r for r in await rows(engine, output_token_stats) if r.deployment_id == FAST_ID]
     assert row.sample_count == 3  # capped, so new observations keep their weight
     # 10 -> 15 -> 20 -> 26.667 -> 34.444
     assert abs(float(row.rolling_average) - 34.444) < 0.01
@@ -297,11 +307,11 @@ async def test_statistics_are_per_task_class(engine: AsyncEngine) -> None:
     await writer.observe_output(observation(900, task_class="summarize"))
 
     averages = {
-        (r.task_class, r.deployment_alias): Decimal(r.rolling_average)
+        (r.task_class, r.deployment_id): Decimal(r.rolling_average)
         for r in await rows(engine, output_token_stats)
     }
-    assert averages[("classify", "")] == Decimal("100")
-    assert averages[("summarize", "")] == Decimal("900")
+    assert averages[("classify", AGGREGATE_DEPLOYMENT_ID)] == Decimal("100")
+    assert averages[("summarize", AGGREGATE_DEPLOYMENT_ID)] == Decimal("900")
 
 
 def test_policy_refs_are_value_objects() -> None:

@@ -19,6 +19,21 @@ x-hardened: &hardened
 x-database-env: &database-env
   DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-tenax}:${POSTGRES_PASSWORD:-tenax-dev-only-password}@postgres:5432/${POSTGRES_DB:-tenax}
 
+# Provider credentials are stored sealed to a public key; only the gateway holds
+# the private key. In development both are derived from this one placeholder,
+# which every service refuses outside APP_ENV=development. A real deployment sets
+# CREDENTIAL_PUBLIC_KEYS (control API) and CREDENTIAL_PRIVATE_KEYS (gateway)
+# instead (docs/operations/credentials.md).
+x-credential-env: &credential-env
+  APP_ENV: ${APP_ENV:-development}
+  DEV_ENCRYPTION_KEY: ${DEV_ENCRYPTION_KEY:-tenax-dev-only-encryption-placeholder}
+
+# The upstream hosts the operator approves. Organizations choose among them and
+# can never add one: mock-llm is the bundled upstream, host.docker.internal is the
+# Ollama running on the developer's machine.
+x-upstream-env: &upstream-env
+  UPSTREAM_ALLOWED_HOSTS: ${UPSTREAM_ALLOWED_HOSTS:-mock-llm,host.docker.internal}
+
 # The gateway and control API images depend on packages/adaptive_router by path,
 # so they are built from the repository root. Each Dockerfile.dockerignore is an
 # allowlist that limits what is sent to the daemon.
@@ -76,6 +91,11 @@ services:
     build:
       context: services/mock_llm
     image: tenax/mock-llm:dev
+    environment:
+      # Bearer keys the mock accepts, comma separated. Requiring one is how the
+      # smoke test proves that the gateway sends the credential it opened from the
+      # database. A published placeholder, not a secret.
+      MOCK_ACCEPTED_API_KEYS: ${DEV_MOCK_PROVIDER_KEY:-dev-mock-provider-key-not-a-secret},${DEV_MOCK_PROVIDER_KEY_SECOND:-dev-mock-provider-key-second-not-a-secret}
     ports:
       - "127.0.0.1:${TENAX_MOCK_LLM_PORT:-18090}:8090"
     healthcheck:
@@ -95,16 +115,10 @@ services:
     build: *gateway-build
     image: tenax/gateway:dev
     environment:
-      <<: *database-env
-      DEPLOYMENTS_FILE: /etc/tenax/deployments.json
-      # The only hosts the gateway may call. mock-llm is the bundled upstream;
-      # host.docker.internal is the Ollama running on the developer's machine.
-      UPSTREAM_ALLOWED_HOSTS: mock-llm,host.docker.internal
+      <<: [*database-env, *credential-env, *upstream-env]
       # Development only: name the chosen deployment in x-tenax-provider and
       # x-tenax-model so a routing choice is visible to a client (SPEC.md 5.5).
       EXPOSE_ROUTE_DETAILS: "true"
-    volumes:
-      - ./services/gateway/config/deployments.dev.json:/etc/tenax/deployments.json:ro
     # Docker Desktop provides host.docker.internal; this makes it work on Linux too.
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -148,15 +162,14 @@ services:
     image: tenax/control-api:dev
     command: ["python", "-m", "app.seed"]
     environment:
-      <<: *database-env
-      APP_ENV: ${APP_ENV:-development}
-      # A development placeholder, not a secret. Override it in .env if you like.
+      <<: [*database-env, *credential-env, *upstream-env]
+      # Development placeholders, not secrets. Override them in .env if you like.
       DEV_SEED_API_KEY: ${DEV_SEED_API_KEY:-tx_test_dev_only_key_for_local_use_0000000000000000000}
-      # The seed checks its policies against the gateway's catalog, so a policy
-      # that names a deployment which does not exist is caught here.
-      DEPLOYMENTS_FILE: /etc/tenax/deployments.json
-    volumes:
-      - ./services/gateway/config/deployments.dev.json:/etc/tenax/deployments.json:ro
+      DEV_ADMIN_EMAIL: ${DEV_ADMIN_EMAIL:-admin@tenax.local}
+      DEV_ADMIN_PASSWORD: ${DEV_ADMIN_PASSWORD:-tenax-dev-only-admin-password}
+      # The credential mock-llm expects; sealed into the database by the seed, not
+      # given to the gateway in its environment.
+      DEV_MOCK_PROVIDER_KEY: ${DEV_MOCK_PROVIDER_KEY:-dev-mock-provider-key-not-a-secret}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -166,7 +179,10 @@ services:
     <<: *hardened
     build: *control-api-build
     image: tenax/control-api:dev
-    environment: *database-env
+    environment:
+      <<: [*database-env, *credential-env, *upstream-env]
+      # The web app's origins, which may make cookie-authenticated changes.
+      WEB_ORIGINS: http://127.0.0.1:${TENAX_WEB_PORT:-13000},http://localhost:${TENAX_WEB_PORT:-13000}
     depends_on:
       migrate:
         condition: service_completed_successfully

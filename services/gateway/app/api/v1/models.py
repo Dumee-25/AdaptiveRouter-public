@@ -11,6 +11,7 @@ from app.catalog import Catalog
 from app.errors import ErrorResponse
 from app.providers.base import Capabilities
 from app.request_validation.aliases import DEFAULT_TASK_CLASS, TENAX_PREFIX, allowed_task_classes
+from app.routing.service import RoutingService
 
 router = APIRouter(prefix="/v1", tags=["models"])
 
@@ -80,7 +81,8 @@ def _routed_capabilities(catalog: Catalog) -> ModelCapabilities:
 async def list_models(
     request: Request, auth: Annotated[AuthContext, Depends(authenticate)]
 ) -> ModelList:
-    catalog: Catalog = request.app.state.catalog
+    routing: RoutingService = request.app.state.routing
+    catalog = await routing.catalog(auth.project_id)
     routed = _routed_capabilities(catalog)
 
     classes = sorted(allowed_task_classes(auth.task_classes) - {DEFAULT_TASK_CLASS})
