@@ -1,18 +1,25 @@
 """Liveness and readiness (SPEC.md sections 5.1 and 16.4).
 
 Responses name checks but never expose URLs, credentials or configuration.
+
+Readiness is about the gateway's own dependencies, not provider health. A
+provider outage is handled per request (and, from Phase 4, by circuit
+breakers); taking the whole gateway out of rotation for it would make an outage
+worse.
 """
 
+import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel
 
-from app.dev_upstream import DevUpstream
+from app.auth.store import KeyStore
 
 router = APIRouter(prefix="/health", tags=["health"])
 
 SERVICE_NAME = "gateway"
+READY_TIMEOUT_SECONDS = 2.0
 
 
 class LiveResponse(BaseModel):
@@ -35,21 +42,19 @@ async def live() -> LiveResponse:
     "/ready",
     response_model=ReadyResponse,
     responses={503: {"model": ReadyResponse, "description": "A dependency is unavailable"}},
-    summary="Gateway can serve requests",
+    summary="The gateway can authenticate and serve requests",
 )
 async def ready(request: Request, response: Response) -> ReadyResponse:
-    """Phase 0: ready means the development upstream answers its own readiness probe.
+    store: KeyStore = request.app.state.key_store
+    try:
+        async with asyncio.timeout(READY_TIMEOUT_SECONDS):
+            database_ok = await store.ping()
+    except Exception:
+        database_ok = False
 
-    Phase 1 replaces this with the dependencies the real hot path needs.
-    """
-    checks: dict[str, Literal["ok", "failed"]] = {}
-    dev_upstream: DevUpstream | None = getattr(request.app.state, "dev_upstream", None)
-    if dev_upstream is not None:
-        checks["dev_upstream"] = "ok" if await dev_upstream.is_ready() else "failed"
-
-    healthy = all(value == "ok" for value in checks.values())
-    if not healthy:
+    checks: dict[str, Literal["ok", "failed"]] = {"database": "ok" if database_ok else "failed"}
+    if not database_ok:
         response.status_code = 503
     return ReadyResponse(
-        service=SERVICE_NAME, status="ok" if healthy else "unavailable", checks=checks
+        service=SERVICE_NAME, status="ok" if database_ok else "unavailable", checks=checks
     )

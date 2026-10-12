@@ -1,9 +1,8 @@
 """Runtime configuration, read from environment variables."""
 
 from pathlib import Path
-from typing import Literal
 
-from pydantic import AnyHttpUrl, Field
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,11 +35,3 @@ class Settings(BaseSettings):
     # Resource limits against hostile or broken peers (SPEC.md section 13.4).
     max_request_body_bytes: int = Field(default=1_048_576, ge=1024)
     max_upstream_response_bytes: int = Field(default=4_194_304, ge=1024)
-
-    # TRANSITIONAL: used only by the Phase 0 development pass-through
-    # (app/dev_upstream.py), which the next commit removes.
-    app_env: Literal["development", "staging", "production"] = "development"
-    dev_upstream_base_url: AnyHttpUrl = AnyHttpUrl("http://mock-llm:8090")
-    dev_upstream_model: str = "mock-llm-1"
-    dev_upstream_connect_timeout_seconds: float = Field(default=2.0, gt=0)
-    dev_upstream_timeout_seconds: float = Field(default=30.0, gt=0)

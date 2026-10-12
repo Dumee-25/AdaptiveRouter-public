@@ -7,15 +7,19 @@ from typing import Any
 
 import httpx2
 from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.api import health
-from app.api.v1 import chat_completions
-from app.dev_upstream import DevUpstream
+from app.api.v1 import chat_completions, models
+from app.auth.store import KeyStore, SqlKeyStore
+from app.catalog import Catalog, load_catalog
 from app.errors import register_exception_handlers
+from app.providers.openai_compatible import OpenAICompatibleAdapter
 from app.request_id import RequestIdMiddleware
+from app.request_validation.body_limit import BodySizeLimitMiddleware
 from app.settings import Settings
 
-API_VERSION = "0.1.0"
+API_VERSION = "0.2.0"
 
 
 def _document_error_envelope_only(app: FastAPI) -> None:
@@ -45,54 +49,73 @@ def _document_error_envelope_only(app: FastAPI) -> None:
 def create_app(
     settings: Settings | None = None,
     *,
+    catalog: Catalog | None = None,
+    key_store: KeyStore | None = None,
     upstream_transport: httpx2.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Build the application.
 
-    ``upstream_transport`` replaces the network transport of the development
-    upstream client. It exists so tests can supply canned upstream responses.
+    ``catalog``, ``key_store`` and ``upstream_transport`` replace the file, the
+    database and the network. They exist so tests can supply their own.
     """
-    settings = settings or Settings()
-    dev_pass_through = settings.app_env == "development"
+    resolved = settings or Settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logging.basicConfig(
             level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
         )
-        client: httpx2.AsyncClient | None = None
-        if dev_pass_through:
-            client = httpx2.AsyncClient(
-                base_url=str(settings.dev_upstream_base_url),
-                timeout=httpx2.Timeout(
-                    settings.dev_upstream_timeout_seconds,
-                    connect=settings.dev_upstream_connect_timeout_seconds,
-                ),
-                transport=upstream_transport,
-            )
-            app.state.dev_upstream = DevUpstream(client, settings.dev_upstream_model)
+
+        # Fail at startup, with a clear message, rather than on the first request.
+        loaded = catalog or load_catalog(resolved.deployments_file, settings=resolved)
+
+        engine: AsyncEngine | None = None
+        store = key_store
+        if store is None:
+            if not resolved.database_url:
+                raise RuntimeError("DATABASE_URL is required: the gateway looks keys up in it.")
+            engine = create_async_engine(resolved.database_url, pool_pre_ping=True)
+            store = SqlKeyStore(engine)
+
+        client = httpx2.AsyncClient(
+            transport=upstream_transport,
+            follow_redirects=False,  # an upstream must never redirect the gateway elsewhere
+            limits=httpx2.Limits(max_connections=100, max_keepalive_connections=20),
+        )
+        adapter = OpenAICompatibleAdapter(
+            client, max_response_bytes=resolved.max_upstream_response_bytes
+        )
+
+        app.state.settings = resolved
+        app.state.catalog = loaded
+        app.state.key_store = store
+        app.state.providers = {adapter.provider_type: adapter}
         try:
             yield
         finally:
-            if client is not None:
-                await client.aclose()
+            await client.aclose()
+            if engine is not None:
+                await engine.dispose()
 
     app = FastAPI(
         title="Tenax Gateway",
         version=API_VERSION,
         description=(
-            "Tenax data plane. **Phase 0 build:** only the development-only "
-            "`POST /v1/chat/completions` pass-through exists. It has no authentication, "
-            "routing or streaming, and Phase 1 replaces it."
+            "Tenax data plane: an OpenAI-compatible Chat Completions endpoint. "
+            "**Phase 1 build:** authenticated, non-streaming and SSE. `tenax/auto` and "
+            "`tenax/<task-class>` resolve to a single configured deployment; routing "
+            "among deployments arrives in Phase 2."
         ),
         lifespan=lifespan,
     )
+    # Added first, so it runs inside the request-id middleware (which is outermost).
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=resolved.max_request_body_bytes)
     app.add_middleware(RequestIdMiddleware)
     register_exception_handlers(app)
     _document_error_envelope_only(app)
     app.include_router(health.router)
-    if dev_pass_through:
-        app.include_router(chat_completions.router)
+    app.include_router(chat_completions.router)
+    app.include_router(models.router)
     return app
 
 
