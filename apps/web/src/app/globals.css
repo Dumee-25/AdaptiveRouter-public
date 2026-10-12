@@ -1,0 +1,178 @@
+/* Dark by default, light when the system asks for it. Palette follows SPEC.md 10.2. */
+:root {
+  color-scheme: dark light;
+  --bg: #111923;
+  --surface: #18222e;
+  --border: #2b3947;
+  --text: #e6edf2;
+  --text-muted: #b8c6d0;
+  --accent: #83c9b7;
+  --ok: #83c9b7;
+  --warn: #e3b341;
+  --bad: #ff8a80;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f6f8fa;
+    --surface: #ffffff;
+    --border: #d0d9e0;
+    --text: #1b2733;
+    --text-muted: #4a5a68;
+    --accent: #0f6b58;
+    --ok: #0f6b58;
+    --warn: #8a5a00;
+    --bad: #b3261e;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--bg);
+}
+
+body {
+  margin: 0;
+  color: var(--text);
+  background: var(--bg);
+  font-family:
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    "Helvetica Neue",
+    Arial,
+    sans-serif;
+  line-height: 1.5;
+}
+
+main {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 3rem 1rem 4rem;
+}
+
+h1,
+h2,
+h3 {
+  line-height: 1.2;
+}
+
+h1 {
+  margin: 0;
+  font-size: 2rem;
+  letter-spacing: 0.02em;
+}
+
+h2 {
+  margin: 2.5rem 0 1rem;
+  font-size: 1.125rem;
+}
+
+h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+code {
+  font-family: ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.tagline {
+  margin: 0.25rem 0 0;
+  color: var(--accent);
+}
+
+.lede,
+.muted {
+  color: var(--text-muted);
+}
+
+.muted {
+  font-size: 0.875rem;
+}
+
+.status-list {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.card {
+  padding: 1rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.badge {
+  padding: 0.125rem 0.625rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+}
+
+.badge[data-state="ok"] {
+  color: var(--ok);
+}
+
+.badge[data-state="unavailable"] {
+  color: var(--warn);
+}
+
+.badge[data-state="unreachable"] {
+  color: var(--bad);
+}
+
+.checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
+  margin: 0.75rem 0 0;
+}
+
+.checks div {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.checks dt {
+  color: var(--text-muted);
+}
+
+.checks dt::after {
+  content: ":";
+}
+
+.checks dd {
+  margin: 0;
+  font-family: ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.meta {
+  margin: 0.75rem 0 0;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
