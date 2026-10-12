@@ -50,7 +50,7 @@ The documented request is [`chat-completions.request.json`](chat-completions.req
 | `temperature` | number 0 to 2 | Passed through |
 | `top_p` | number 0 to 1 | Passed through |
 | `stream` | boolean | `true` returns server-sent events |
-| `stream_options` | `{"include_usage": bool}` | Only with `stream: true`. `include_usage` adds a final usage chunk |
+| `stream_options` | `{"include_usage": bool}` | Only with `stream: true`. `include_usage` adds a final usage chunk, provided the deployment reports usage (the `stream_usage` capability) |
 
 Types are strict (`"temperature": "0.5"` is rejected, not coerced). **Any other
 field is rejected with `UNSUPPORTED_FEATURE`, never silently dropped**: that
