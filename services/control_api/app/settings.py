@@ -1,5 +1,7 @@
 """Runtime configuration, read from environment variables."""
 
+from typing import Literal
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -13,3 +15,9 @@ class Settings(BaseSettings):
     # libpq connect timeout. It does not cover DNS resolution; readiness has its
     # own hard deadline (app/schema_state.py).
     database_connect_timeout_seconds: int = Field(default=2, ge=1)
+
+    # Defaults to production so nothing development-only runs by accident.
+    app_env: Literal["development", "staging", "production"] = "production"
+    # Development seed only (app/seed.py): the plaintext key to register. A
+    # development placeholder, not a secret; Compose supplies one.
+    dev_seed_api_key: str | None = None
