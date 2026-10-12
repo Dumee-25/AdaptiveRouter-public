@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "name": "escalation",
+  "project_scope": "dev",
+  "routing": {
+    "strategy": "weighted",
+    "allowed_model_aliases": ["mock-economy", "mock-fast", "mock-premium", "local"],
+    "objective_weights": { "cost": 0.1, "latency": 0.1, "reliability": 0.5, "quality": 0.3 },
+    "normalization": {
+      "type": "fixed_bounds",
+      "expected_cost_usd": { "min": 0.0, "max": 0.01 },
+      "expected_latency_ms": { "min": 100, "max": 15000 },
+      "reliability": { "min": 0.5, "max": 1.0 },
+      "quality": { "min": 0.0, "max": 1.0 }
+    },
+    "missing_quality": "conservative_prior",
+    "output_token_estimate": {
+      "source": "rolling_average",
+      "min_samples": 5,
+      "default_output_tokens": 150,
+      "max_output_tokens_bound": 1024
+    }
+  },
+  "constraints": {
+    "max_estimated_request_cost_usd": "0.10",
+    "deadline_ms": 25000,
+    "provider_allowlist": ["mock", "ollama"],
+    "unknown_price_behavior": "reject",
+    "quality_gates": []
+  },
+  "reliability": {
+    "max_total_attempts": 2,
+    "retry_transient_statuses": [429, 502, 503, 504],
+    "fallback_before_first_byte": true,
+    "fallback_after_first_byte": false,
+    "timeout_connect_ms": 3000,
+    "timeout_first_byte_ms": 12000
+  }
+}

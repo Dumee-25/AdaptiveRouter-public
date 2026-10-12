@@ -13,7 +13,19 @@ from app import models  # noqa: F401  (registers the tables)
 from app.db import Base
 from app.schema_state import ALEMBIC_INI, alembic_config
 
-TABLES = {"organizations", "projects", "virtual_api_keys"}
+TABLES = {
+    "organizations",
+    "projects",
+    "virtual_api_keys",
+    "routing_policies",
+    "routing_policy_versions",
+    "audit_events",
+    "evaluation_sets",
+    "quality_gate_results",
+    "output_token_stats",
+    "routing_decisions",
+    "shadow_decisions",
+}
 
 
 def _config(url: str) -> Config:
@@ -36,7 +48,7 @@ def migrated_engine(sqlite_url: str) -> Engine:
 def test_there_is_exactly_one_head() -> None:
     script = ScriptDirectory.from_config(alembic_config())
 
-    assert script.get_heads() == ["0002"]
+    assert script.get_heads() == ["0003"]
 
 
 def test_upgrade_renders_offline_without_a_database() -> None:
@@ -50,7 +62,7 @@ def test_upgrade_renders_offline_without_a_database() -> None:
     assert "CREATE TABLE alembic_version" in sql
     assert "CREATE TABLE virtual_api_keys" in sql
     assert "JSONB" in sql  # the PostgreSQL variant is used
-    assert "'0002'" in sql
+    assert "'0003'" in sql
 
 
 def test_upgrade_creates_the_tables(migrated_engine: Engine) -> None:

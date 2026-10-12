@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "name": "cheapest",
+  "project_scope": "dev",
+  "routing": {
+    "strategy": "lowest_estimated_cost",
+    "allowed_model_aliases": ["mock-economy", "mock-fast", "mock-premium", "local"],
+    "output_token_estimate": {
+      "source": "rolling_average",
+      "min_samples": 5,
+      "default_output_tokens": 150,
+      "max_output_tokens_bound": 1024
+    }
+  },
+  "constraints": {
+    "max_estimated_request_cost_usd": "0.10",
+    "deadline_ms": 25000,
+    "provider_allowlist": ["mock", "ollama"],
+    "unknown_price_behavior": "reject",
+    "quality_gates": [
+      {
+        "task_class": "classify",
+        "evaluation_set": "support-classify-examples",
+        "min_pass_rate": "0.95",
+        "min_samples": 100,
+        "missing_evaluation": "reject"
+      }
+    ]
+  },
+  "reliability": {
+    "max_total_attempts": 2,
+    "retry_transient_statuses": [429, 502, 503, 504],
+    "fallback_before_first_byte": true,
+    "fallback_after_first_byte": false,
+    "timeout_connect_ms": 3000,
+    "timeout_first_byte_ms": 12000
+  }
+}

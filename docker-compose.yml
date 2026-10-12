@@ -19,6 +19,13 @@ x-hardened: &hardened
 x-database-env: &database-env
   DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-tenax}:${POSTGRES_PASSWORD:-tenax-dev-only-password}@postgres:5432/${POSTGRES_DB:-tenax}
 
+# The control API image depends on packages/adaptive_router by path, so it is
+# built from the repository root (services/control_api/Dockerfile.dockerignore
+# limits what is sent).
+x-control-api-build: &control-api-build
+  context: .
+  dockerfile: services/control_api/Dockerfile
+
 x-healthcheck-timing: &healthcheck-timing
   interval: 5s
   timeout: 3s
@@ -118,8 +125,7 @@ services:
   # starts after it completes, and never creates tables itself.
   migrate:
     <<: *hardened
-    build:
-      context: services/control_api
+    build: *control-api-build
     image: tenax/control-api:dev
     command: ["alembic", "upgrade", "head"]
     environment: *database-env
@@ -132,8 +138,7 @@ services:
   # virtual key so the gateway can be called before a management UI exists.
   seed:
     <<: *hardened
-    build:
-      context: services/control_api
+    build: *control-api-build
     image: tenax/control-api:dev
     command: ["python", "-m", "app.seed"]
     environment:
@@ -148,8 +153,7 @@ services:
 
   control-api:
     <<: *hardened
-    build:
-      context: services/control_api
+    build: *control-api-build
     image: tenax/control-api:dev
     environment: *database-env
     depends_on:

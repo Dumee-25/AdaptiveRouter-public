@@ -1,5 +1,6 @@
 """Runtime configuration, read from environment variables."""
 
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field
@@ -21,3 +22,6 @@ class Settings(BaseSettings):
     # Development seed only (app/seed.py): the plaintext key to register. A
     # development placeholder, not a secret; Compose supplies one.
     dev_seed_api_key: str | None = None
+    # The gateway's deployment catalog. Only the seed reads it, to check that a
+    # policy refers to deployments that exist; the gateway owns its format.
+    deployments_file: Path | None = None
