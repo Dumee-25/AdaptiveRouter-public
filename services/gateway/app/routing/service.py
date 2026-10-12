@@ -16,14 +16,15 @@ import asyncio
 import logging
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID
 
-from adaptive_router import Candidate, Decision, RoutingInputs, RoutingRequest
+from adaptive_router import Candidate, Decision, PolicyDocument, RoutingInputs, RoutingRequest
 from adaptive_router.policies import NAME_PATTERN
 
 from app.errors import ErrorCode, GatewayError
-from app.providers.base import ChatRequest
+from app.providers.base import ChatRequest, Deployment
 from app.routing.snapshot import LoadedPolicy, RoutingSnapshot
 from app.routing.store import PolicyDocumentError, RoutingStore
 
@@ -60,6 +61,29 @@ def routing_request(
         max_tokens=chat.max_tokens,
         explicit_alias=explicit_alias,
         now=datetime.now(UTC),
+    )
+
+
+def with_policy_timeouts(deployment: Deployment, policy: PolicyDocument) -> Deployment:
+    """The deployment's timeouts, tightened to the policy's budget (SPEC.md section 7.2).
+
+    The router already excluded candidates *predicted* to miss the deadline; this
+    makes the budget real for the call itself, so a deployment that is slower than
+    its declared prior cannot run past what the policy allows. A policy can only
+    shorten a timeout, never lengthen the deployment's own. Taking the minimum of
+    each keeps ``connect < first byte <= deadline`` true.
+    """
+    return replace(
+        deployment,
+        connect_timeout_seconds=min(
+            deployment.connect_timeout_seconds, policy.reliability.timeout_connect_ms / 1000
+        ),
+        first_byte_timeout_seconds=min(
+            deployment.first_byte_timeout_seconds, policy.reliability.timeout_first_byte_ms / 1000
+        ),
+        request_deadline_seconds=min(
+            deployment.request_deadline_seconds, policy.constraints.deadline_ms / 1000
+        ),
     )
 
 

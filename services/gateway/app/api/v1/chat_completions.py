@@ -47,6 +47,7 @@ from app.routing.service import (
     explain_ineligible,
     policy_name_from_header,
     routing_request,
+    with_policy_timeouts,
 )
 from app.routing.snapshot import PolicyRef
 from app.settings import Settings
@@ -175,6 +176,27 @@ def _served_record(
     response_model=ChatCompletionResponse,
     response_model_exclude_unset=True,
     summary="Create a chat completion",
+    openapi_extra={
+        "parameters": [
+            {
+                "name": TASK_CLASS_HEADER,
+                "in": "header",
+                "required": False,
+                "schema": {"type": "string"},
+                "description": "The request's task class, if not in the model name "
+                "(`tenax/<task-class>`). Must be on the project's whitelist; if both are "
+                "given they must agree. Default `general`.",
+            },
+            {
+                "name": POLICY_HEADER,
+                "in": "header",
+                "required": False,
+                "schema": {"type": "string"},
+                "description": "Name of one of the project's active routing policies. "
+                "Default: the project's default policy. Unknown: `POLICY_NOT_FOUND`.",
+            },
+        ]
+    },
     responses={
         200: {
             "description": "A chat completion, or with `stream: true` a `text/event-stream` "
@@ -305,9 +327,12 @@ async def create_chat_completion(
         )
         raise explain_ineligible(decision, policy_name=policy.name, version=policy.version)
 
-    deployment = catalog.get(decision.selected)
-    if deployment is None:  # candidates and deployments are built together
+    configured = catalog.get(decision.selected)
+    if configured is None:  # candidates and deployments are built together
         raise GatewayError(ErrorCode.INTERNAL_ERROR, "The selected deployment is not available.")
+    # The policy in force caps the call's timeouts; the same version is kept for the
+    # whole request, whatever is activated meanwhile.
+    deployment = with_policy_timeouts(configured, served_policy.document)
     adapter: ProviderAdapter = request.app.state.providers[deployment.provider_type]
     try:
         adapter.validate_capabilities(chat, deployment)

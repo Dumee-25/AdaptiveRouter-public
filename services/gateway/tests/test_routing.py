@@ -7,6 +7,7 @@ response.
 """
 
 import asyncio
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -666,3 +667,68 @@ def test_models_reports_what_some_routable_deployment_supports(gateway: GatewayF
     assert routed["streaming"] is True  # b can stream
     assert routed["stream_usage"] is False  # only c does, and c has no price so is never routed
     assert models["c"]["capabilities"]["stream_usage"] is True  # but it can be named
+
+
+# --- the policy's timeout budget caps the upstream call ---------------------------------------
+
+
+def test_a_policys_deadline_caps_a_slower_deployment(gateway: GatewayFactory) -> None:
+    async def slow(request: httpx2.Request) -> httpx2.Response:
+        await asyncio.sleep(1.5)
+        return httpx2.Response(200, json=_completion())
+
+    strict = policy_document(
+        ["cheap", "fast"],
+        routing=routing("lowest_estimated_cost", ["cheap", "fast"]),
+        constraints={
+            # `fast` is predicted to take 450 ms, so it is eligible; the deployments
+            # themselves would allow 5 s, and this upstream takes 1.5 s.
+            "deadline_ms": 600,
+            "provider_allowlist": ["mock"],
+            "unknown_price_behavior": "reject",
+            "quality_gates": [],
+        },
+        reliability={
+            "max_total_attempts": 1,
+            "retry_transient_statuses": [],
+            "fallback_before_first_byte": False,
+            "fallback_after_first_byte": False,
+            "timeout_connect_ms": 100,
+            "timeout_first_byte_ms": 500,
+        },
+    )
+    client = gateway(slow, catalog=catalog(), routing=FakeRoutingStore(strict))
+
+    started = time.monotonic()
+    response = post(client)
+
+    error_of(response, status=504, code="UPSTREAM_TIMEOUT")
+    assert time.monotonic() - started < 1.2  # cut at the policy's 0.6 s, not the 5 s deployment
+
+
+def test_a_policy_cannot_lengthen_a_deployments_own_timeouts() -> None:
+    from app.routing.service import with_policy_timeouts
+
+    deployment = make_deployment("d", connect_timeout_seconds=0.5)
+    generous = policy_document(
+        ["d"],
+        constraints={
+            "deadline_ms": 600_000,
+            "provider_allowlist": ["mock"],
+            "unknown_price_behavior": "reject",
+            "quality_gates": [],
+        },
+        reliability={
+            "max_total_attempts": 1,
+            "timeout_connect_ms": 60_000,
+            "timeout_first_byte_ms": 90_000,
+        },
+    )
+
+    capped = with_policy_timeouts(deployment, generous)
+
+    assert capped.connect_timeout_seconds == 0.5
+    assert capped.first_byte_timeout_seconds == deployment.first_byte_timeout_seconds
+    assert capped.request_deadline_seconds == deployment.request_deadline_seconds
+    assert capped.connect_timeout_seconds < capped.first_byte_timeout_seconds
+    assert capped.first_byte_timeout_seconds <= capped.request_deadline_seconds

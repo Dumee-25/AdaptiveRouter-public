@@ -515,6 +515,26 @@
       "post": {
         "description": "Send a chat request to the model the routing policy chooses for `model`.\n\n`model` is `tenax/auto`, `tenax/<task-class>` or an alias from `GET /v1/models`.\n`x-tenax-policy` names one of the project's active policies; without it the\nproject's default policy applies. Parameters outside the documented subset\nare rejected, not ignored.",
         "operationId": "create_chat_completion_v1_chat_completions_post",
+        "parameters": [
+          {
+            "description": "The request's task class, if not in the model name (`tenax/<task-class>`). Must be on the project's whitelist; if both are given they must agree. Default `general`.",
+            "in": "header",
+            "name": "x-tenax-task-class",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Name of one of the project's active routing policies. Default: the project's default policy. Unknown: `POLICY_NOT_FOUND`.",
+            "in": "header",
+            "name": "x-tenax-policy",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

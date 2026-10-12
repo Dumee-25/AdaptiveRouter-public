@@ -14,6 +14,7 @@ from tests.conftest import (
     AUTH,
     USAGE_CHUNK,
     AsgiCall,
+    RecordingWriter,
     UpstreamLog,
     catalog_of,
     delta_chunk,
@@ -328,3 +329,53 @@ async def test_a_disconnect_is_logged_as_such(
         await call.close()
 
     assert "outcome=client_disconnected" in caplog.text
+
+
+# --- routing: what a stream carries and what it may teach ---------------------------------
+
+
+async def test_a_streamed_response_carries_the_route_headers(running_app: RunningApp) -> None:
+    app = await running_app(simple_stream(sse_event(delta_chunk("a")), sse_event("[DONE]")))
+
+    call = await stream_call(app)
+    await call.read_all()
+
+    assert call.headers["x-tenax-route-id"].startswith("rt_")
+    assert call.headers["x-tenax-policy-version"] == "test-policy@1"
+    assert "x-tenax-model" not in call.headers  # opaque unless the gateway is set to name it
+    await call.close()
+
+
+async def test_a_completed_stream_with_reported_usage_feeds_the_average(
+    running_app: RunningApp, writer: RecordingWriter
+) -> None:
+    handler = simple_stream(
+        sse_event(delta_chunk("a")), sse_event(USAGE_CHUNK), sse_event("[DONE]")
+    )
+    app = await running_app(handler)
+
+    call = await stream_call(app)
+    await call.read_all()
+    await app.state.recorder.drain()
+
+    assert [(o.alias, o.output_tokens) for o in writer.observations] == [("mock-ok", 4)]
+    await call.close()
+
+
+async def test_a_broken_stream_teaches_nothing(
+    running_app: RunningApp, writer: RecordingWriter
+) -> None:
+    async def body() -> AsyncIterator[bytes]:
+        yield sse_event(delta_chunk("partial"))
+        yield sse_event(USAGE_CHUNK)  # even a usage chunk does not count: it never finished
+        raise httpx2.ReadError("connection lost")
+
+    app = await running_app(lambda request: event_stream_response(body()))
+
+    call = await stream_call(app)
+    await call.read_all()
+    await app.state.recorder.drain()
+
+    assert writer.observations == []
+    assert len(writer.served) == 1  # the routing decision is still recorded
+    await call.close()
