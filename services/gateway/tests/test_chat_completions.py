@@ -340,7 +340,10 @@ def test_the_request_deadline_bounds_a_slow_upstream(gateway: GatewayFactory) ->
         await asyncio.sleep(0.5)
         return httpx2.Response(200, json=UPSTREAM_COMPLETION)
 
-    client = gateway(slow, request_deadline_seconds=0.05)
+    impatient = make_deployment(
+        "mock-ok", first_byte_timeout_seconds=0.04, request_deadline_seconds=0.05
+    )
+    client = gateway(slow, catalog=catalog_of(impatient))
 
     started = time.monotonic()
     response = post(client)

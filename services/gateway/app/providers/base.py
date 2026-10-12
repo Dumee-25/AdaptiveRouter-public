@@ -37,6 +37,8 @@ class Deployment:
     connect_timeout_seconds: float
     first_byte_timeout_seconds: float
     stream_idle_timeout_seconds: float
+    # Overall budget for a non-streaming request. connect < first byte <= this.
+    request_deadline_seconds: float
     # The resolved credential, never shown in a repr or log line.
     api_key: str | None = field(default=None, repr=False)
 

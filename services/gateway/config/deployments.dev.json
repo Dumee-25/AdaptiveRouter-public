@@ -40,6 +40,7 @@
       "provider_type": "openai_compatible",
       "base_url": "http://mock-llm:8090",
       "model": "mock-slow",
+      "connect_timeout_seconds": 0.5,
       "first_byte_timeout_seconds": 1,
       "capabilities": { "chat": true, "streaming": true, "system_messages": true }
     },
@@ -85,6 +86,7 @@
       "model": "llama3.2:latest",
       "first_byte_timeout_seconds": 60,
       "stream_idle_timeout_seconds": 60,
+      "request_deadline_seconds": 120,
       "capabilities": {
         "chat": true,
         "streaming": true,

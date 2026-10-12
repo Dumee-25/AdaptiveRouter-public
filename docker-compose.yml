@@ -4,7 +4,8 @@
 #
 # All host ports are bound to 127.0.0.1 only. Every long-running service has a
 # health check. `worker` and `local-llm` from section 17.1 are not here yet:
-# nothing in Phase 0 gives them work.
+# nothing gives `worker` work, and the gateway reaches the Ollama already running
+# on the developer's machine instead of a ~3.6 GB container.
 #
 # The default credentials below are development-only placeholders. Override
 # them in .env (see .env.example); never reuse them anywhere shared.
@@ -84,11 +85,21 @@ services:
       context: services/gateway
     image: tenax/gateway:dev
     environment:
-      APP_ENV: ${APP_ENV:-development}
-      DEV_UPSTREAM_BASE_URL: http://mock-llm:8090
+      <<: *database-env
+      DEPLOYMENTS_FILE: /etc/tenax/deployments.json
+      # The only hosts the gateway may call. mock-llm is the bundled upstream;
+      # host.docker.internal is the Ollama running on the developer's machine.
+      UPSTREAM_ALLOWED_HOSTS: mock-llm,host.docker.internal
+    volumes:
+      - ./services/gateway/config/deployments.dev.json:/etc/tenax/deployments.json:ro
+    # Docker Desktop provides host.docker.internal; this makes it work on Linux too.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       mock-llm:
         condition: service_healthy
+      seed:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:${TENAX_GATEWAY_PORT:-18080}:8080"
     healthcheck:
@@ -115,6 +126,24 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    restart: "no"
+
+  # One-shot, development only: registers a synthetic organization, project and
+  # virtual key so the gateway can be called before a management UI exists.
+  seed:
+    <<: *hardened
+    build:
+      context: services/control_api
+    image: tenax/control-api:dev
+    command: ["python", "-m", "app.seed"]
+    environment:
+      <<: *database-env
+      APP_ENV: ${APP_ENV:-development}
+      # A development placeholder, not a secret. Override it in .env if you like.
+      DEV_SEED_API_KEY: ${DEV_SEED_API_KEY:-tx_test_dev_only_key_for_local_use_0000000000000000000}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     restart: "no"
 
   control-api:

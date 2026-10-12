@@ -19,15 +19,11 @@ from app.providers.base import (
 
 
 async def complete(
-    adapter: ProviderAdapter,
-    deployment: Deployment,
-    prepared: PreparedRequest,
-    *,
-    deadline_seconds: float,
+    adapter: ProviderAdapter, deployment: Deployment, prepared: PreparedRequest
 ) -> ProviderResponse:
-    """A non-streaming completion within an overall deadline."""
+    """A non-streaming completion within the deployment's overall deadline."""
     try:
-        async with asyncio.timeout(deadline_seconds):
+        async with asyncio.timeout(deployment.request_deadline_seconds):
             return await adapter.complete(prepared, deployment)
     except TimeoutError as exc:
         raise ProviderError(

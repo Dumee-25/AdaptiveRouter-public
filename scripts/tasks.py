@@ -174,7 +174,7 @@ def task_migrate(_: argparse.Namespace) -> bool:
 
 
 def task_smoke(args: argparse.Namespace) -> bool:
-    return smoke.run(bring_down=args.down)
+    return smoke.run(bring_down=args.down, local_llm=args.local_llm)
 
 
 def task_check(args: argparse.Namespace) -> bool:
@@ -215,6 +215,11 @@ def build_parser() -> argparse.ArgumentParser:
         "smoke", task_smoke, "Bring the stack up, send the documented request, check the result"
     )
     smoke_parser.add_argument("--down", action="store_true", help="tear the stack down afterwards")
+    smoke_parser.add_argument(
+        "--local-llm",
+        action="store_true",
+        help="also call a real model on this machine (Ollama via host.docker.internal)",
+    )
     add("lint", task_lint, "ruff check and ESLint")
     fmt = add("format", task_format, "ruff format and Prettier (write, or --check)")
     fmt.add_argument("--check", action="store_true", help="check only; change nothing")

@@ -170,7 +170,7 @@ async def test_a_slow_first_chunk_is_a_json_504(running_app: RunningApp) -> None
         await asyncio.sleep(30)
         yield b""
 
-    slow = make_deployment("mock-ok", first_byte_timeout_seconds=0.15)
+    slow = make_deployment("mock-ok", first_byte_timeout_seconds=0.15, connect_timeout_seconds=0.1)
     app = await running_app(
         lambda request: event_stream_response(never()),
         catalog=catalog_of(slow),

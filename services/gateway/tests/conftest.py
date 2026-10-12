@@ -103,6 +103,7 @@ def make_deployment(alias: str = "mock-ok", **overrides: Any) -> Deployment:
         connect_timeout_seconds=1,
         first_byte_timeout_seconds=2,
         stream_idle_timeout_seconds=2,
+        request_deadline_seconds=5,
     )
     return replace(base, **overrides)
 

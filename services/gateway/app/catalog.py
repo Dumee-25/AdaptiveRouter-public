@@ -52,6 +52,7 @@ class DeploymentConfig(BaseModel):
     connect_timeout_seconds: float | None = Field(default=None, gt=0)
     first_byte_timeout_seconds: float | None = Field(default=None, gt=0)
     stream_idle_timeout_seconds: float | None = Field(default=None, gt=0)
+    request_deadline_seconds: float | None = Field(default=None, gt=0)
 
 
 class CatalogConfig(BaseModel):
@@ -108,6 +109,19 @@ def build_catalog(
                     f"{entry.api_key_env} is not set"
                 )
 
+        connect = entry.connect_timeout_seconds or settings.upstream_connect_timeout_seconds
+        first_byte = (
+            entry.first_byte_timeout_seconds or settings.upstream_first_byte_timeout_seconds
+        )
+        deadline = entry.request_deadline_seconds or settings.request_deadline_seconds
+        # SPEC.md section 9.3: the timeout budget must be consistent. A first-byte
+        # allowance longer than the overall deadline could never take effect.
+        if not connect < first_byte <= deadline:
+            raise CatalogError(
+                f"deployment {entry.alias!r}: timeouts must satisfy connect < first byte <= "
+                f"request deadline, got {connect} / {first_byte} / {deadline} seconds"
+            )
+
         deployments.append(
             Deployment(
                 alias=entry.alias,
@@ -115,12 +129,11 @@ def build_catalog(
                 base_url=url,
                 model=entry.model,
                 capabilities=Capabilities(**entry.capabilities.model_dump()),
-                connect_timeout_seconds=entry.connect_timeout_seconds
-                or settings.upstream_connect_timeout_seconds,
-                first_byte_timeout_seconds=entry.first_byte_timeout_seconds
-                or settings.upstream_first_byte_timeout_seconds,
+                connect_timeout_seconds=connect,
+                first_byte_timeout_seconds=first_byte,
                 stream_idle_timeout_seconds=entry.stream_idle_timeout_seconds
                 or settings.upstream_stream_idle_timeout_seconds,
+                request_deadline_seconds=deadline,
                 api_key=api_key,
             )
         )

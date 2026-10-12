@@ -47,6 +47,7 @@ def deployment(capabilities: Capabilities = ALL, api_key: str | None = None) -> 
         connect_timeout_seconds=1,
         first_byte_timeout_seconds=2,
         stream_idle_timeout_seconds=2,
+        request_deadline_seconds=5,
         api_key=api_key,
     )
 

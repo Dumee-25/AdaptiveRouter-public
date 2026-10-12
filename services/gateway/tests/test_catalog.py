@@ -37,7 +37,12 @@ def write(tmp_path: Path, text: str) -> Path:
 
 
 def test_loads_a_catalog_and_applies_default_timeouts(tmp_path: Path) -> None:
-    path = write(tmp_path, catalog_json(entry(), entry("mock-slow", first_byte_timeout_seconds=1)))
+    path = write(
+        tmp_path,
+        catalog_json(
+            entry(), entry("mock-slow", connect_timeout_seconds=0.5, first_byte_timeout_seconds=1)
+        ),
+    )
 
     catalog = load_catalog(path, settings=settings())
 
@@ -103,6 +108,43 @@ def test_invalid_catalogs_are_rejected_with_a_reason(
 ) -> None:
     with pytest.raises(CatalogError, match=message):
         load_catalog(write(tmp_path, text), settings=settings())
+
+
+def test_the_request_deadline_defaults_and_can_be_overridden_per_deployment(
+    tmp_path: Path,
+) -> None:
+    path = write(
+        tmp_path,
+        catalog_json(
+            entry(),
+            entry("patient", first_byte_timeout_seconds=60, request_deadline_seconds=120),
+        ),
+    )
+
+    ok, patient = load_catalog(path, settings=settings()).deployments
+
+    assert ok.request_deadline_seconds == 25.0  # the global default
+    assert patient.request_deadline_seconds == 120.0
+    assert patient.first_byte_timeout_seconds == 60.0
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        # a first-byte allowance longer than the overall deadline can never apply
+        {"first_byte_timeout_seconds": 60},
+        # connect must be shorter than first byte
+        {"connect_timeout_seconds": 5, "first_byte_timeout_seconds": 5},
+        {"connect_timeout_seconds": 20},
+    ],
+)
+def test_an_inconsistent_timeout_budget_stops_startup(
+    tmp_path: Path, overrides: dict[str, Any]
+) -> None:
+    path = write(tmp_path, catalog_json(entry(**overrides)))
+
+    with pytest.raises(CatalogError, match="connect < first byte <= request deadline"):
+        load_catalog(path, settings=settings())
 
 
 def test_a_missing_file_is_a_clear_error(tmp_path: Path) -> None:

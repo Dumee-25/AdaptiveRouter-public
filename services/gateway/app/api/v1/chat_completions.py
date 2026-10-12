@@ -155,9 +155,7 @@ async def create_chat_completion(
 
     if not chat.stream:
         try:
-            result = await dispatcher.complete(
-                adapter, deployment, prepared, deadline_seconds=settings.request_deadline_seconds
-            )
+            result = await dispatcher.complete(adapter, deployment, prepared)
         except ProviderError as exc:
             _log(
                 request_id=request_id,
