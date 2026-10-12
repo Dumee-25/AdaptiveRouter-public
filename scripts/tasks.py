@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Task runner for Tenax. Standard library only.
+
+    uv run scripts/tasks.py <task> [options]
+    uv run scripts/tasks.py --help
+
+There is deliberately no `make` or `pnpm` requirement: this runs wherever
+Python, uv, Node/npm and Docker run, including PowerShell on Windows. CI calls
+the same tasks, so local and CI checks cannot drift apart.
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+import smoke
+
+ROOT = Path(__file__).resolve().parent.parent
+PYTHON_SERVICES = ("gateway", "control_api", "mock_llm")
+WEB_DIR = ROOT / "apps" / "web"
+OPENAPI_DIR = ROOT / "packages" / "schemas" / "openapi"
+# service directory -> checked-in baseline file name
+OPENAPI_BASELINES = {
+    "gateway": "gateway.openapi.json",
+    "control_api": "control-api.openapi.json",
+}
+
+INSTALL_HINTS = {
+    "uv": "Install uv: https://docs.astral.sh/uv/",
+    "npm": "Install Node.js (which includes npm): https://nodejs.org/",
+    "docker": "Install and start Docker Desktop.",
+}
+
+
+def tool(name: str) -> str:
+    path = shutil.which(name)
+    if path is None:
+        raise SystemExit(f"error: '{name}' not found on PATH. {INSTALL_HINTS[name]}")
+    return path
+
+
+def service_dir(service: str) -> Path:
+    return ROOT / "services" / service
+
+
+def run(command: Sequence[str], cwd: Path = ROOT) -> bool:
+    shown = " ".join(Path(command[0]).stem if i == 0 else part for i, part in enumerate(command))
+    print(f"$ {shown}    (in {cwd.relative_to(ROOT) or '.'})", flush=True)
+    return subprocess.run(command, cwd=cwd, check=False).returncode == 0
+
+
+def uv_run(service: str, *args: str) -> bool:
+    return run([tool("uv"), "run", "--frozen", *args], cwd=service_dir(service))
+
+
+def npm(*args: str) -> bool:
+    return run([tool("npm"), *args], cwd=WEB_DIR)
+
+
+def scripts_tool(*args: str) -> bool:
+    """Run a Python tool over scripts/ using the gateway's locked environment."""
+    return run([tool("uv"), "run", "--frozen", "--project", "services/gateway", *args])
+
+
+def each_python_service(*args: str) -> bool:
+    # Run every service even if an earlier one fails, so one run shows everything.
+    results = [uv_run(service, *args) for service in PYTHON_SERVICES]
+    return all(results)
+
+
+def compose(*args: str) -> bool:
+    return run([tool("docker"), "compose", *args])
+
+
+# --- tasks ------------------------------------------------------------------
+
+
+def task_install(_: argparse.Namespace) -> bool:
+    results = [run([tool("uv"), "sync", "--frozen"], cwd=service_dir(s)) for s in PYTHON_SERVICES]
+    results.append(npm("ci"))
+    return all(results)
+
+
+def task_lint(_: argparse.Namespace) -> bool:
+    return all(
+        [
+            each_python_service("ruff", "check", "."),
+            scripts_tool("ruff", "check", "scripts"),
+            npm("run", "lint"),
+        ]
+    )
+
+
+def task_format(args: argparse.Namespace) -> bool:
+    if args.check:
+        return all(
+            [
+                each_python_service("ruff", "format", "--check", "."),
+                scripts_tool("ruff", "format", "--check", "scripts"),
+                npm("run", "format:check"),
+            ]
+        )
+    return all(
+        [
+            each_python_service("ruff", "format", "."),
+            scripts_tool("ruff", "format", "scripts"),
+            npm("run", "format"),
+        ]
+    )
+
+
+def task_typecheck(_: argparse.Namespace) -> bool:
+    return all(
+        [
+            each_python_service("mypy"),
+            scripts_tool("mypy", "--strict", "scripts"),
+            npm("run", "typecheck"),
+        ]
+    )
+
+
+def task_test(_: argparse.Namespace) -> bool:
+    return all([each_python_service("pytest", "-q"), npm("test")])
+
+
+def task_openapi(args: argparse.Namespace) -> bool:
+    if args.check:
+        results = [
+            uv_run(service, "pytest", "-q", "tests/test_openapi.py")
+            for service in OPENAPI_BASELINES
+        ]
+        return all(results)
+
+    ok = True
+    for service, filename in OPENAPI_BASELINES.items():
+        command = [tool("uv"), "run", "--frozen", "python", "-m", "app.openapi_export"]
+        print(f"$ uv run python -m app.openapi_export    (in services/{service})", flush=True)
+        result = subprocess.run(command, cwd=service_dir(service), capture_output=True, check=False)
+        if result.returncode != 0:
+            sys.stderr.write(result.stderr.decode("utf-8", errors="replace"))
+            ok = False
+            continue
+        target = OPENAPI_DIR / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(result.stdout)  # bytes: no newline translation on Windows
+        print(f"  wrote {target.relative_to(ROOT)}")
+    return ok
+
+
+def task_up(_: argparse.Namespace) -> bool:
+    ok = compose("up", "-d", "--build", "--wait", "--wait-timeout", "300")
+    if ok:
+        print("\nTenax is up (all ports are bound to 127.0.0.1):")
+        print("  web          http://127.0.0.1:13000   (override with TENAX_WEB_PORT)")
+        print("  gateway      http://127.0.0.1:18080   (TENAX_GATEWAY_PORT)")
+        print("  control-api  http://127.0.0.1:18081   (TENAX_CONTROL_API_PORT)")
+    return ok
+
+
+def task_down(args: argparse.Namespace) -> bool:
+    extra = ["--volumes"] if args.volumes else []
+    return compose("down", "--remove-orphans", *extra)
+
+
+def task_migrate(_: argparse.Namespace) -> bool:
+    return compose("up", "-d", "--wait", "postgres") and compose(
+        "run", "--rm", "--build", "migrate"
+    )
+
+
+def task_smoke(args: argparse.Namespace) -> bool:
+    return smoke.run(bring_down=args.down)
+
+
+def task_check(args: argparse.Namespace) -> bool:
+    """Everything CI runs except the Compose smoke test."""
+    steps: list[tuple[str, Callable[[argparse.Namespace], bool]]] = [
+        ("lint", task_lint),
+        ("format --check", lambda a: task_format(argparse.Namespace(check=True))),
+        ("typecheck", task_typecheck),
+        ("test", task_test),
+        ("openapi --check", lambda a: task_openapi(argparse.Namespace(check=True))),
+    ]
+    failed: list[str] = []
+    for name, step in steps:
+        print(f"\n==> {name}", flush=True)
+        if not step(args):
+            failed.append(name)
+    print("\n" + ("all checks passed" if not failed else f"FAILED: {', '.join(failed)}"))
+    return not failed
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="tasks.py", description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="task", required=True, metavar="task")
+
+    def add(
+        name: str, func: Callable[[argparse.Namespace], bool], help_text: str
+    ) -> argparse.ArgumentParser:
+        p = sub.add_parser(name, help=help_text)
+        p.set_defaults(func=func)
+        return p
+
+    add("install", task_install, "Install locked dependencies for every service and the web app")
+    add("up", task_up, "Build and start the Compose stack, wait until healthy")
+    down = add("down", task_down, "Stop the Compose stack")
+    down.add_argument("--volumes", action="store_true", help="also delete the database volume")
+    add("migrate", task_migrate, "Apply Alembic migrations (starts Postgres if needed)")
+    smoke_parser = add(
+        "smoke", task_smoke, "Bring the stack up, send the documented request, check the result"
+    )
+    smoke_parser.add_argument("--down", action="store_true", help="tear the stack down afterwards")
+    add("lint", task_lint, "ruff check and ESLint")
+    fmt = add("format", task_format, "ruff format and Prettier (write, or --check)")
+    fmt.add_argument("--check", action="store_true", help="check only; change nothing")
+    add("typecheck", task_typecheck, "mypy (strict) and tsc")
+    add("test", task_test, "pytest and Vitest (includes the OpenAPI drift tests)")
+    openapi = add("openapi", task_openapi, "Regenerate the OpenAPI baselines, or --check drift")
+    openapi.add_argument("--check", action="store_true", help="fail on drift; change nothing")
+    add("check", task_check, "lint, format --check, typecheck, test, openapi --check")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return 0 if args.func(args) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

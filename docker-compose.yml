@@ -1,0 +1,172 @@
+# Tenax local development stack (SPEC.md section 17.1).
+#
+#   docker compose up --build      # or: uv run scripts/tasks.py up
+#
+# All host ports are bound to 127.0.0.1 only. Every long-running service has a
+# health check. `worker` and `local-llm` from section 17.1 are not here yet:
+# nothing in Phase 0 gives them work.
+#
+# The default credentials below are development-only placeholders. Override
+# them in .env (see .env.example); never reuse them anywhere shared.
+
+name: tenax
+
+x-hardened: &hardened
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-database-env: &database-env
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-tenax}:${POSTGRES_PASSWORD:-tenax-dev-only-password}@postgres:5432/${POSTGRES_DB:-tenax}
+
+x-healthcheck-timing: &healthcheck-timing
+  interval: 5s
+  timeout: 3s
+  retries: 12
+  start_period: 5s
+
+services:
+  postgres:
+    image: postgres:18.6-trixie
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tenax}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tenax-dev-only-password}
+      POSTGRES_DB: ${POSTGRES_DB:-tenax}
+    volumes:
+      # PostgreSQL 18+ images keep the versioned data directory under this path.
+      - postgres-data:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:${TENAX_POSTGRES_PORT:-15432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  redis:
+    image: redis:8.8.3-alpine3.23
+    # Redis holds only derived, rebuildable state (policy cache, counters), so
+    # persistence is off.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:${TENAX_REDIS_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  mock-llm:
+    <<: *hardened
+    build:
+      context: services/mock_llm
+    image: tenax/mock-llm:dev
+    ports:
+      - "127.0.0.1:${TENAX_MOCK_LLM_PORT:-18090}:8090"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health/ready', timeout=2)"
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  gateway:
+    <<: *hardened
+    build:
+      context: services/gateway
+    image: tenax/gateway:dev
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DEV_UPSTREAM_BASE_URL: http://mock-llm:8090
+    depends_on:
+      mock-llm:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${TENAX_GATEWAY_PORT:-18080}:8080"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=2)"
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # One-shot job: applies Alembic migrations, then exits. The control API only
+  # starts after it completes, and never creates tables itself.
+  migrate:
+    <<: *hardened
+    build:
+      context: services/control_api
+    image: tenax/control-api:dev
+    command: ["alembic", "upgrade", "head"]
+    environment: *database-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  control-api:
+    <<: *hardened
+    build:
+      context: services/control_api
+    image: tenax/control-api:dev
+    environment: *database-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${TENAX_CONTROL_API_PORT:-18081}:8081"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health/ready', timeout=2)"
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  web:
+    <<: *hardened
+    build:
+      context: apps/web
+    image: tenax/web:dev
+    environment:
+      # Read by the web server at request time, over the internal network.
+      GATEWAY_INTERNAL_URL: http://gateway:8080
+      CONTROL_API_INTERNAL_URL: http://control-api:8081
+    depends_on:
+      gateway:
+        condition: service_healthy
+      control-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${TENAX_WEB_PORT:-13000}:3000"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+volumes:
+  postgres-data:
