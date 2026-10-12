@@ -34,9 +34,9 @@ from adaptive_router import (
     RateCard,
 )
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from tenax_security.egress import EgressError, parse_allowed_hosts, validate_upstream_url
 
 from app.providers.base import Capabilities, Deployment
-from app.security.egress import EgressError, parse_allowed_hosts, validate_upstream_url
 from app.settings import Settings
 
 # Lowercase, no slash: an alias can never collide with the reserved tenax/ namespace.

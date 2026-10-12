@@ -14,8 +14,8 @@ from uuid import UUID
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from tenax_security.virtual_keys import hash_key, is_valid_key_format
 
-from app.auth.keys import hash_key, is_valid_key_format
 from app.auth.store import KeyRecord, KeyStore
 from app.errors import ErrorCode, GatewayError
 

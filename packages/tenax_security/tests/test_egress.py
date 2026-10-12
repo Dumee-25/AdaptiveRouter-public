@@ -1,6 +1,6 @@
 import pytest
 
-from app.security.egress import EgressError, parse_allowed_hosts, validate_upstream_url
+from tenax_security.egress import EgressError, parse_allowed_hosts, validate_upstream_url
 
 ALLOWED = frozenset({"mock-llm", "host.docker.internal", "api.example.com"})
 
@@ -62,6 +62,12 @@ def test_metadata_and_link_local_addresses_are_blocked_even_if_allowlisted(addre
         )
 
 
+def test_https_can_be_required() -> None:
+    check("https://api.example.com", require_https=True)
+    with pytest.raises(EgressError, match="https"):
+        check("http://mock-llm:8090", require_https=True)
+
+
 def test_an_empty_allowlist_permits_nothing() -> None:
     with pytest.raises(EgressError, match="allowlist"):
         validate_upstream_url(
@@ -69,15 +75,8 @@ def test_an_empty_allowlist_permits_nothing() -> None:
         )
 
 
-def test_https_can_be_required() -> None:
-    check("https://api.example.com", require_https=True)
-    with pytest.raises(EgressError, match="https"):
-        check("http://mock-llm:8090", require_https=True)
-
-
-def test_parse_allowed_hosts() -> None:
-    assert parse_allowed_hosts(" Mock-LLM , host.docker.internal.,, ") == {
-        "mock-llm",
-        "host.docker.internal",
-    }
+def test_the_allowlist_is_parsed_loosely_but_compared_exactly() -> None:
+    assert parse_allowed_hosts(" Mock-LLM , host.docker.internal.,, ") == frozenset(
+        {"mock-llm", "host.docker.internal"}
+    )
     assert parse_allowed_hosts("") == frozenset()

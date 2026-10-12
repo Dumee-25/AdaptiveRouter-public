@@ -1,9 +1,15 @@
-"""Where the gateway is allowed to connect (SPEC.md sections 6.4 and 13.4).
+"""Where Tenax is allowed to connect (SPEC.md sections 6.4 and 13.4).
 
 A request must never be able to make the gateway call an arbitrary address.
-Upstream URLs come from operator configuration, and each one is checked at
-startup against an explicit host allowlist. The allowlist is mandatory: an
-empty one permits nothing, so a missing setting cannot open egress.
+Upstream URLs are chosen by an organization's administrators, so each one is
+checked against an explicit, operator-controlled host allowlist when it is saved
+and again when it is used. The allowlist is mandatory: an empty one permits
+nothing, so a missing setting cannot open egress.
+
+The allowlist names *hosts the operator has approved* (a provider's API host, a
+local inference server). An organization administrator can choose among them but
+can never add one, which is what keeps a tenant from pointing Tenax at an
+internal address.
 """
 
 import ipaddress
@@ -18,7 +24,7 @@ _METADATA_ADDRESSES = frozenset(
 
 
 class EgressError(ValueError):
-    """An upstream URL that the gateway must not call."""
+    """An upstream URL that Tenax must not call."""
 
 
 def parse_allowed_hosts(value: str) -> frozenset[str]:

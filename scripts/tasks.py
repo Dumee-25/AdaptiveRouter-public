@@ -27,6 +27,7 @@ PYTHON_PROJECTS = {
     "control_api": ROOT / "services" / "control_api",
     "mock_llm": ROOT / "services" / "mock_llm",
     "adaptive_router": ROOT / "packages" / "adaptive_router",
+    "tenax_security": ROOT / "packages" / "tenax_security",
 }
 # The services that expose an OpenAPI document live in OPENAPI_BASELINES below.
 WEB_DIR = ROOT / "apps" / "web"

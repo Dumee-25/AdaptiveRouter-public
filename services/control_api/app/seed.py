@@ -26,6 +26,7 @@ from typing import Any
 
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
+from tenax_security.virtual_keys import hash_key, is_valid_key_format, key_prefix
 
 from app import policies
 from app.db import create_db_engine
@@ -40,7 +41,6 @@ from app.models import (
     VirtualApiKey,
 )
 from app.settings import Settings
-from app.virtual_keys import hash_key, is_valid_key_format, key_prefix
 
 # Stable IDs, so re-running the seed (and the gateway's tests) can rely on them.
 _NAMESPACE = uuid.UUID("7d1b1c0e-5d6f-4f55-9a50-1d2f6f0c0a01")

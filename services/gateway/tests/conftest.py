@@ -35,8 +35,8 @@ from adaptive_router import (
 )
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from tenax_security.virtual_keys import hash_key
 
-from app.auth.keys import hash_key
 from app.auth.store import KeyRecord
 from app.catalog import Catalog
 from app.main import create_app

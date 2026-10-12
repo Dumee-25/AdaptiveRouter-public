@@ -7,6 +7,7 @@ import pytest
 from alembic import command
 from sqlalchemy import Engine, create_engine, func, select
 from sqlalchemy.orm import Session
+from tenax_security.virtual_keys import hash_key
 
 from app import policies
 from app.models import (
@@ -28,7 +29,6 @@ from app.seed import (
     seed_dev_data,
 )
 from app.settings import Settings
-from app.virtual_keys import hash_key
 
 DEV_KEY = "tx_test_dev_only_key_for_local_use_0000000000000000000"
 

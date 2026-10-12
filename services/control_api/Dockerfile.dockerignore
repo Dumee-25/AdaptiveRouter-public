@@ -5,6 +5,8 @@
 
 !packages/adaptive_router/pyproject.toml
 !packages/adaptive_router/src
+!packages/tenax_security/pyproject.toml
+!packages/tenax_security/src
 
 !services/control_api/pyproject.toml
 !services/control_api/uv.lock

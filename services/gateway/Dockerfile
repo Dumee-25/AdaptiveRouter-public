@@ -13,9 +13,10 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
 # pyproject.toml resolves here exactly as it does on a developer machine.
 WORKDIR /services/gateway
 COPY packages/adaptive_router /packages/adaptive_router
+COPY packages/tenax_security /packages/tenax_security
 COPY services/gateway/pyproject.toml services/gateway/uv.lock ./
-# --no-editable installs adaptive-router as an ordinary package, so the runtime
-# image needs the virtualenv and nothing from /packages.
+# --no-editable installs the path dependencies as ordinary packages, so the
+# runtime image needs the virtualenv and nothing from /packages.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project --no-editable
 
