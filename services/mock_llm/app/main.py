@@ -17,14 +17,15 @@ from app.schemas import (
     ErrorResponse,
     HealthResponse,
 )
+from app.stats import STATS
 
 SERVICE_NAME = "mock-llm"
 API_VERSION = "0.1.0"
 
 
-def _error(message: str, *, code: str | None = None) -> JSONResponse:
+def _error(message: str, *, code: str | None = None, status: int = 400) -> JSONResponse:
     body = ErrorResponse(error=ErrorBody(message=message, type="invalid_request_error", code=code))
-    return JSONResponse(body.model_dump(), status_code=400)
+    return JSONResponse(body.model_dump(), status_code=status)
 
 
 def create_app() -> FastAPI:
@@ -54,12 +55,22 @@ def create_app() -> FastAPI:
         responses={400: {"model": ErrorResponse}},
     )
     async def chat_completions(request: ChatCompletionRequest) -> Response:
-        if request.stream:
-            return _error(
-                "Streaming is not implemented in mock-llm yet.", code="stream_not_supported"
-            )
+        STATS.requests_total += 1
         scenario = resolve_scenario(request)
+        if scenario is None:
+            return _error(
+                f"The model `{request.model}` does not exist.", code="model_not_found", status=404
+            )
         return await scenario(request)
+
+    @app.get("/_mock/stats", summary="What the mock has seen (for tests)")
+    async def stats() -> dict[str, int]:
+        return STATS.as_dict()
+
+    @app.post("/_mock/reset", summary="Zero the counters (for tests)")
+    async def reset() -> dict[str, int]:
+        STATS.reset()
+        return STATS.as_dict()
 
     return app
 
