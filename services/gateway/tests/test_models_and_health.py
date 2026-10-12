@@ -4,6 +4,7 @@ from app.providers.base import Capabilities
 from tests.conftest import (
     AUTH,
     FakeKeyStore,
+    FakeRoutingStore,
     GatewayFactory,
     UpstreamLog,
     catalog_of,
@@ -89,7 +90,7 @@ def test_ready_when_the_key_store_is_reachable(gateway: GatewayFactory) -> None:
     assert response.json() == {
         "service": "gateway",
         "status": "ok",
-        "checks": {"database": "ok"},
+        "checks": {"database": "ok", "routing": "ok"},
     }
 
 
@@ -105,8 +106,20 @@ def test_not_ready_when_the_key_store_is_down(
     assert response.json() == {
         "service": "gateway",
         "status": "unavailable",
-        "checks": {"database": "failed"},
+        "checks": {"database": "failed", "routing": "ok"},
     }
+
+
+def test_not_ready_when_the_routing_tables_are_not_usable(gateway: GatewayFactory) -> None:
+    # A database that answers but has not been migrated to this code's schema.
+    store = FakeRoutingStore(None)
+    store.healthy = False
+    client = gateway(routing=store)
+
+    response = client.get("/health/ready")
+
+    assert response.status_code == 503
+    assert response.json()["checks"] == {"database": "ok", "routing": "failed"}
 
 
 def test_provider_trouble_does_not_make_the_gateway_unready(gateway: GatewayFactory) -> None:

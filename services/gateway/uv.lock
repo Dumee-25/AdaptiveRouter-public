@@ -3,6 +3,24 @@ revision = 3
 requires-python = "==3.13.*"
 
 [[package]]
+name = "adaptive-router"
+version = "0.1.0"
+source = { editable = "../../packages/adaptive_router" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.14,<3" }]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "mypy", specifier = ">=2.4,<3" },
+    { name = "pytest", specifier = ">=9.1,<10" },
+    { name = "ruff", specifier = ">=0.17,<1" },
+]
+
+[[package]]
 name = "aiosqlite"
 version = "0.22.1"
 source = { registry = "https://pypi.org/simple" }
@@ -578,6 +596,7 @@ name = "tenax-gateway"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "adaptive-router" },
     { name = "fastapi" },
     { name = "httpx2" },
     { name = "psycopg", extra = ["binary"] },
@@ -597,6 +616,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "adaptive-router", editable = "../../packages/adaptive_router" },
     { name = "fastapi", specifier = ">=0.143,<1" },
     { name = "httpx2", specifier = ">=2.13,<3" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3,<4" },

@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Tenax gateway: the OpenAI-style data plane"
 requires-python = ">=3.13,<3.14"
 dependencies = [
+    "adaptive-router",
     "fastapi>=0.143,<1",
     "httpx2>=2.13,<3",
     "psycopg[binary]>=3.3,<4",
@@ -24,6 +25,11 @@ dev = [
 [tool.uv]
 # An application, not a library: install the dependencies, not the project.
 package = false
+
+[tool.uv.sources]
+# The shared routing engine and policy schema. Editable, so a change there is
+# seen here without reinstalling.
+adaptive-router = { path = "../../packages/adaptive_router", editable = true }
 
 [tool.ruff]
 line-length = 100

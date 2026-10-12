@@ -19,9 +19,13 @@ x-hardened: &hardened
 x-database-env: &database-env
   DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-tenax}:${POSTGRES_PASSWORD:-tenax-dev-only-password}@postgres:5432/${POSTGRES_DB:-tenax}
 
-# The control API image depends on packages/adaptive_router by path, so it is
-# built from the repository root (services/control_api/Dockerfile.dockerignore
-# limits what is sent).
+# The gateway and control API images depend on packages/adaptive_router by path,
+# so they are built from the repository root. Each Dockerfile.dockerignore is an
+# allowlist that limits what is sent to the daemon.
+x-gateway-build: &gateway-build
+  context: .
+  dockerfile: services/gateway/Dockerfile
+
 x-control-api-build: &control-api-build
   context: .
   dockerfile: services/control_api/Dockerfile
@@ -88,8 +92,7 @@ services:
 
   gateway:
     <<: *hardened
-    build:
-      context: services/gateway
+    build: *gateway-build
     image: tenax/gateway:dev
     environment:
       <<: *database-env
@@ -97,6 +100,9 @@ services:
       # The only hosts the gateway may call. mock-llm is the bundled upstream;
       # host.docker.internal is the Ollama running on the developer's machine.
       UPSTREAM_ALLOWED_HOSTS: mock-llm,host.docker.internal
+      # Development only: name the chosen deployment in x-tenax-provider and
+      # x-tenax-model so a routing choice is visible to a client (SPEC.md 5.5).
+      EXPOSE_ROUTE_DETAILS: "true"
     volumes:
       - ./services/gateway/config/deployments.dev.json:/etc/tenax/deployments.json:ro
     # Docker Desktop provides host.docker.internal; this makes it work on Linux too.
@@ -146,6 +152,11 @@ services:
       APP_ENV: ${APP_ENV:-development}
       # A development placeholder, not a secret. Override it in .env if you like.
       DEV_SEED_API_KEY: ${DEV_SEED_API_KEY:-tx_test_dev_only_key_for_local_use_0000000000000000000}
+      # The seed checks its policies against the gateway's catalog, so a policy
+      # that names a deployment which does not exist is caught here.
+      DEPLOYMENTS_FILE: /etc/tenax/deployments.json
+    volumes:
+      - ./services/gateway/config/deployments.dev.json:/etc/tenax/deployments.json:ro
     depends_on:
       migrate:
         condition: service_completed_successfully

@@ -2,14 +2,37 @@
 
 import asyncio
 import json
+import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, MutableMapping
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterator,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from contextlib import suppress
 from dataclasses import replace
+from decimal import Decimal
 from typing import Any
 
 import httpx2
 import pytest
+from adaptive_router import (
+    Candidate,
+    CapabilityProfile,
+    EvaluationSetInfo,
+    LatencyPrior,
+    OutputTokenStats,
+    PolicyDocument,
+    QualityResult,
+    RateCard,
+    document_hash,
+    parse_policy,
+)
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -18,6 +41,8 @@ from app.auth.store import KeyRecord
 from app.catalog import Catalog
 from app.main import create_app
 from app.providers.base import Capabilities, Deployment
+from app.routing.recorder import OutputObservation, ServedDecision, ShadowDecisionRecord
+from app.routing.snapshot import LoadedPolicy, PolicyRef, RoutingSnapshot
 from app.settings import Settings
 
 SyncHandler = Callable[[httpx2.Request], httpx2.Response]
@@ -108,14 +133,173 @@ def make_deployment(alias: str = "mock-ok", **overrides: Any) -> Deployment:
     return replace(base, **overrides)
 
 
+def candidate_for(deployment: Deployment, **overrides: Any) -> Candidate:
+    """What the router is told about a test deployment: priced, timed and verified-enough."""
+    caps = deployment.capabilities
+    base = Candidate(
+        alias=deployment.alias,
+        provider="mock",
+        capabilities=CapabilityProfile(
+            chat=caps.chat,
+            streaming=caps.streaming,
+            system_messages=caps.system_messages,
+            developer_role=caps.developer_role,
+        ),
+        region="eu-west",
+        region_verified=True,
+        rate_card=RateCard("USD", Decimal("0.10"), Decimal("0.40"), "admin_declared", False),
+        latency=LatencyPrior(100, Decimal("1"), "admin_declared", False),
+        reliability=0.95,
+    )
+    return replace(base, **overrides)
+
+
+def catalog_of(
+    *deployments: Deployment, candidates: Mapping[str, Candidate] | None = None
+) -> Catalog:
+    """A catalog of deployments, each with a default candidate profile.
+
+    ``candidates`` replaces the profile of the aliases it names.
+    """
+    built = {d.alias: candidate_for(d) for d in deployments}
+    return Catalog(deployments=deployments, candidates={**built, **(candidates or {})})
+
+
 def make_catalog(*extra: Deployment) -> Catalog:
-    default = make_deployment("mock-ok")
-    return Catalog(deployments=(default, *extra), default=default)
+    return catalog_of(make_deployment("mock-ok"), *extra)
 
 
-def catalog_of(*deployments: Deployment) -> Catalog:
-    """A catalog whose default is the first deployment given."""
-    return Catalog(deployments=deployments, default=deployments[0])
+# --- policies and routing state ---------------------------------------------------------
+
+
+def policy_document(aliases: Sequence[str], **overrides: Any) -> PolicyDocument:
+    """A valid policy over ``aliases``: ``priority`` in the order given, by default.
+
+    ``overrides`` replace top-level sections (``routing``, ``constraints``...).
+    """
+    raw: dict[str, Any] = {
+        "schema_version": 1,
+        "name": "test-policy",
+        "routing": {
+            "strategy": "priority",
+            "allowed_model_aliases": list(aliases),
+            "priority_order": list(aliases),
+            "output_token_estimate": {
+                "source": "rolling_average",
+                "min_samples": 5,
+                "default_output_tokens": 100,
+                "max_output_tokens_bound": 1024,
+            },
+        },
+        "constraints": {
+            "max_estimated_request_cost_usd": "1.00",
+            "deadline_ms": 25000,
+            "provider_allowlist": ["mock"],
+            "unknown_price_behavior": "reject",
+            "quality_gates": [],
+        },
+        "reliability": {
+            "max_total_attempts": 1,
+            "retry_transient_statuses": [],
+            "fallback_before_first_byte": False,
+            "fallback_after_first_byte": False,
+            "timeout_connect_ms": 3000,
+            "timeout_first_byte_ms": 12000,
+        },
+    }
+    raw.update(overrides)
+    document, report = parse_policy(raw)
+    assert document is not None, report
+    return document
+
+
+def loaded(document: PolicyDocument, *, version: int = 1) -> LoadedPolicy:
+    namespace = uuid.UUID(int=0xA11CE)
+    ref = PolicyRef(
+        policy_id=uuid.uuid5(namespace, document.name),
+        version_id=uuid.uuid5(namespace, f"{document.name}@{version}"),
+        name=document.name,
+        version=version,
+        document_hash=document_hash(document),
+    )
+    return LoadedPolicy(ref, document)
+
+
+class FakeRoutingStore:
+    """Serves routing state from memory. ``fail`` and ``healthy`` simulate a database outage."""
+
+    def __init__(
+        self,
+        default: PolicyDocument | None,
+        *,
+        named: Mapping[str, PolicyDocument] | None = None,
+        shadow: PolicyDocument | None = None,
+        evaluation_sets: Mapping[str, EvaluationSetInfo] | None = None,
+        quality_results: Collection[QualityResult] = (),
+        output_stats: OutputTokenStats | None = None,
+    ) -> None:
+        self.default = default
+        self.named = dict(named or {})
+        self.shadow = shadow
+        self.evaluation_sets = dict(evaluation_sets or {})
+        self.quality_results = tuple(quality_results)
+        self.output_stats = output_stats or OutputTokenStats()
+        self.fail = False
+        self.healthy = True
+        self.requests: list[tuple[uuid.UUID, str | None, str]] = []
+
+    async def snapshot(
+        self, project_id: uuid.UUID, *, policy_name: str | None, task_class: str
+    ) -> RoutingSnapshot:
+        self.requests.append((project_id, policy_name, task_class))
+        if self.fail:
+            raise ConnectionError("database is down")
+        document = self.named.get(policy_name) if policy_name else self.default
+        sets = {n: s for n, s in self.evaluation_sets.items() if s.task_class == task_class}
+        return RoutingSnapshot(
+            served=None if document is None else loaded(document),
+            shadow=None if self.shadow is None else loaded(self.shadow),
+            evaluation_sets=sets,
+            quality_results=tuple(r for r in self.quality_results if r.evaluation_set in sets),
+            output_stats=self.output_stats,
+        )
+
+    async def ping(self) -> bool:
+        return self.healthy
+
+
+class RecordingWriter:
+    """Collects what the recorder would have written."""
+
+    def __init__(self) -> None:
+        self.served: list[ServedDecision] = []
+        self.shadow: list[ShadowDecisionRecord] = []
+        self.observations: list[OutputObservation] = []
+        self.fail = False
+
+    async def write_served(self, record: ServedDecision) -> None:
+        if self.fail:
+            raise ConnectionError("database is down")
+        self.served.append(record)
+
+    async def write_shadow(self, record: ShadowDecisionRecord) -> None:
+        if self.fail:
+            raise ConnectionError("database is down")
+        self.shadow.append(record)
+
+    async def observe_output(self, observation: OutputObservation) -> None:
+        if self.fail:
+            raise ConnectionError("database is down")
+        self.observations.append(observation)
+
+
+def wait_until(condition: Callable[[], bool], *, seconds: float = 3.0) -> None:
+    """Poll for something the recorder does off the request (sync tests)."""
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out waiting for the recorder")
+        time.sleep(0.01)
 
 
 class UpstreamLog:
@@ -182,8 +366,22 @@ def key_store() -> FakeKeyStore:
 
 
 @pytest.fixture
-def gateway(key_store: FakeKeyStore) -> Iterator[GatewayFactory]:
-    """Build a started gateway whose upstream is answered by ``handler``."""
+def writer() -> RecordingWriter:
+    return RecordingWriter()
+
+
+def default_routing_store(catalog: Catalog) -> FakeRoutingStore:
+    """A policy that routes to the catalog's first deployment, as before routing existed."""
+    return FakeRoutingStore(policy_document([d.alias for d in catalog.deployments]))
+
+
+@pytest.fixture
+def gateway(key_store: FakeKeyStore, writer: RecordingWriter) -> Iterator[GatewayFactory]:
+    """Build a started gateway whose upstream is answered by ``handler``.
+
+    The routing state is ``routing`` if given, otherwise a ``priority`` policy over
+    the catalog in the order it lists its deployments.
+    """
     started: list[TestClient] = []
 
     def build(
@@ -191,12 +389,16 @@ def gateway(key_store: FakeKeyStore) -> Iterator[GatewayFactory]:
         *,
         catalog: Catalog | None = None,
         store: FakeKeyStore | None = None,
+        routing: FakeRoutingStore | None = None,
         **settings: Any,
     ) -> TestClient:
+        chosen = catalog or make_catalog()
         app = create_app(
             Settings(**settings),
-            catalog=catalog or make_catalog(),
+            catalog=chosen,
             key_store=store or key_store,
+            routing_store=routing or default_routing_store(chosen),
+            decision_writer=writer,
             upstream_transport=httpx2.MockTransport(handler),
         )
         client = TestClient(app, raise_server_exceptions=False)
@@ -307,7 +509,9 @@ def sse_events(body: bytes) -> list[str]:
 
 
 @pytest.fixture
-async def running_app(key_store: FakeKeyStore) -> AsyncIterator[Callable[..., FastAPI]]:
+async def running_app(
+    key_store: FakeKeyStore, writer: RecordingWriter
+) -> AsyncIterator[Callable[..., FastAPI]]:
     """A factory for apps that are started (lifespan run) inside the test's event loop."""
     stack: list[Any] = []
 
@@ -316,12 +520,16 @@ async def running_app(key_store: FakeKeyStore) -> AsyncIterator[Callable[..., Fa
         *,
         catalog: Catalog | None = None,
         store: FakeKeyStore | None = None,
+        routing: FakeRoutingStore | None = None,
         **settings: Any,
     ) -> FastAPI:
+        chosen = catalog or make_catalog()
         app = create_app(
             Settings(**settings),
-            catalog=catalog or make_catalog(),
+            catalog=chosen,
             key_store=store or key_store,
+            routing_store=routing or default_routing_store(chosen),
+            decision_writer=writer,
             upstream_transport=httpx2.MockTransport(handler),
         )
         context = app.router.lifespan_context(app)

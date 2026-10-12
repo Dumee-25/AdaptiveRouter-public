@@ -1,0 +1,133 @@
+"""The gateway's side of routing: get the snapshot, ask the engine, explain failures.
+
+The engine (``adaptive_router.decide``) is pure. This module is the glue the
+handler calls, and it owns the two decisions that are about *serving* rather
+than *choosing*:
+
+- A request that cannot be governed is refused. If the routing state cannot be
+  read, or the stored policy is unusable, the answer is an error: the request is
+  never served ungoverned.
+- A request that cannot be satisfied is explained. When nothing is eligible the
+  client gets ``NO_ELIGIBLE_DEPLOYMENT`` with the reason codes (they are policy
+  vocabulary and the client's own aliases, never upstream detail).
+"""
+
+import asyncio
+import logging
+import re
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from uuid import UUID
+
+from adaptive_router import Candidate, Decision, RoutingInputs, RoutingRequest
+from adaptive_router.policies import NAME_PATTERN
+
+from app.errors import ErrorCode, GatewayError
+from app.providers.base import ChatRequest
+from app.routing.snapshot import LoadedPolicy, RoutingSnapshot
+from app.routing.store import PolicyDocumentError, RoutingStore
+
+logger = logging.getLogger("tenax.gateway.routing")
+
+POLICY_HEADER = "x-tenax-policy"
+_POLICY_NAME = re.compile(NAME_PATTERN)
+
+# How much of an eligibility explanation goes into an error message.
+_MAX_REASON_CHARS = 600
+
+
+def policy_name_from_header(value: str | None) -> str | None:
+    """The policy the caller named, validated, or None for the project default."""
+    if value is None:
+        return None
+    candidate = value.strip()
+    if _POLICY_NAME.fullmatch(candidate) is None:
+        raise GatewayError(
+            ErrorCode.INVALID_REQUEST, f"The {POLICY_HEADER} header is not a valid policy name."
+        )
+    return candidate
+
+
+def routing_request(
+    chat: ChatRequest, *, task_class: str, explicit_alias: str | None
+) -> RoutingRequest:
+    """The features of a request that routing depends on. Never its content."""
+    return RoutingRequest(
+        task_class=task_class,
+        input_chars=sum(len(message.content) for message in chat.messages),
+        needs_streaming=chat.stream,
+        roles=frozenset(message.role for message in chat.messages),
+        max_tokens=chat.max_tokens,
+        explicit_alias=explicit_alias,
+        now=datetime.now(UTC),
+    )
+
+
+class RoutingService:
+    def __init__(self, store: RoutingStore, *, state_timeout_seconds: float) -> None:
+        self._store = store
+        self._timeout = state_timeout_seconds
+
+    async def snapshot(
+        self, project_id: UUID, *, policy_name: str | None, task_class: str
+    ) -> RoutingSnapshot:
+        """The policy in force and its evidence, or the error that explains why not."""
+        try:
+            async with asyncio.timeout(self._timeout):
+                snapshot = await self._store.snapshot(
+                    project_id, policy_name=policy_name, task_class=task_class
+                )
+        except PolicyDocumentError as exc:
+            logger.error("unusable policy: %s", exc)
+            raise GatewayError(
+                ErrorCode.INTERNAL_ERROR, "The routing policy could not be loaded."
+            ) from exc
+        except Exception as exc:
+            # Fail closed: without the policy, nothing is let through.
+            logger.error("routing state unavailable (%s)", type(exc).__name__)
+            raise GatewayError(
+                ErrorCode.INTERNAL_ERROR,
+                "Routing is temporarily unavailable.",
+                http_status=503,
+                retryable=True,
+            ) from exc
+
+        if snapshot.served is None:
+            if policy_name is not None:
+                message = f"There is no active routing policy named {policy_name!r}."
+            else:
+                message = "This project has no default routing policy."
+            raise GatewayError(ErrorCode.POLICY_NOT_FOUND, message)
+        return snapshot
+
+    @staticmethod
+    def inputs(
+        snapshot: RoutingSnapshot,
+        policy: LoadedPolicy,
+        request: RoutingRequest,
+        candidates: Mapping[str, Candidate],
+    ) -> RoutingInputs:
+        return RoutingInputs(
+            request=request,
+            policy=policy.document,
+            candidates=candidates,
+            evaluation_sets=snapshot.evaluation_sets,
+            quality_results=snapshot.quality_results,
+            output_stats=snapshot.output_stats,
+        )
+
+
+def explain_ineligible(decision: Decision, *, policy_name: str, version: int) -> GatewayError:
+    """``NO_ELIGIBLE_DEPLOYMENT`` with the reason each candidate was removed."""
+    parts: list[str] = []
+    for candidate in decision.candidates:
+        codes = ", ".join(candidate.reasons) or "ineligible"
+        parts.append(f"{candidate.alias}: {codes}")
+    detail = "; ".join(parts)
+    if len(detail) > _MAX_REASON_CHARS:
+        detail = detail[: _MAX_REASON_CHARS - 1] + "…"
+    return GatewayError(
+        ErrorCode.NO_ELIGIBLE_DEPLOYMENT,
+        f"No permitted deployment can serve this request under policy "
+        f"{policy_name!r} (version {version}) for task class {decision.task_class!r}. {detail}",
+    )

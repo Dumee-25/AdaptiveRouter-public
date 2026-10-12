@@ -7,7 +7,10 @@
 - ``tenax/<task-class>``: the same, with the class in the name. The class must
   be on the project's whitelist.
 - an explicit alias from the deployment catalog: restricts the request to that
-  alias' deployment.
+  alias' deployment. The policy's constraints still apply to it.
+
+Resolving the name never picks a deployment for ``auto`` or a task class: that
+is the router's job, under the policy in force.
 
 An unknown task class is rejected, never treated as ``general``. (SPEC.md
 section 18.1 says a class "falls back to general only as documented", but
@@ -41,7 +44,8 @@ class ResolvedModel:
     requested: str
     kind: AliasKind
     task_class: str
-    deployment: Deployment
+    # Set only for an explicit alias. For auto and task-class names the router chooses.
+    deployment: Deployment | None = None
 
 
 def allowed_task_classes(project_classes: Collection[str]) -> frozenset[str]:
@@ -78,9 +82,7 @@ def resolve_model(
     if model.startswith(TENAX_PREFIX):
         name = model.removeprefix(TENAX_PREFIX)
         if name == AUTO:
-            return ResolvedModel(
-                model, AliasKind.AUTO, header_class or DEFAULT_TASK_CLASS, catalog.default
-            )
+            return ResolvedModel(model, AliasKind.AUTO, header_class or DEFAULT_TASK_CLASS)
         if name not in allowed:
             raise _unknown_alias()
         if header_class is not None and header_class != name:
@@ -88,7 +90,7 @@ def resolve_model(
                 ErrorCode.INVALID_REQUEST,
                 f"The {TASK_CLASS_HEADER} header conflicts with the task class in the model name.",
             )
-        return ResolvedModel(model, AliasKind.TASK_CLASS, name, catalog.default)
+        return ResolvedModel(model, AliasKind.TASK_CLASS, name)
 
     deployment = catalog.get(model)
     if deployment is None:

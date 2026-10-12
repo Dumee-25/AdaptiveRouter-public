@@ -43,6 +43,34 @@ def _capabilities(value: Capabilities) -> ModelCapabilities:
     return ModelCapabilities(**asdict(value))
 
 
+def _routed_capabilities(catalog: Catalog) -> ModelCapabilities:
+    """What ``tenax/auto`` and ``tenax/<task-class>`` may be able to do.
+
+    The router picks per request among the deployments it can price and time, so
+    the honest answer is "whatever some such deployment supports". A request that
+    needs more than any one deployment offers is refused with
+    ``NO_ELIGIBLE_DEPLOYMENT`` rather than half-served.
+    """
+    routable = []
+    for deployment in catalog.deployments:
+        candidate = catalog.candidates.get(deployment.alias)
+        if (
+            candidate is not None
+            and candidate.enabled
+            and candidate.rate_card is not None
+            and candidate.latency is not None
+        ):
+            routable.append(deployment.capabilities)
+    pool = routable or [d.capabilities for d in catalog.deployments]
+    return ModelCapabilities(
+        chat=any(c.chat for c in pool),
+        streaming=any(c.streaming for c in pool),
+        stream_usage=any(c.stream_usage for c in pool),
+        system_messages=any(c.system_messages for c in pool),
+        developer_role=any(c.developer_role for c in pool),
+    )
+
+
 @router.get(
     "/models",
     response_model=ModelList,
@@ -53,7 +81,7 @@ async def list_models(
     request: Request, auth: Annotated[AuthContext, Depends(authenticate)]
 ) -> ModelList:
     catalog: Catalog = request.app.state.catalog
-    routed = _capabilities(catalog.default.capabilities)
+    routed = _routed_capabilities(catalog)
 
     classes = sorted(allowed_task_classes(auth.task_classes) - {DEFAULT_TASK_CLASS})
     entries = [ModelEntry(id=f"{TENAX_PREFIX}auto", capabilities=routed)]

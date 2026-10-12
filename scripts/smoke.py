@@ -3,7 +3,12 @@
 Brings the stack up, waits for every health check, then exercises the gateway
 the way a client would: the documented request, streaming, authentication
 failures, the failure fixtures, a client disconnect, the official OpenAI SDK,
-and (with ``--local-llm``) a real model on the developer's machine. Standard
+and (with ``--local-llm``) a real model on the developer's machine.
+
+Phase 2 adds routing: three different workloads get different choices for
+stated reasons, a refusal explains itself, a policy change applies to the next
+request, observe mode records a shadow decision without calling an upstream, and
+the decision records are read back from the real PostgreSQL schema. Standard
 library only; run it through ``tasks.py smoke``.
 
 Checks use ``expect`` rather than ``assert`` so they still run under
@@ -60,14 +65,60 @@ def _docker() -> str:
     return path
 
 
-def compose(*args: str, capture: bool = False) -> subprocess.CompletedProcess[str]:
+def compose(
+    *args: str, capture: bool = False, stdin: str | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [_docker(), "compose", *args],
         cwd=ROOT,
         text=True,
         capture_output=capture,
+        input=stdin,
         check=False,
     )
+
+
+def sql(query: str, **variables: str) -> str:
+    """Run one query in the postgres container and return its rows, unaligned.
+
+    This is how the smoke test reads what the gateway wrote: the real schema,
+    through the database's own client, not through the gateway. Values go in as
+    psql variables (``:'name'`` in the query), never spliced into the SQL text.
+    """
+    flags = [item for name, value in variables.items() for item in ("-v", f"{name}={value}")]
+    result = compose(
+        "exec", "-T", "postgres", "sh", "-c",
+        'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v ON_ERROR_STOP=1 "$@" -f -',
+        "sh", *flags,
+        capture=True,
+        stdin=query,
+    )  # fmt: skip
+    expect(result.returncode == 0, f"psql failed: {(result.stdout + result.stderr).strip()}")
+    return result.stdout.strip()
+
+
+def sql_eventually(
+    query: str, *, until: Callable[[str], bool], seconds: float = 10.0, **variables: str
+) -> str:
+    """Decisions are written off the request, so poll briefly for the row."""
+    deadline = time.monotonic() + seconds
+    last = ""
+    while time.monotonic() < deadline:
+        last = sql(query, **variables)
+        if until(last):
+            return last
+        time.sleep(0.25)
+    raise CheckFailed(f"no result in {seconds:.0f}s; last answer: {last!r}")
+
+
+def policy_cli(*args: str) -> str:
+    """The operator tool, run inside the control-api image."""
+    result = compose(
+        "run", "--rm", "--no-deps", "-T", "control-api", "python", "-m", "app.policy_cli", *args,
+        capture=True,
+    )  # fmt: skip
+    expect(result.returncode == 0, f"policy_cli {' '.join(args)}: {result.stdout}{result.stderr}")
+    return result.stdout.strip()
 
 
 def row_for(rows: dict[str, dict[str, Any]], service: str) -> dict[str, Any]:
@@ -258,7 +309,9 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
         status, _, body = http("GET", f"{gateway}/health/live")
         expect((status, body) == (200, {"service": "gateway", "status": "ok"}), (status, body))
         status, _, body = http("GET", f"{gateway}/health/ready")
-        expect(status == 200 and body["checks"] == {"database": "ok"}, (status, body))
+        expect(
+            status == 200 and body["checks"] == {"database": "ok", "routing": "ok"}, (status, body)
+        )
 
     def control_api_health() -> None:
         status, _, body = http("GET", f"{control_api}/health/ready")
@@ -384,6 +437,183 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
         status, _, body = http("POST", chat, no_stream, auth)
         error_of(status, body, 400, "UNSUPPORTED_FEATURE")
 
+    # --- routing (Phase 2) ----------------------------------------------
+
+    # A long document: about 10k tokens, more than any pool member but one can hold.
+    long_document = "The quarterly support report covers many tickets. " * 800
+    workloads: dict[str, dict[str, Any]] = {}
+
+    def decision_for(request_id: str) -> dict[str, Any]:
+        """The stored explanation of one request, read from the database."""
+        raw = sql_eventually(
+            "SELECT candidate_snapshot::text FROM routing_decisions WHERE request_id = :'rid'",
+            until=bool,
+            rid=request_id,
+        )
+        decision: dict[str, Any] = json.loads(raw)
+        return decision
+
+    def reasons_by_alias(decision: dict[str, Any]) -> dict[str, list[str]]:
+        return {c["deployment"]: c.get("reasons", []) for c in decision["candidates"]}
+
+    def route(body: dict[str, Any], **headers: str) -> tuple[int, dict[str, str], Any]:
+        return http("POST", chat, body, {**auth, **headers})
+
+    def routing_headers_and_the_stored_decision() -> None:
+        status, headers, _ = route({**documented, "model": "tenax/auto"})
+        expect(status == 200, status)
+        expect(headers["x-tenax-route-id"].startswith("rt_"), headers)
+        # A persistent dev database may have a later version active than the first.
+        expect(headers["x-tenax-policy-version"].startswith("balanced-support@"), headers)
+        expect(headers["x-tenax-model"] == "mock-fast", headers)  # dev stack exposes this
+        expect(headers["x-tenax-provider"] == "mock", headers)
+
+        decision = decision_for(headers["x-tenax-request-id"])
+        expect(decision["selected_deployment"] == "mock-fast", decision)
+        expect(decision["selection_reason"] == "HIGHEST_ELIGIBLE_WEIGHTED_SCORE", decision)
+        expect(decision["policy"]["name"] == "balanced-support", decision)
+        expect(len(decision["candidates"]) == 4, decision)
+        expect(decision["margin"]["runner_up_deployment"], decision)
+        expect("flip_conditions" in decision["margin"], decision["margin"])
+
+    def three_workloads_get_three_different_choices() -> None:
+        short = [{"role": "user", "content": "Is this ticket a refund request? Order 4471."}]
+        workloads["classify"] = {"model": "tenax/classify", "messages": short, "max_tokens": 20}
+        workloads["document"] = {
+            "model": "tenax/summarize",
+            "messages": [{"role": "user", "content": long_document}],
+            "max_tokens": 200,
+        }
+        workloads["bulk"] = {
+            "model": "tenax/summarize",
+            "messages": [{"role": "user", "content": "Summarise: the printer is out of toner."}],
+            "max_tokens": 40,
+        }
+        chosen: dict[str, str] = {}
+        for name, body in workloads.items():
+            policy = {"x-tenax-policy": "cheapest"} if name == "bulk" else {}
+            status, headers, payload = route(body, **policy)
+            request_id = headers["x-tenax-request-id"]
+            if name == "bulk":
+                # Cheapest means the local model. Without Ollama running the routed
+                # call fails upstream (failover is Phase 4); the choice is the point.
+                expect(status in (200, 503), (status, payload))
+                if local_llm:
+                    expect(status == 200, (status, payload))
+            else:
+                expect(status == 200, (name, status, payload))
+            chosen[name] = str(decision_for(request_id)["selected_deployment"])
+
+        expect(
+            chosen == {"classify": "mock-fast", "document": "mock-premium", "bulk": "local"},
+            chosen,
+        )
+
+    def the_reasons_are_the_hard_constraints() -> None:
+        _, headers, _ = route(workloads["classify"])
+        reasons = reasons_by_alias(decision_for(headers["x-tenax-request-id"]))
+        expect(reasons["local"] == ["QUALITY_GATE_FAILED"], reasons)  # 0.91 is below the 0.95 bar
+        expect(reasons["mock-economy"] == ["QUALITY_EVALUATION_STALE"], reasons)  # older set
+        expect(reasons["mock-fast"] == [] and reasons["mock-premium"] == [], reasons)
+
+        _, headers, _ = route(workloads["document"])
+        reasons = reasons_by_alias(decision_for(headers["x-tenax-request-id"]))
+        for alias in ("mock-economy", "mock-fast", "local"):
+            expect("CONTEXT_WINDOW_EXCEEDED" in reasons[alias], (alias, reasons))
+        expect(reasons["mock-premium"] == [], reasons)
+
+    def nothing_eligible_is_explained_and_costs_nothing() -> None:
+        http("POST", f"{mock}/_mock/reset")
+        body = {**documented, "max_tokens": 5_000_000}  # beyond every deployment's limit
+        status, _, payload = route(body)
+        error = error_of(status, payload, 422, "NO_ELIGIBLE_DEPLOYMENT")
+        expect(error["retryable"] is False, error)
+        expect("MAX_TOKENS_EXCEEDS_LIMIT" in error["message"], error)
+        expect(
+            http("GET", f"{mock}/_mock/stats")[2]["requests_total"] == 0,
+            "an upstream call was made",
+        )
+
+    def an_unknown_policy_is_a_404() -> None:
+        status, _, payload = route(documented, **{"x-tenax-policy": "no-such-policy"})
+        error_of(status, payload, 404, "POLICY_NOT_FOUND")
+        status, _, payload = route(documented, **{"x-tenax-policy": "Not A Policy"})
+        error_of(status, payload, 400, "INVALID_REQUEST")
+
+    def a_policy_change_applies_to_the_next_request() -> None:
+        # The operator tool moves a pointer; the gateway is not restarted or told.
+        try:
+            policy_cli("default", "fastest")
+            _, headers, _ = route({**documented, "model": "tenax/auto"})
+            expect(headers["x-tenax-policy-version"].startswith("fastest@"), headers)
+        finally:
+            policy_cli("default", "balanced-support")
+        _, headers, _ = route({**documented, "model": "tenax/auto"})
+        expect(headers["x-tenax-policy-version"].startswith("balanced-support@"), headers)
+
+    def observe_mode_records_a_shadow_decision_without_calling_an_upstream() -> None:
+        http("POST", f"{mock}/_mock/reset")
+        status, headers, _ = route({**documented, "model": "tenax/auto"})
+        expect(status == 200, status)
+        request_id = headers["x-tenax-request-id"]
+
+        row = sql_eventually(
+            "SELECT would_select_alias || '|' || served_alias || '|' || "
+            "coalesce(predicted_latency_ms::text, '') "
+            "FROM shadow_decisions WHERE request_id = :'rid'",
+            until=bool,
+            rid=request_id,
+        )
+        would, served, latency = row.split("|")
+        expect(served == "mock-fast", row)  # the served route is the weighted policy's
+        expect(would == "local", row)  # what the cheapest shadow policy would have chosen
+        expect(latency != "", row)
+        # One request in, one call out: the shadow evaluation called nothing.
+        expect(http("GET", f"{mock}/_mock/stats")[2]["requests_total"] == 1, "shadow made a call")
+
+    def decisions_hold_no_request_content() -> None:
+        leaked = sql(
+            "SELECT count(*) FROM routing_decisions "
+            "WHERE candidate_snapshot::text LIKE '%refund request%' "
+            "OR candidate_snapshot::text LIKE '%quarterly support report%' "
+            "OR candidate_snapshot::text LIKE '%toner%'"
+        )
+        expect(leaked == "0", f"{leaked} decision records contain request content")
+        leaked = sql(
+            "SELECT count(*) FROM shadow_decisions "
+            "WHERE candidate_snapshot::text LIKE '%refund request%'"
+        )
+        expect(leaked == "0", f"{leaked} shadow records contain request content")
+
+    def output_lengths_are_learned_from_reported_usage() -> None:
+        row = sql_eventually(
+            "SELECT sample_count || '|' || rolling_average FROM output_token_stats "
+            "WHERE task_class = 'general' AND deployment_alias = 'mock-fast'",
+            until=bool,
+        )
+        count, average = row.split("|")
+        expect(int(count) >= 1, row)
+        expect(float(average) == 8.0, row)  # the mock always reports 8 completion tokens
+
+    def published_policy_versions_cannot_be_edited() -> None:
+        before = sql(
+            "SELECT count(*) || ':' || md5(string_agg(document::text, ',' ORDER BY id::text))"
+            " FROM routing_policy_versions"
+        )
+        result = compose(
+            "exec", "-T", "postgres", "sh", "-c",
+            'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c '
+            "\"UPDATE routing_policy_versions SET document = '{}'::jsonb\"",
+            capture=True,
+        )  # fmt: skip
+        output = result.stdout + result.stderr
+        expect(result.returncode != 0 and "immutable" in output, output)
+        after = sql(
+            "SELECT count(*) || ':' || md5(string_agg(document::text, ',' ORDER BY id::text))"
+            " FROM routing_policy_versions"
+        )
+        expect(after == before, "published versions changed")
+
     # --- the official SDK -----------------------------------------------
 
     def official_sdk() -> None:
@@ -445,6 +675,42 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
         "upstream failures map to the documented errors", upstream_failures_map_to_the_contract
     )
     results.check("unsupported features are refused, not dropped", unsupported_features_are_refused)
+    results.check(
+        "tenax/auto is routed; the route and its stored decision are visible",
+        routing_headers_and_the_stored_decision,
+    )
+    results.check(
+        "three different workloads get three different choices",
+        three_workloads_get_three_different_choices,
+    )
+    results.check(
+        "the choices rest on hard constraints: quality gate, staleness, context window",
+        the_reasons_are_the_hard_constraints,
+    )
+    results.check(
+        "a request nothing can serve is a 422 that says why, with no upstream call",
+        nothing_eligible_is_explained_and_costs_nothing,
+    )
+    results.check("an unknown or malformed x-tenax-policy is refused", an_unknown_policy_is_a_404)
+    results.check(
+        "moving the default policy applies to the next request, no restart",
+        a_policy_change_applies_to_the_next_request,
+    )
+    results.check(
+        "observe mode stores a shadow decision and makes no upstream call",
+        observe_mode_records_a_shadow_decision_without_calling_an_upstream,
+    )
+    results.check(
+        "decision records never contain request content", decisions_hold_no_request_content
+    )
+    results.check(
+        "output lengths are learned from provider-reported usage",
+        output_lengths_are_learned_from_reported_usage,
+    )
+    results.check(
+        "a published policy version cannot be changed in the database",
+        published_policy_versions_cannot_be_edited,
+    )
     results.check("the official OpenAI SDK works against the gateway", official_sdk)
     if local_llm:
         results.check("a real local model answers, streamed and not", real_local_model)

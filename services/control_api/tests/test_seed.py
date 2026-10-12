@@ -233,3 +233,15 @@ def test_a_changed_seed_document_is_published_but_not_activated(
         active = session.get(RoutingPolicyVersion, policy.active_version_id)
         assert active is not None
         assert active.version == 1  # an edit to the seed never silently changes routing
+
+
+def test_the_seed_policies_agree_with_the_gateways_development_catalog(engine: Engine) -> None:
+    # Both files live in this repository and drift between them is otherwise only
+    # found when the Compose stack's seed job fails.
+    path = Path(__file__).resolve().parents[2] / "gateway" / "config" / "deployments.dev.json"
+
+    catalog = policies.load_catalog(path)
+    summary = seed_dev_data(engine, DEV_KEY, catalog=catalog)
+
+    assert set(summary.policies) == {"balanced-support", "cheapest", "fastest", "escalation"}
+    assert summary.not_activated == ()

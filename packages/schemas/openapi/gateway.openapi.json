@@ -217,6 +217,8 @@
           "INVALID_REQUEST",
           "UNSUPPORTED_FEATURE",
           "UNKNOWN_MODEL_ALIAS",
+          "POLICY_NOT_FOUND",
+          "NO_ELIGIBLE_DEPLOYMENT",
           "UPSTREAM_TIMEOUT",
           "UPSTREAM_UNAVAILABLE",
           "UPSTREAM_REJECTED",
@@ -451,9 +453,9 @@
     }
   },
   "info": {
-    "description": "Tenax data plane: an OpenAI-compatible Chat Completions endpoint. **Phase 1 build:** authenticated, non-streaming and SSE. `tenax/auto` and `tenax/<task-class>` resolve to a single configured deployment; routing among deployments arrives in Phase 2.",
+    "description": "Tenax data plane: an OpenAI-compatible Chat Completions endpoint. **Phase 2 build:** authenticated, non-streaming and SSE. `tenax/auto` and `tenax/<task-class>` are routed by AdaptiveRouter under the project's policy (or the one named in `x-tenax-policy`); there is one attempt and no failover yet (Phase 4).",
     "title": "Tenax Gateway",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -511,7 +513,7 @@
     },
     "/v1/chat/completions": {
       "post": {
-        "description": "Send a chat request to the model chosen for `model`.\n\n`model` is `tenax/auto`, `tenax/<task-class>` or an alias from `GET /v1/models`.\nParameters outside the documented subset are rejected, not ignored.",
+        "description": "Send a chat request to the model the routing policy chooses for `model`.\n\n`model` is `tenax/auto`, `tenax/<task-class>` or an alias from `GET /v1/models`.\n`x-tenax-policy` names one of the project's active policies; without it the\nproject's default policy applies. Parameters outside the documented subset\nare rejected, not ignored.",
         "operationId": "create_chat_completion_v1_chat_completions_post",
         "requestBody": {
           "content": {
@@ -537,7 +539,7 @@
                 }
               }
             },
-            "description": "A chat completion, or with `stream: true` a `text/event-stream` of `chat.completion.chunk` events ending in `data: [DONE]`. A stream that fails after it began ends with a `data: {\"error\": ...}` event (code `STREAM_INTERRUPTED`) and no `[DONE]`."
+            "description": "A chat completion, or with `stream: true` a `text/event-stream` of `chat.completion.chunk` events ending in `data: [DONE]`. A stream that fails after it began ends with a `data: {\"error\": ...}` event (code `STREAM_INTERRUPTED`) and no `[DONE]`. Headers: `x-tenax-request-id`, `x-tenax-route-id` (opaque), `x-tenax-policy-version` (`name@version`) and, when the gateway is configured to expose it, `x-tenax-provider` and `x-tenax-model`."
           },
           "400": {
             "content": {
@@ -577,7 +579,7 @@
                 }
               }
             },
-            "description": "Unknown model alias"
+            "description": "Unknown model alias (`UNKNOWN_MODEL_ALIAS`) or no active routing policy (`POLICY_NOT_FOUND`)"
           },
           "413": {
             "content": {
@@ -588,6 +590,16 @@
               }
             },
             "description": "Request body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "`NO_ELIGIBLE_DEPLOYMENT`: no permitted deployment can serve the request under the policy in force. The message lists why each was excluded."
           },
           "502": {
             "content": {
@@ -607,7 +619,7 @@
                 }
               }
             },
-            "description": "The upstream is unavailable"
+            "description": "The upstream or routing is unavailable"
           },
           "504": {
             "content": {
