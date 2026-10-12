@@ -9,10 +9,11 @@ reliability, and records why it chose, so the decision can be inspected later.
 Tenax is **not** a warehouse, ERP or business-operations system. The full
 specification is [`SPEC.md`](SPEC.md) (v2.1).
 
-> **Status: Phase 1, the gateway hot path.** Authenticated, validated, streaming
-> and non-streaming chat completions work end to end against a mock upstream and
-> a real local model. There is **no routing yet**: every request goes to one
-> configured deployment. See [Current limitations](#current-limitations).
+> **Status: Phase 2, AdaptiveRouter v1.** `tenax/auto` and `tenax/<task-class>`
+> are routed under a versioned policy: hard constraints first, then a strategy
+> over what remains, with every decision stored with its explanation and margin.
+> It runs against one seeded project, one attempt per request (failover is
+> Phase 4). See [Routing](#routing) and [Current limitations](#current-limitations).
 
 ## Prerequisites
 
@@ -51,7 +52,8 @@ with a local Postgres or dev server; override them in `.env`
 (`--volumes` also deletes the database).
 
 A one-shot `seed` job registers a synthetic organization, project and virtual
-key for local use. The key is a published placeholder:
+key for local use, publishes four routing policies and records synthetic
+quality evidence. The key is a published placeholder:
 `tx_test_dev_only_key_for_local_use_0000000000000000000`.
 
 ## Call the gateway
@@ -99,13 +101,39 @@ for chunk in stream:
 
 Aliases, streaming format, the error contract and every status code are in
 [`docs/api/gateway.md`](docs/api/gateway.md). `GET /v1/models` lists what a key
-may use. Two things worth knowing:
+may use. Three things worth knowing:
+
+- **Nothing eligible is a `422 NO_ELIGIBLE_DEPLOYMENT`** that lists why each
+  candidate was excluded, and nothing is sent upstream. Naming a deployment is
+  still held to the policy's constraints.
 
 - **A stream that ends without `data: [DONE]` was cut short.** After the first
   chunk a failure ends the stream with a `STREAM_INTERRUPTED` error event, and
   nothing from another model is ever spliced in.
 - **Unsupported parameters are rejected, not ignored** (`tools`,
   `response_format`, `n`, ...), so nothing is silently dropped.
+
+### Routing
+
+The response above came from `mock-fast`, which the default policy
+(`balanced-support`) chose among four deployments. The development stack names
+the choice in `x-tenax-model`, the policy version in `x-tenax-policy-version`,
+and stores the full explanation. Three workloads, three choices:
+
+| Request | Chosen | Why |
+|---|---|---|
+| `tenax/classify`, a short ticket | `mock-fast` | The classify quality gate (95%) removes `local` (0.91) and `mock-economy` (its result is for an older evaluation set) |
+| `tenax/summarize`, a long document | `mock-premium` | Only it has a context window the document fits in |
+| `x-tenax-policy: cheapest` | `local` | Lowest estimated cost; the local model's rate is an admin-declared estimate |
+
+Every price, latency and quality figure here is declared or synthetic, and the
+explanation says so. How to operate policies, read decisions and use observe
+mode: [`docs/operations/routing-policies.md`](docs/operations/routing-policies.md).
+The engine: [`docs/architecture/adaptive-router.md`](docs/architecture/adaptive-router.md).
+
+```bash
+docker compose run --rm --no-deps control-api python -m app.policy_cli list
+```
 
 ### A real local model
 
@@ -136,7 +164,7 @@ uv run scripts/tasks.py <task>
 | `up` | Build and start the Compose stack, wait until every health check passes |
 | `down` | Stop the stack (`--volumes` deletes the database volume) |
 | `migrate` | Apply Alembic migrations (starts Postgres if it is not running) |
-| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, the official SDK (`--down` tears it down afterwards; `--local-llm` also calls a real local model) |
+| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, routing (three workloads, a refusal, a policy change, observe mode, decision records read back from PostgreSQL), the official SDK (`--down` tears it down afterwards; `--local-llm` also calls a real local model) |
 | `lint` | ruff check and ESLint |
 | `format` | ruff format and Prettier; `--check` changes nothing |
 | `typecheck` | mypy (strict) and `tsc` |
@@ -168,11 +196,13 @@ AGENTS.md / CLAUDE.md    working rules for coding agents
 docker-compose.yml       the local stack
 scripts/                 task runner, smoke test, SDK check
 services/
-  gateway/               FastAPI data plane: auth, aliases, providers, execution
-  control_api/           FastAPI control plane, SQLAlchemy, Alembic, dev seed
+  gateway/               FastAPI data plane: auth, aliases, routing, providers, execution
+  control_api/           FastAPI control plane, SQLAlchemy, Alembic, policies, dev seed
   mock_llm/              deterministic upstream with failure and stream fixtures
 apps/web/                Next.js control-plane shell
-packages/schemas/        checked-in OpenAPI baselines
+packages/
+  adaptive_router/       the pure routing engine and policy schema
+  schemas/               checked-in OpenAPI baselines
 docs/                    architecture, ADRs, API and operations notes
 ```
 
@@ -181,14 +211,23 @@ docs/                    architecture, ADRs, API and operations notes
 - [`docs/architecture/overview.md`](docs/architecture/overview.md): data plane and control plane
 - [`docs/adr/`](docs/adr/): why each significant decision was made
 - [`docs/api/gateway.md`](docs/api/gateway.md): the gateway API as built
+- [`docs/architecture/adaptive-router.md`](docs/architecture/adaptive-router.md): how a decision is made
+- [`docs/operations/routing-policies.md`](docs/operations/routing-policies.md): policies, evidence, observe mode
 - [`docs/operations/environment.md`](docs/operations/environment.md): environment variables
 
 ## Current limitations
 
-- **No routing.** `tenax/auto` and `tenax/<task-class>` go to one configured
-  default deployment. There is no AdaptiveRouter, policy, cost or latency
-  scoring, quality gate, observe mode, fallback, retry, budget or rate limit.
-  Those are Phases 2 to 4.
+- **One attempt, no failover.** The router already ranks the eligible backups,
+  and policies carry the retry and fallback rules, but nothing acts on them
+  before Phase 4: a deployment that fails fails the request. There are no
+  budgets, rate limits or circuit breakers either.
+- **Declared, not measured.** Prices, latency priors, reliability priors and the
+  quality results are admin-declared or synthetic fixtures, labelled as such in
+  every explanation. There is no live latency or error-rate estimate until
+  Phase 4, and real quality evidence arrives with Tenax Lab (Phase 6).
+- **One project.** Policies are operated with `app.policy_cli` against the
+  database; there is no management API, role check or UI before Phase 3, so this
+  must not be exposed to more than one tenant.
 - **One adapter, no cloud providers.** Only `openai_compatible` exists (Ollama,
   llama.cpp, vLLM and the mock). OpenAI and Anthropic adapters need BYOK
   credentials, which arrive with Connect (Phase 3) and Phase 4. No paid API is
@@ -196,8 +235,10 @@ docs/                    architecture, ADRs, API and operations notes
 - **No key management.** Keys are created by the development seed. There is no
   API or UI to issue, rotate or revoke them, and no multi-tenant isolation tests
   beyond the schema's constraints.
-- **Nothing is persisted about requests.** There is an access log line per
-  request (metadata only), but no stored traces, usage, cost or metrics.
+- **Only routing is persisted about requests.** Each routed request stores its
+  decision and explanation (never its content), and learned output lengths
+  update a rolling average. There is no stored usage, cost, attempt trace or
+  metrics until Phases 4 and 5.
 - **`Idempotency-Key` and a client `x-tenax-request-id` are ignored.**
 - **Text only.** No tools, `response_format`, images or other parameters outside
   the documented subset.

@@ -31,7 +31,7 @@ Compose sets the ones marked "set by Compose"; the rest take their defaults.
 
 | Variable | Default | Accepted values | Purpose |
 |---|---|---|---|
-| `DATABASE_URL` | none (required) | `postgresql+psycopg://...` | Set by Compose. Where virtual keys are looked up. Contains the password: a **secret** |
+| `DATABASE_URL` | none (required) | `postgresql+psycopg://...` | Set by Compose. Where virtual keys and routing policies are read, and routing decisions written. Contains the password: a **secret** |
 | `DEPLOYMENTS_FILE` | `/etc/tenax/deployments.json` | path | Set by Compose (mounts `services/gateway/config/deployments.dev.json`). The deployment catalog |
 | `UPSTREAM_ALLOWED_HOSTS` | empty | comma-separated host names | Set by Compose. The only hosts the gateway may call. **Empty permits none**, so a missing value fails closed |
 | `UPSTREAM_REQUIRE_HTTPS` | `false` | `true`, `false` | Require `https://` upstream URLs. Set in hosted environments |
@@ -40,6 +40,10 @@ Compose sets the ones marked "set by Compose"; the rest take their defaults.
 | `UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS` | `30.0` | number > 0 | Default maximum gap between stream chunks |
 | `REQUEST_DEADLINE_SECONDS` | `25.0` | number > 0 | Default overall deadline for a non-streaming request |
 | `STREAM_MAX_SECONDS` | `120.0` | number > 0 | Longest a single stream may run |
+| `ROUTING_STATE_TIMEOUT_SECONDS` | `2.0` | number > 0 | Budget for reading the policy and evidence per request. If it is exceeded the request is refused with a retryable 503: a governed request is never served ungoverned |
+| `DECISION_QUEUE_SIZE` | `1000` | integer >= 1 | Decisions and usage observations are written off the response path through this bounded queue. When full, new items are dropped and counted, never the request |
+| `DECISION_FLUSH_SECONDS` | `5.0` | number > 0 | How long shutdown waits for queued records to be written |
+| `EXPOSE_ROUTE_DETAILS` | `false` | `true`, `false` | Send `x-tenax-provider` and `x-tenax-model` naming the chosen deployment. Compose turns it on for development; leave it off where the upstream must not be revealed |
 | `MAX_REQUEST_BODY_BYTES` | `1048576` | integer >= 1024 | Larger bodies are refused with 413 |
 | `MAX_UPSTREAM_RESPONSE_BYTES` | `4194304` | integer >= 1024 | Larger upstream bodies are rejected, not buffered |
 
@@ -48,9 +52,15 @@ deployment in the catalog. The effective values must satisfy
 `connect < first byte <= request deadline` or the gateway refuses to start.
 
 **Catalog file.** `services/gateway/config/deployments.dev.json` lists each
-deployment's alias, upstream model, declared capabilities and timeouts. A
-deployment's credential is never in the file: `api_key_env` names an
-environment variable, which is a **secret** and is read at startup.
+deployment's alias, vendor (`provider`), upstream model, declared capabilities
+and timeouts, plus what the router may assume: `region`, `capability_version`,
+`context_window`, `max_output_tokens`, a `rate_card`, a `latency_prior` and a
+`reliability_prior`. These are *declared*, each price and latency with a
+`source` and a `verified` flag, and the explanation says which. A deployment with
+no rate card or latency prior is never chosen by `tenax/auto`. A deployment's
+credential is never in the file: `api_key_env` names an environment variable,
+which is a **secret** and is read at startup. (`default_alias` from Phase 1 no
+longer exists: the router chooses.)
 
 ### Control API, `migrate` and `seed`
 
@@ -60,6 +70,7 @@ environment variable, which is a **secret** and is read at startup.
 | `DATABASE_CONNECT_TIMEOUT_SECONDS` | `2` | integer >= 1 | libpq connect timeout. Readiness additionally has a hard 2.5 s deadline |
 | `APP_ENV` | `production` | `development`, `staging`, `production` | Defaults to production so nothing development-only runs by accident. The seed job refuses to run unless this is `development` |
 | `DEV_SEED_API_KEY` | none | a key matching `tx_<live\|test>_<32-128 chars>` | Only the seed job reads it |
+| `DEPLOYMENTS_FILE` | none | path | Optional. The gateway's catalog, read by the seed job and `app.policy_cli` to check that a policy names deployments, providers and regions that exist. Compose mounts it for the seed job. If set but unreadable, they stop rather than skip the check |
 
 ### Web
 

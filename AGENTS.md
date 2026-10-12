@@ -33,7 +33,7 @@ A phase is done only when its listed checks have been **run** and pass.
 |---|---|
 | 0 | Repository and contracts. **Done.** |
 | 1 | Gateway hot path: project-bound virtual keys, validation, `tenax/auto` and `tenax/<task-class>`, provider contract, mock + local OpenAI-compatible provider, sync proxy, SSE relay, structured errors, cancellation. **Done** (on branch `phase-1-gateway-hot-path` until merged). |
-| 2 | AdaptiveRouter v1 against one seeded org/project: hard constraints, fixed/priority/cheapest/latency/weighted, policy versions, explanations with decision margin, output-token rule, quality gate (seeded results), observe mode. Replaces the catalog's `default_alias` with real selection. |
+| 2 | AdaptiveRouter v1 against one seeded org/project: hard constraints, fixed/priority/cheapest/latency/weighted, policy versions, explanations with decision margin, output-token rule, quality gate (seeded results), observe mode. **Done** (on branch `phase-2-adaptive-router` until merged). |
 | 3 | Connect and multitenancy: orgs/projects/RBAC, encrypted credentials, deployment catalog, key UI |
 | 4 | Resilience and governed spend: second native provider, retries, fallback, circuit breakers, rate limits, budgets/reservations |
 | 5 | Insights dashboard on real persisted data |
@@ -79,17 +79,20 @@ a third party and must not be used for tests; do not make paid API calls.
 
 ```text
 services/gateway/      FastAPI data plane (package `app`)
-services/control_api/  FastAPI control plane + Alembic (package `app`)
+services/control_api/  FastAPI control plane + Alembic + policies (package `app`)
 services/mock_llm/     deterministic upstream with a scenario registry
 apps/web/              Next.js control-plane shell
+packages/adaptive_router/  pure routing engine + policy schema (package `adaptive_router`)
 packages/schemas/      checked-in OpenAPI baselines
 scripts/               tasks.py (runner), smoke.py (stack smoke test)
 docs/                  architecture/, adr/, api/, operations/
 ```
 
 Each Python service is its own uv project (`pyproject.toml`, `uv.lock`,
-`.venv`, Dockerfile); they are not a workspace (ADR 0001). Create directories
-and files only when something uses them.
+`.venv`, Dockerfile); they are not a workspace (ADR 0001). `adaptive_router` is
+a path dependency of the gateway and the control API, so those two images are
+built from the **repository root** (their `Dockerfile.dockerignore` is an
+allowlist). Create directories and files only when something uses them.
 
 ## Conventions
 
@@ -110,8 +113,18 @@ and files only when something uses them.
 
 **Gateway**
 - Request path: `request_validation/body_limit` -> `auth/` -> `request_validation/aliases`
-  -> `providers/` (capability check, request shaping) -> `execution/dispatcher` or
-  `execution/stream`. Keep that layering: adapters never import from `api/`.
+  -> `routing/` (snapshot, decision) -> `providers/` (capability check, request
+  shaping) -> `execution/dispatcher` or `execution/stream`. Keep that layering:
+  adapters never import from `api/`.
+- Routing (ADR 0014, 0016): the engine is pure and takes one snapshot; everything
+  that reads or writes state is in `app/routing/`. A governed request is never
+  served ungoverned (routing state unreadable -> retryable 503, no policy ->
+  `POLICY_NOT_FOUND`). Decisions, shadow evaluations and usage observations are
+  recorded **off the response path** through a bounded queue and may be dropped
+  under load, never the request. Put no request content in a decision record.
+- A new reason code or selection reason is a change to the explanation schema:
+  bump its `schema_version`, update `docs/architecture/adaptive-router.md`, and
+  never rewrite stored decisions.
 - A new provider is a new adapter satisfying `providers/base.ProviderAdapter`,
   with contract tests against `httpx2.MockTransport` fixtures. Do not branch on
   provider type anywhere above the adapter.
@@ -124,14 +137,21 @@ and files only when something uses them.
   `STREAM_INTERRUPTED` event and no `[DONE]` (ADR 0012). Never fall back to
   another model after the first chunk.
 - Keys are looked up on every request and not cached (ADR 0010). The gateway's
-  table definitions in `app/auth/tables.py` mirror the control API's migrations;
-  change them together and run `smoke` against real PostgreSQL.
+  table definitions in `app/auth/tables.py` and `app/routing/tables.py` mirror
+  the control API's migrations; change them together and run `smoke` against
+  real PostgreSQL, which reads the decision tables back.
 - Readiness depends on the gateway's own database only, never provider health.
 
 **Database**
 - Schema changes are Alembic revisions in `services/control_api/migrations`.
   The application never creates or alters tables. `/health/ready` requires the
   schema to be at head.
+- Published policy versions are immutable (a PostgreSQL trigger enforces it).
+  Change what serves by moving a pointer through `app/policies.py` /
+  `app.policy_cli`, which writes an audit event; never `UPDATE` a version.
+- Constraint names must fit PostgreSQL's 63 characters. SQLite does not
+  enforce it, so the offline PostgreSQL render in `test_migrations.py` is what
+  catches it.
 - No product table before the phase that uses it (SPEC.md section 12 lists them).
 
 **API contracts**

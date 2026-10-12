@@ -1,0 +1,228 @@
+# Routing policies
+
+How routing is configured and operated in Phase 2. The engine's behaviour is in
+[`docs/architecture/adaptive-router.md`](../architecture/adaptive-router.md); the
+decisions behind this are ADRs
+[0015](../adr/0015-policy-versions-and-lifecycle.md) and
+[0016](../adr/0016-routing-in-the-gateway.md).
+
+> Phase 2 serves **one seeded organization and project** and has no management
+> API or UI yet (Phase 3). Policies are operated with `app.policy_cli`. It is
+> not safe to expose to other tenants.
+
+## A policy document
+
+A policy is a JSON document, validated against the shared schema
+(`schema_version: 1`) before it can be published. The seeded
+[`balanced-support`](../../services/control_api/seed_data/policies/balanced-support.json),
+abridged:
+
+```json
+{
+  "schema_version": 1,
+  "name": "balanced-support",
+  "routing": {
+    "strategy": "weighted",
+    "allowed_model_aliases": ["mock-economy", "mock-fast", "mock-premium", "local"],
+    "objective_weights": { "cost": 0.35, "latency": 0.3, "reliability": 0.25, "quality": 0.1 },
+    "normalization": {
+      "type": "fixed_bounds",
+      "expected_cost_usd": { "min": 0.0, "max": 0.001 },
+      "expected_latency_ms": { "min": 100, "max": 15000 },
+      "reliability": { "min": 0.5, "max": 1.0 },
+      "quality": { "min": 0.0, "max": 1.0 }
+    },
+    "missing_quality": "conservative_prior",
+    "output_token_estimate": {
+      "source": "rolling_average", "min_samples": 5,
+      "default_output_tokens": 150, "max_output_tokens_bound": 1024
+    }
+  },
+  "constraints": {
+    "max_estimated_request_cost_usd": "0.10",
+    "deadline_ms": 25000,
+    "provider_allowlist": ["mock", "ollama"],
+    "unknown_price_behavior": "reject",
+    "quality_gates": [
+      { "task_class": "classify", "evaluation_set": "support-classify-examples",
+        "min_pass_rate": "0.95", "min_samples": 100, "missing_evaluation": "reject" }
+    ]
+  },
+  "reliability": {
+    "max_total_attempts": 2,
+    "retry_transient_statuses": [429, 502, 503, 504],
+    "fallback_before_first_byte": true,
+    "fallback_after_first_byte": false,
+    "timeout_connect_ms": 3000,
+    "timeout_first_byte_ms": 12000
+  }
+}
+```
+
+| Section | What it controls |
+|---|---|
+| `routing.strategy` | `fixed`, `priority`, `lowest_estimated_cost`, `lowest_predicted_latency`, `weighted` |
+| `routing.allowed_model_aliases` | The pool `tenax/auto` and `tenax/<class>` choose among |
+| `routing.objective_weights`, `normalization` | `weighted` only. Weights are non-negative and sum to 1; the ranges are the fixed bounds utilities are scaled against |
+| `routing.missing_quality` | What a missing quality estimate means: `conservative_prior`, `disable_weight`, `reject`. Required when the quality weight is above 0 |
+| `routing.output_token_estimate` | The two output-token numbers (scoring and reservation) |
+| `constraints` | Hard constraints: cost cap, deadline, provider and region allowlists, streaming compatibility, quality gates |
+| `reliability` | The timeout budget (`connect < first byte <= deadline`), which also caps the upstream call. `max_total_attempts`, retry and fallback rules are validated and stored; **they are acted on from Phase 4** |
+
+Validation rejects a document with weights that do not sum to 1, an
+inconsistent timeout budget, a pool alias the catalog does not have, a provider
+allowlist matching nothing in the pool, a gate whose evaluation set does not
+exist for that task class, and more (each with a stable code, e.g.
+`WEIGHTS_DO_NOT_SUM_TO_ONE`).
+
+## What the catalog must say
+
+A deployment is chosen only if the router can show it satisfies the policy, so
+each deployment in
+[`services/gateway/config/deployments.dev.json`](../../services/gateway/config/deployments.dev.json)
+declares, beyond how to call it:
+
+| Field | Used for |
+|---|---|
+| `provider` | The policy's `provider_allowlist` |
+| `region`, `region_verified` | A strict `allowed_regions` rule needs a region that is verified |
+| `capability_version` | Quality results are valid only for the version they ran on |
+| `context_window`, `max_output_tokens` | `CONTEXT_WINDOW_EXCEEDED`, `MAX_TOKENS_EXCEEDS_LIMIT`, the reservation bound |
+| `rate_card` | Cost, in `Decimal`. `source` and `verified` are shown in every explanation |
+| `latency_prior` | `ttfb_ms + ms_per_output_token x tokens` |
+| `reliability_prior` | The reliability utility. Unknown scores as the bottom of the range |
+
+Everything in the development catalog is **declared**: the three `mock-*` rows
+price fictional models, and `local` carries an *administrator's estimate* of
+infrastructure cost (a local model has no price list, and is not described as
+free unless someone declares a zero rate).
+
+## Operating policies
+
+The operator tool runs inside the control-api image (or from a checkout with
+`DATABASE_URL` pointing at the published Postgres port). Every command acts on
+the project (`--project <id>` if there is more than one), and every change is an
+audit event under `--actor`.
+
+```bash
+docker compose run --rm --no-deps control-api python -m app.policy_cli list
+```
+
+```text
+balanced-support: v1 (active)  v2  [default]
+cheapest: v1 (active, shadow)
+escalation: v1 (active)
+fastest: v1 (active)
+```
+
+| Command | Effect |
+|---|---|
+| `list` | Policies, versions, which is active, the default and the shadow |
+| `validate FILE` | Check a document against the schema, catalog and evidence. Changes nothing |
+| `publish FILE [--activate]` | Add the document as the next immutable version. An identical document adds nothing |
+| `activate POLICY VERSION` | Make that version the one new requests use |
+| `rollback POLICY` | Re-activate the version before the active one |
+| `default POLICY` | The policy `tenax/auto` routes under |
+| `shadow POLICY VERSION` / `shadow --clear` | The version observe mode evaluates, or stop |
+
+Publishing never changes what is served; activating does, from the **next
+request**, with no restart. A request keeps the version it started under. A
+published version is never edited: a database trigger rejects `UPDATE` and
+`DELETE` on it, so "rolling back" is moving a pointer to an earlier row.
+
+`DEPLOYMENTS_FILE` makes `validate`, `publish` and the seed check a policy
+against the catalog. Compose sets it for the seed job; for the CLI add
+`-e DEPLOYMENTS_FILE=/etc/tenax/deployments.json` and mount the file, or run it
+from a checkout.
+
+### The seed
+
+`docker compose up` runs the seed job, which publishes the four policies below
+and records the synthetic quality evidence. It is idempotent and **never
+overrides an operator**: a policy that has an active version keeps it, and a
+default or shadow pointer that has ever been set or cleared stays as left. If a
+seed document changed since it was last published, the new version is added and
+reported as "not activated"; promote it with `activate`.
+
+## What is seeded
+
+| Policy | Strategy | For |
+|---|---|---|
+| `balanced-support` (default) | `weighted`: cost 0.35, latency 0.30, reliability 0.25, quality 0.10; classify is gated at 95% | General traffic |
+| `cheapest` (the shadow) | `lowest_estimated_cost` | Cost-sensitive bulk work; also what observe mode compares against |
+| `fastest` | `lowest_predicted_latency` | Latency-sensitive calls |
+| `escalation` | `weighted`: reliability 0.5, quality 0.3 | Work that must not fail |
+
+The quality results are **synthetic fixtures**, not measurements of any model
+(Tenax Lab produces real ones in Phase 6). For the `support-classify-examples`
+set (200 examples, scored by exact match):
+
+| Deployment | Result | Valid for | Effect on `tenax/classify` |
+|---|---|---|---|
+| `mock-premium` | 0.99 | the current set | passes |
+| `mock-fast` | 0.97 | the current set | passes |
+| `local` | 0.91 | the current set | `QUALITY_GATE_FAILED` (below 0.95) |
+| `mock-economy` | 0.96 | **an older set version** | `QUALITY_EVALUATION_STALE` |
+
+## Seeing it work
+
+Three workloads, one key, different choices for stated reasons (the development
+stack names the choice in a header):
+
+```bash
+KEY=tx_test_dev_only_key_for_local_use_0000000000000000000
+chat() { curl -s -D - -o /dev/null http://127.0.0.1:18080/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" "$@" | grep -i x-tenax; }
+
+# 1. classification: the quality gate removes `local` (0.91) and `mock-economy` (stale)
+chat -d '{"model":"tenax/classify","max_tokens":20,"messages":[{"role":"user","content":"Is this a refund request? Order 4471."}]}'
+# x-tenax-model: mock-fast
+
+# 2. a long document: only `mock-premium` has a context window it fits in
+python -c "import json;print(json.dumps({'model':'tenax/summarize','max_tokens':200,'messages':[{'role':'user','content':'A long report. '*3000}]}))" > long.json
+chat -d @long.json
+# x-tenax-model: mock-premium
+
+# 3. cost-sensitive: the cheapest policy, which prefers the local model
+chat -H "x-tenax-policy: cheapest" -d '{"model":"tenax/summarize","max_tokens":40,"messages":[{"role":"user","content":"Summarise: the printer is out of toner."}]}'
+# x-tenax-model: local   (a 503 if Ollama is not running: failover is Phase 4)
+```
+
+## Reading decisions
+
+Each routed request leaves a row in `routing_decisions` (and, with a shadow
+policy, in `shadow_decisions`), keyed by the `x-tenax-request-id`:
+
+```bash
+docker compose exec postgres psql -U tenax -d tenax -c "
+SELECT selected_alias, reason, margin->>'runner_up_deployment' AS runner_up,
+       margin->>'score_margin' AS margin
+FROM routing_decisions ORDER BY created_at DESC LIMIT 5"
+
+docker compose exec postgres psql -U tenax -d tenax -c "
+SELECT s.request_id, s.served_alias, s.would_select_alias, s.estimated_cost_usd
+FROM shadow_decisions s ORDER BY s.created_at DESC LIMIT 5"
+```
+
+`candidate_snapshot` is the full explanation: every candidate's eligibility,
+reasons, estimates, utilities and score. It holds **no request content**.
+
+## Observe mode
+
+To adopt Tenax without changing what serves traffic: make a `fixed` policy (the
+model you use today) the default, publish the policy you are considering, and
+`shadow` it. Served traffic is untouched; each routed request also records what
+the shadow policy would have chosen, with estimated cost and latency, and **no
+upstream call**. The difference is an *estimate*, not a measured saving: the
+shadow route was never executed and its output quality never observed. When you
+are satisfied, `default` the shadow's policy.
+
+## Limits in Phase 2
+
+- One attempt per request. A deployment that fails fails the request; the
+  ranking already holds the eligible backups for Phase 4's failover.
+- Latency and reliability are declared priors, not live measurements.
+- Output lengths are learned only from provider-reported usage on completed
+  requests; a new deployment starts from the policy default.
+- A single project. No budgets, rate limits or authentication for operating
+  policies other than database access.
