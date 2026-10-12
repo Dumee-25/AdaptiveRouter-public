@@ -1,0 +1,29 @@
+# Line endings are LF everywhere in the working tree. This machine is Windows,
+# and a CRLF in a shell script or Dockerfile breaks it inside a Linux container.
+* text=auto eol=lf
+
+# Be explicit for the files where CRLF is fatal.
+*.sh        text eol=lf
+*.bash      text eol=lf
+Dockerfile  text eol=lf
+Dockerfile.* text eol=lf
+*.dockerignore text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+*.toml      text eol=lf
+*.py        text eol=lf
+*.ini       text eol=lf
+*.mako      text eol=lf
+
+# Binary assets
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.woff  binary
+*.woff2 binary
+
+# Lockfiles are generated; do not diff or merge them line by line.
+package-lock.json -diff
+uv.lock           -diff
