@@ -13,34 +13,34 @@
     {
       "evaluation_set": "support-classify-examples",
       "evaluation_set_version": 3,
-      "deployment_alias": "mock-fast",
       "capability_version": 1,
       "sample_count": 200,
-      "pass_rate": "0.97"
+      "pass_rate": "0.97",
+      "deployment": "mock-fast"
     },
     {
       "evaluation_set": "support-classify-examples",
       "evaluation_set_version": 3,
-      "deployment_alias": "mock-premium",
       "capability_version": 1,
       "sample_count": 200,
-      "pass_rate": "0.99"
+      "pass_rate": "0.99",
+      "deployment": "mock-premium"
     },
     {
       "evaluation_set": "support-classify-examples",
       "evaluation_set_version": 3,
-      "deployment_alias": "local",
       "capability_version": 1,
       "sample_count": 200,
-      "pass_rate": "0.91"
+      "pass_rate": "0.91",
+      "deployment": "local"
     },
     {
       "evaluation_set": "support-classify-examples",
       "evaluation_set_version": 2,
-      "deployment_alias": "mock-economy",
       "capability_version": 1,
       "sample_count": 200,
-      "pass_rate": "0.96"
+      "pass_rate": "0.96",
+      "deployment": "mock-economy"
     }
   ]
 }

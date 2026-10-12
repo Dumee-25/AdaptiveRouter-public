@@ -16,7 +16,9 @@ from uuid import UUID
 from fastapi import Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from tenax_security.vault import CredentialSealer
 
+from app.connect import UpstreamProber
 from app.errors import ApiError, ErrorCode, forbidden, not_found
 from app.identity.passwords import PasswordService
 from app.identity.rbac import Permission, Role, can
@@ -43,6 +45,16 @@ def get_passwords(request: Request) -> PasswordService:
     return passwords
 
 
+def get_sealer(request: Request) -> CredentialSealer:
+    sealer: CredentialSealer = request.app.state.sealer
+    return sealer
+
+
+def get_prober(request: Request) -> UpstreamProber:
+    prober: UpstreamProber = request.app.state.prober
+    return prober
+
+
 def get_now(request: Request) -> datetime:
     now: datetime = request.app.state.clock()
     return now
@@ -51,6 +63,8 @@ def get_now(request: Request) -> datetime:
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 Db = Annotated[Session, Depends(get_db)]
 Passwords = Annotated[PasswordService, Depends(get_passwords)]
+Sealer = Annotated[CredentialSealer, Depends(get_sealer)]
+Prober = Annotated[UpstreamProber, Depends(get_prober)]
 Now = Annotated[datetime, Depends(get_now)]
 
 

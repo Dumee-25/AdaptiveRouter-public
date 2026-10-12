@@ -14,16 +14,18 @@ from typing import Any
 
 from fastapi import FastAPI
 from sqlalchemy import Engine
+from tenax_security.vault import sealer_from_config
 
 from app.api import health
-from app.api.v1 import auth, organizations, projects
+from app.api.v1 import aliases, auth, deployments, organizations, projects, providers
+from app.connect import UnconfiguredProber, UpstreamProber
 from app.db import create_db_engine
 from app.errors import register_exception_handlers
 from app.identity.passwords import PasswordService
 from app.request_id import RequestIdMiddleware
 from app.settings import Settings
 
-API_VERSION = "0.2.0"
+API_VERSION = "0.3.0"
 
 
 def _utc_now() -> datetime:
@@ -60,12 +62,13 @@ def create_app(
     *,
     engine: Engine | None = None,
     clock: Callable[[], datetime] | None = None,
+    prober: UpstreamProber | None = None,
 ) -> FastAPI:
     """Build the application.
 
     Settings and the engine are resolved at startup, not at import, so the
-    OpenAPI document can be generated without a database URL. ``engine`` and
-    ``clock`` let tests supply their own.
+    OpenAPI document can be generated without a database URL. ``engine``,
+    ``clock`` and ``prober`` let tests supply their own.
     """
 
     @asynccontextmanager
@@ -90,6 +93,14 @@ def create_app(
             memory_kib=resolved.argon2_memory_kib,
             parallelism=resolved.argon2_parallelism,
         )
+        # Fail at startup, with a clear message, rather than on the first credential.
+        app.state.sealer = sealer_from_config(
+            public_keys_json=resolved.credential_public_keys,
+            active_key_id=resolved.credential_active_key_id,
+            dev_secret=resolved.dev_encryption_key,
+            allow_dev_key=resolved.app_env == "development",
+        )
+        app.state.prober = prober or UnconfiguredProber()
         try:
             yield
         finally:
@@ -114,6 +125,9 @@ def create_app(
     app.include_router(auth.router)
     app.include_router(organizations.router)
     app.include_router(projects.router)
+    app.include_router(providers.router)
+    app.include_router(deployments.router)
+    app.include_router(aliases.router)
     return app
 
 

@@ -10,7 +10,7 @@ The gateway reads some of these tables with its own minimal table definitions
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -239,10 +239,15 @@ class QualityGateResult(Base):
             ["projects.org_id", "projects.id"],
             name="fk_quality_gate_results_org_id_project_id_projects",
         ),
+        sa.ForeignKeyConstraint(
+            ["org_id", "deployment_id"],
+            ["deployments.org_id", "deployments.id"],
+            name="fk_quality_gate_results_org_id_deployment_id_deployments",
+        ),
         sa.UniqueConstraint(
             "evaluation_set_id",
             "evaluation_set_version",
-            "deployment_alias",
+            "deployment_id",
             "capability_version",
             name="uq_quality_gate_results_run",
         ),
@@ -253,8 +258,9 @@ class QualityGateResult(Base):
     project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
     evaluation_set_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
     evaluation_set_version: Mapped[int] = mapped_column(sa.Integer)
-    # The catalog alias for now; a deployments table replaces it in Phase 3.
-    deployment_alias: Mapped[str] = mapped_column(sa.String(63))
+    # Valid for this deployment at this capability version only (SPEC.md 7.8), so a
+    # result follows the deployment, not whichever alias happens to point at it.
+    deployment_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
     capability_version: Mapped[int] = mapped_column(sa.Integer)
     sample_count: Mapped[int] = mapped_column(sa.Integer)
     pass_rate: Mapped[Decimal] = mapped_column(sa.Numeric(6, 5))
@@ -277,8 +283,10 @@ class OutputTokenStat(Base):
 
     project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True)
     task_class: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
-    # "" is the project and task class aggregate; otherwise a deployment alias.
-    deployment_alias: Mapped[str] = mapped_column(sa.String(63), primary_key=True, default="")
+    # The nil UUID is the project and task class aggregate; otherwise a deployment.
+    # No foreign key: this is derived, rebuildable data, and a primary key cannot
+    # be NULL.
+    deployment_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True)
     org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
     sample_count: Mapped[int] = mapped_column(sa.Integer)
     rolling_average: Mapped[Decimal] = mapped_column(sa.Numeric(12, 3))
@@ -315,6 +323,9 @@ class RoutingDecision(Base):
     task_class: Mapped[str] = mapped_column(sa.String(32))
     strategy: Mapped[str] = mapped_column(sa.String(40))
     selected_alias: Mapped[str | None] = mapped_column(sa.String(63), nullable=True)
+    # The deployment the alias resolved to at decision time. Not a foreign key: a
+    # decision is a record of what happened and outlives the deployment.
+    selected_deployment_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
     reason: Mapped[str] = mapped_column(sa.String(60))
     schema_version: Mapped[int] = mapped_column(sa.Integer)
     candidate_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONType)
@@ -350,7 +361,9 @@ class ShadowDecision(Base):
     project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
     shadow_policy_version_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
     would_select_alias: Mapped[str | None] = mapped_column(sa.String(63), nullable=True)
+    would_select_deployment_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
     served_alias: Mapped[str | None] = mapped_column(sa.String(63), nullable=True)
+    served_deployment_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
     candidate_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONType)
     # Estimates, not measurements: the shadow route was never executed.
     estimated_cost_usd: Mapped[Decimal | None] = mapped_column(sa.Numeric(18, 8), nullable=True)
@@ -418,3 +431,240 @@ class UserSession(Base):
     expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
     last_seen_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+
+# --- Connect: providers, deployments and the project catalog (Phase 3) -----------------------
+
+# The aggregate row of output_token_stats uses this deployment id.
+AGGREGATE_DEPLOYMENT_ID = uuid.UUID(int=0)
+
+
+class ProviderAccount(Base):
+    """An organization's account with an upstream: where to call it and how to authenticate.
+
+    The credential is stored sealed to the gateway's public key (SPEC.md 13.2):
+    this API can write it and cannot read it back. ``secret_last4`` is all of it
+    that is ever shown.
+    """
+
+    __tablename__ = "provider_accounts"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["org_id"], ["organizations.id"], name="fk_provider_accounts_org_id_organizations"
+        ),
+        sa.ForeignKeyConstraint(
+            ["created_by"], ["users.id"], name="fk_provider_accounts_created_by_users"
+        ),
+        sa.UniqueConstraint("org_id", "name", name="uq_provider_accounts_org_id_name"),
+        # Lets deployments reference (org_id, id), so a deployment can never use
+        # another organization's account.
+        sa.UniqueConstraint("org_id", "id", name="uq_provider_accounts_org_id_id"),
+        sa.CheckConstraint(
+            "status IN ('pending', 'active', 'failed', 'disabled')", name="status_valid"
+        ),
+        sa.CheckConstraint("provider_type IN ('openai_compatible')", name="provider_type_valid"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    name: Mapped[str] = mapped_column(sa.String(100))
+    # The adapter kind (how to speak to it).
+    provider_type: Mapped[str] = mapped_column(sa.String(40))
+    # The vendor label policies refer to in provider_allowlist ("openai", "ollama"...).
+    vendor: Mapped[str] = mapped_column(sa.String(32))
+    base_url: Mapped[str] = mapped_column(sa.String(500))
+    secret_sealed: Mapped[bytes | None] = mapped_column(sa.LargeBinary, nullable=True)
+    secret_key_id: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
+    secret_last4: Mapped[str | None] = mapped_column(sa.String(4), nullable=True)
+    # pending: not yet verified; active: verified, routable; failed: the last
+    # verification failed; disabled: switched off by an administrator.
+    status: Mapped[str] = mapped_column(sa.String(20), default="pending")
+    last_verified_at: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
+    )
+    # A safe code (UPSTREAM_UNREACHABLE, ...), never a provider response.
+    last_error: Mapped[str | None] = mapped_column(sa.String(60), nullable=True)
+    credential_rotated_at: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class Deployment(Base):
+    """A callable upstream model: an account, a model identity, and what is known of it."""
+
+    __tablename__ = "deployments"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["org_id", "provider_account_id"],
+            ["provider_accounts.org_id", "provider_accounts.id"],
+            name="fk_deployments_org_id_provider_account_id_provider_accounts",
+        ),
+        sa.UniqueConstraint("org_id", "name", name="uq_deployments_org_id_name"),
+        sa.UniqueConstraint("org_id", "id", name="uq_deployments_org_id_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    provider_account_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    name: Mapped[str] = mapped_column(sa.String(63))
+    # The provider's own model identifier, sent upstream.
+    model_id: Mapped[str] = mapped_column(sa.String(200))
+    region: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
+    # A strict region rule needs a region that is verified, not just declared.
+    region_verified: Mapped[bool] = mapped_column(sa.Boolean, default=False)
+    enabled: Mapped[bool] = mapped_column(sa.Boolean, default=True)
+    # The current capability profile. Quality results are valid for one value of it.
+    capability_version: Mapped[int] = mapped_column(sa.Integer, default=1)
+    connect_timeout_seconds: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    first_byte_timeout_seconds: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    stream_idle_timeout_seconds: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    request_deadline_seconds: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    # Declared priors the router may assume (SPEC.md 7.5): not measurements.
+    latency_prior: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
+    reliability_prior: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class CapabilityProfile(Base):
+    """One version of what a deployment is verified to support. Never edited, only superseded."""
+
+    __tablename__ = "capability_profiles"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["org_id", "deployment_id"],
+            ["deployments.org_id", "deployments.id"],
+            name="fk_capability_profiles_org_id_deployment_id_deployments",
+        ),
+    )
+
+    deployment_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True)
+    version: Mapped[int] = mapped_column(sa.Integer, primary_key=True)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    # chat, streaming, stream_usage, system_messages, developer_role. Undeclared is False.
+    capabilities: Mapped[dict[str, bool]] = mapped_column(JSONType)
+    context_window: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    max_output_tokens: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # "admin_declared", "integration_test"...
+    source: Mapped[str] = mapped_column(sa.String(40))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class RateCard(Base):
+    """Prices per million tokens, from a date (SPEC.md 7.4). Newer rows supersede older."""
+
+    __tablename__ = "rate_cards"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["org_id", "deployment_id"],
+            ["deployments.org_id", "deployments.id"],
+            name="fk_rate_cards_org_id_deployment_id_deployments",
+        ),
+        sa.Index("ix_rate_cards_deployment_id_valid_from", "deployment_id", "valid_from"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    deployment_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    currency: Mapped[str] = mapped_column(sa.String(3))
+    input_per_million: Mapped[Decimal] = mapped_column(sa.Numeric(18, 6))
+    output_per_million: Mapped[Decimal] = mapped_column(sa.Numeric(18, 6))
+    # "provider_list_price" or "admin_declared": shown wherever the price is.
+    source: Mapped[str] = mapped_column(sa.String(40))
+    verified: Mapped[bool] = mapped_column(sa.Boolean, default=False)
+    valid_from: Mapped[date] = mapped_column(sa.Date)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class ModelAlias(Base):
+    """A project's stable, client-facing name for one or more deployments (SPEC.md 3.1)."""
+
+    __tablename__ = "model_aliases"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["org_id", "project_id"],
+            ["projects.org_id", "projects.id"],
+            name="fk_model_aliases_org_id_project_id_projects",
+        ),
+        sa.UniqueConstraint("project_id", "alias", name="uq_model_aliases_project_id_alias"),
+        sa.UniqueConstraint(
+            "org_id", "project_id", "id", name="uq_model_aliases_org_id_project_id_id"
+        ),
+        sa.CheckConstraint("status IN ('active', 'disabled')", name="status_valid"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    alias: Mapped[str] = mapped_column(sa.String(63))
+    status: Mapped[str] = mapped_column(sa.String(20), default="active")
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class AliasDeployment(Base):
+    """Which deployments an alias may use, in priority order (lowest number first)."""
+
+    __tablename__ = "alias_deployments"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["org_id", "project_id", "alias_id"],
+            ["model_aliases.org_id", "model_aliases.project_id", "model_aliases.id"],
+            name="fk_alias_deployments_org_id_project_id_alias_id_model_aliases",
+        ),
+        sa.ForeignKeyConstraint(
+            ["org_id", "deployment_id"],
+            ["deployments.org_id", "deployments.id"],
+            name="fk_alias_deployments_org_id_deployment_id_deployments",
+        ),
+        sa.CheckConstraint(
+            "approval_status IN ('approved', 'pending', 'revoked')", name="approval_status_valid"
+        ),
+    )
+
+    alias_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True)
+    deployment_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    priority: Mapped[int] = mapped_column(sa.Integer, default=0)
+    approval_status: Mapped[str] = mapped_column(sa.String(20), default="approved")
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class DeploymentHealth(Base):
+    """One health probe of a deployment (SPEC.md 6.1). A sample, not a live status."""
+
+    __tablename__ = "deployment_health"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["org_id", "deployment_id"],
+            ["deployments.org_id", "deployments.id"],
+            name="fk_deployment_health_org_id_deployment_id_deployments",
+        ),
+        sa.CheckConstraint("status IN ('ok', 'failed')", name="status_valid"),
+        sa.Index("ix_deployment_health_deployment_id_checked_at", "deployment_id", "checked_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    deployment_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    checked_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(sa.String(20))
+    latency_ms: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # A safe code, never a provider response body.
+    error_code: Mapped[str | None] = mapped_column(sa.String(60), nullable=True)

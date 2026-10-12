@@ -7,10 +7,13 @@ hasher. Each person is an ``Actor`` with a cookie jar of their own, so a test ca
 be two organizations' administrators at once.
 """
 
+import json
+import shutil
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx2
 import pytest
@@ -18,7 +21,14 @@ from alembic import command
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, event
+from tenax_security.vault import (
+    CredentialOpener,
+    encode_key,
+    generate_keypair,
+    opener_from_config,
+)
 
+from app.connect import ProbeResult, ProbeUnavailable
 from app.main import create_app
 from app.schema_state import alembic_config
 from app.settings import Settings
@@ -50,19 +60,39 @@ def clock() -> FakeClock:
     return FakeClock()
 
 
+@pytest.fixture(scope="session")
+def migrated_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A database migrated to head once; each test gets a copy instead of re-migrating."""
+    path = tmp_path_factory.mktemp("template") / "template.sqlite"
+    config = alembic_config()
+    config.set_main_option("sqlalchemy.url", f"sqlite:///{path.as_posix()}")
+    command.upgrade(config, "head")
+    return path
+
+
 @pytest.fixture
-def database_url(tmp_path: Path) -> str:
-    return f"sqlite:///{(tmp_path / 'control.sqlite').as_posix()}"
+def database_url(tmp_path: Path, migrated_template: Path) -> str:
+    path = tmp_path / "control.sqlite"
+    shutil.copyfile(migrated_template, path)
+    return f"sqlite:///{path.as_posix()}"
 
 
 @pytest.fixture
 def engine(database_url: str) -> Engine:
-    config = alembic_config()
-    config.set_main_option("sqlalchemy.url", database_url)
-    command.upgrade(config, "head")
     created = create_engine(database_url)
     _enforce_foreign_keys(created)
     return created
+
+
+def production_settings(database_url: str, **overrides: Any) -> Settings:
+    """Settings for a hosted environment: real credential keys, no development placeholder."""
+    _, public = generate_keypair()
+    values: dict[str, Any] = {
+        "app_env": "production",
+        "dev_encryption_key": None,
+        "credential_public_keys": json.dumps({"prod-1": encode_key(public)}),
+    }
+    return make_settings(database_url, **{**values, **overrides})
 
 
 def make_settings(database_url: str, **overrides: Any) -> Settings:
@@ -84,9 +114,39 @@ def settings(database_url: str) -> Settings:
     return make_settings(database_url)
 
 
+class FakeProber:
+    """Stands in for the gateway: answers a probe with whatever the test set up."""
+
+    def __init__(self) -> None:
+        self.result = ProbeResult(ok=True, latency_ms=12)
+        self.unavailable = False
+        self.calls: list[tuple[UUID, UUID]] = []
+
+    def probe(self, *, org_id: UUID, provider_account_id: UUID) -> ProbeResult:
+        self.calls.append((org_id, provider_account_id))
+        if self.unavailable:
+            raise ProbeUnavailable("the gateway did not answer")
+        return self.result
+
+
 @pytest.fixture
-def app(engine: Engine, settings: Settings, clock: FakeClock) -> Iterator[FastAPI]:
-    application = create_app(settings, engine=engine, clock=clock)
+def prober() -> FakeProber:
+    return FakeProber()
+
+
+@pytest.fixture
+def opener() -> CredentialOpener:
+    """The gateway's side of the vault, for checking what was sealed."""
+    return opener_from_config(
+        private_keys_json=None, dev_secret="test-only-placeholder", allow_dev_key=True
+    )
+
+
+@pytest.fixture
+def app(
+    engine: Engine, settings: Settings, clock: FakeClock, prober: FakeProber
+) -> Iterator[FastAPI]:
+    application = create_app(settings, engine=engine, clock=clock, prober=prober)
     # Entering the context runs the lifespan once; actors share what it sets up.
     with TestClient(application):
         yield application

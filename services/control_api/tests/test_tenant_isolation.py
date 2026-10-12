@@ -150,3 +150,109 @@ def test_anonymous_callers_get_nothing_anywhere(acme: Tenant, people: ActorFacto
         f"/api/v1/projects/{acme.project_id}",
     ):
         error_of(anonymous.get(url), 401, "UNAUTHORIZED")
+
+
+# --- Connect: credentials, deployments and aliases ------------------------------------
+
+SECRET = "sk-globex-0123456789abcdef-ZZZZ"
+
+
+@pytest.fixture
+def globex_catalog(globex: Tenant) -> dict[str, str]:
+    from tests.test_connect_api import make_deployment, make_provider
+
+    provider = make_provider(globex.owner, globex.org_id, "globex-llm", secret=SECRET)
+    deployment = make_deployment(globex.owner, globex.org_id, provider["id"], "globex-fast")
+    globex.owner.put(
+        f"/api/v1/projects/{globex.project_id}/aliases/chat",
+        {"deployments": [{"deployment_id": deployment["id"]}]},
+    )
+    return {"provider": provider["id"], "deployment": deployment["id"]}
+
+
+def test_another_tenants_provider_account_is_not_found(
+    acme: Tenant, globex: Tenant, globex_catalog: dict[str, str]
+) -> None:
+    pid = globex_catalog["provider"]
+    for caller in (acme.owner, acme.member):
+        error_of(caller.get(f"/api/v1/providers/{pid}"), 404, "NOT_FOUND")
+    error_of(acme.owner.patch(f"/api/v1/providers/{pid}", {"status": "disabled"}), 404, "NOT_FOUND")
+    error_of(
+        acme.owner.post(f"/api/v1/providers/{pid}/rotate-credential", {"secret": "x" * 20}),
+        404,
+        "NOT_FOUND",
+    )
+    error_of(acme.owner.post(f"/api/v1/providers/{pid}/test"), 404, "NOT_FOUND")
+    error_of(acme.owner.delete(f"/api/v1/providers/{pid}"), 404, "NOT_FOUND")
+    # and nothing about it changed
+    theirs = globex.owner.get(f"/api/v1/providers/{pid}").json()
+    assert theirs["status"] == "pending"
+    assert theirs["credential_hint"] == "...ZZZZ"
+
+
+def test_provider_listings_never_include_another_tenants_accounts(
+    acme: Tenant, globex: Tenant, globex_catalog: dict[str, str]
+) -> None:
+    listing = acme.owner.get("/api/v1/providers").json()
+    explicit = acme.owner.get(f"/api/v1/providers?organization_id={globex.org_id}").json()
+
+    assert listing["data"] == []
+    assert explicit["data"] == []
+    assert SECRET not in acme.owner.get("/api/v1/providers").text
+
+
+def test_another_tenants_deployment_is_not_found(
+    acme: Tenant, globex_catalog: dict[str, str]
+) -> None:
+    did = globex_catalog["deployment"]
+    error_of(acme.owner.get(f"/api/v1/deployments/{did}"), 404, "NOT_FOUND")
+    error_of(acme.owner.patch(f"/api/v1/deployments/{did}", {"enabled": False}), 404, "NOT_FOUND")
+    error_of(acme.owner.get(f"/api/v1/deployments/{did}/health"), 404, "NOT_FOUND")
+    assert acme.owner.get("/api/v1/deployments").json()["data"] == []
+
+
+def test_you_cannot_attach_a_deployment_to_another_tenants_provider(
+    acme: Tenant, globex_catalog: dict[str, str]
+) -> None:
+    response = acme.owner.post(
+        "/api/v1/deployments",
+        {
+            "organization_id": acme.org_id,
+            "provider_account_id": globex_catalog["provider"],
+            "name": "stolen",
+            "model_id": "m",
+            "capabilities": {"chat": True},
+        },
+    )
+
+    error_of(response, 404, "NOT_FOUND")
+
+
+def test_aliases_are_not_reachable_across_tenants(
+    acme: Tenant, globex: Tenant, globex_catalog: dict[str, str]
+) -> None:
+    base = f"/api/v1/projects/{globex.project_id}/aliases"
+
+    error_of(acme.owner.get(base), 404, "NOT_FOUND")
+    error_of(
+        acme.owner.put(
+            f"{base}/planted", {"deployments": [{"deployment_id": globex_catalog["deployment"]}]}
+        ),
+        404,
+        "NOT_FOUND",
+    )
+    error_of(acme.owner.delete(f"{base}/chat"), 404, "NOT_FOUND")
+    names = [a["alias"] for a in globex.owner.get(base).json()["data"]]
+    assert names == ["chat"]
+
+
+def test_your_alias_cannot_point_at_another_tenants_deployment(
+    acme: Tenant, globex_catalog: dict[str, str]
+) -> None:
+    response = acme.owner.put(
+        f"/api/v1/projects/{acme.project_id}/aliases/mine",
+        {"deployments": [{"deployment_id": globex_catalog["deployment"]}]},
+    )
+
+    error_of(response, 404, "NOT_FOUND")
+    assert acme.owner.get(f"/api/v1/projects/{acme.project_id}/aliases").json()["data"] == []

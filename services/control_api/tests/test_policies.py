@@ -1,65 +1,44 @@
 import copy
 import json
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 import pytest
 from adaptive_router import document_hash, parse_policy
-from alembic import command
-from sqlalchemy import Engine, create_engine, func, select
+from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
 from app import policies
 from app.models import (
     AuditEvent,
-    Organization,
+    EvaluationSet,
     Project,
     RoutingPolicy,
     RoutingPolicyVersion,
 )
-from app.schema_state import alembic_config
 from app.seed import SEED_DATA
+from tests.factories import (
+    add_evaluation_set,
+    add_organization,
+    add_project,
+    add_result,
+    standard_catalog,
+)
 
 BALANCED: dict[str, Any] = json.loads(
     (SEED_DATA / "policies" / "balanced-support.json").read_text(encoding="utf-8")
 )
 
-CATALOG: dict[str, Any] = {
-    "deployments": [
-        {"alias": "mock-economy", "provider": "mock", "region": "eu-west"},
-        {"alias": "mock-fast", "provider": "mock", "region": "eu-west"},
-        {"alias": "mock-premium", "provider": "mock", "region": "us-east"},
-        {"alias": "local", "provider": "ollama", "region": "local", "capability_version": 1},
-    ]
-}
-
-
-@pytest.fixture
-def engine(tmp_path: Path) -> Engine:
-    url = f"sqlite:///{(tmp_path / 'policies.sqlite').as_posix()}"
-    config = alembic_config()
-    config.set_main_option("sqlalchemy.url", url)
-    command.upgrade(config, "head")
-    return create_engine(url)
-
 
 @pytest.fixture
 def session(engine: Engine) -> Iterator[Session]:
-    with Session(engine) as session:
-        org = Organization(name="org", status="active")
-        session.add(org)
-        session.flush()
-        session.add(
-            Project(
-                org_id=org.id,
-                environment="development",
-                name="dev",
-                task_classes=["general", "classify"],
-            )
-        )
-        session.flush()
-        yield session
+    """A project with the four-deployment catalog and the evaluation set the policy gates on."""
+    with Session(engine) as db:
+        org = add_organization(db, "org")
+        project = add_project(db, org, task_classes=("general", "classify"))
+        standard_catalog(db, org, project)
+        add_evaluation_set(db, project)
+        yield db
 
 
 @pytest.fixture
@@ -156,30 +135,39 @@ def test_a_structurally_broken_document_is_refused(session: Session, project: Pr
         publish(session, project, {"schema_version": 1, "name": "x"})
 
 
-def test_publishing_checks_aliases_against_the_catalog(session: Session, project: Project) -> None:
-    facts = policies.read_catalog_facts(CATALOG)
+def test_publishing_checks_aliases_against_the_projects_catalog(
+    session: Session, project: Project
+) -> None:
     broken = copy.deepcopy(BALANCED)
     broken["routing"]["allowed_model_aliases"].append("not-in-catalog")
-    context = policies.build_context(session, project=project, document=broken, facts=facts)
 
     with pytest.raises(policies.PolicyValidationError) as info:
-        policies.publish_policy(
-            session, project=project, document=broken, published_by="t", context=context
-        )
+        publish(session, project, broken)
 
     assert "UNKNOWN_ALIAS" in {i.code for i in info.value.report.errors}
+
+
+def test_a_provider_allowlist_must_match_a_vendor_in_the_pool(
+    session: Session, project: Project
+) -> None:
+    elsewhere = copy.deepcopy(BALANCED)
+    elsewhere["constraints"]["provider_allowlist"] = ["some-other-vendor"]
+
+    with pytest.raises(policies.PolicyValidationError) as info:
+        publish(session, project, elsewhere)
+
+    assert "NO_ELIGIBLE_PROVIDER" in {i.code for i in info.value.report.errors}
 
 
 def test_a_gate_must_name_an_evaluation_set_of_this_project(
     session: Session, project: Project
 ) -> None:
-    facts = policies.read_catalog_facts(CATALOG)
-    context = policies.build_context(session, project=project, document=BALANCED, facts=facts)
+    for evaluation_set in session.scalars(select(EvaluationSet)).all():
+        session.delete(evaluation_set)
+    session.flush()
 
     with pytest.raises(policies.PolicyValidationError) as info:
-        policies.publish_policy(
-            session, project=project, document=BALANCED, published_by="t", context=context
-        )
+        publish(session, project, BALANCED)
 
     assert "UNKNOWN_EVALUATION_SET" in {i.code for i in info.value.report.errors}
 
@@ -187,29 +175,62 @@ def test_a_gate_must_name_an_evaluation_set_of_this_project(
 def test_a_gate_that_nothing_passes_is_a_warning_not_an_error(
     session: Session, project: Project
 ) -> None:
-    from app.models import EvaluationSet
-
-    session.add(
-        EvaluationSet(
-            org_id=project.org_id,
-            project_id=project.id,
-            name="support-classify-examples",
-            task_class="classify",
-            version=3,
-            scoring_method="exact_match",
-            item_count=10,
-        )
-    )
-    session.flush()
-    facts = policies.read_catalog_facts(CATALOG)
-    context = policies.build_context(session, project=project, document=BALANCED, facts=facts)
-
-    result = policies.publish_policy(
-        session, project=project, document=BALANCED, published_by="t", context=context
-    )
+    result = publish(session, project, BALANCED)
 
     assert result.created
-    assert context.passing_aliases["support-classify-examples"] == frozenset()
+    assert [w.code for w in result.warnings] == ["NO_ALIAS_PASSES_GATE"]
+
+
+def test_a_gate_some_deployment_passes_has_no_warning(session: Session, project: Project) -> None:
+    evaluation_set = session.scalars(select(EvaluationSet)).one()
+    deployment = _deployment(session, "mock-fast")
+    add_result(session, project, evaluation_set, deployment, "0.97")
+
+    assert publish(session, project, BALANCED).warnings == ()
+
+
+def test_results_for_another_capability_version_do_not_count(
+    session: Session, project: Project
+) -> None:
+    evaluation_set = session.scalars(select(EvaluationSet)).one()
+    deployment = _deployment(session, "mock-fast")
+    add_result(session, project, evaluation_set, deployment, "0.99", capability_version=7)
+
+    result = publish(session, project, BALANCED)
+
+    assert [w.code for w in result.warnings] == ["NO_ALIAS_PASSES_GATE"]
+
+
+def test_results_for_an_older_evaluation_set_version_do_not_count(
+    session: Session, project: Project
+) -> None:
+    evaluation_set = session.scalars(select(EvaluationSet)).one()
+    deployment = _deployment(session, "mock-fast")
+    add_result(session, project, evaluation_set, deployment, "0.99", set_version=2)
+
+    result = publish(session, project, BALANCED)
+
+    assert [w.code for w in result.warnings] == ["NO_ALIAS_PASSES_GATE"]
+
+
+def test_a_result_below_the_bar_or_with_too_few_samples_does_not_pass(
+    session: Session, project: Project
+) -> None:
+    evaluation_set = session.scalars(select(EvaluationSet)).one()
+    add_result(session, project, evaluation_set, _deployment(session, "mock-fast"), "0.80")
+    add_result(
+        session, project, evaluation_set, _deployment(session, "mock-premium"), "0.99", samples=10
+    )
+
+    result = publish(session, project, BALANCED)
+
+    assert [w.code for w in result.warnings] == ["NO_ALIAS_PASSES_GATE"]
+
+
+def _deployment(session: Session, name: str) -> Any:
+    from app.models import Deployment
+
+    return session.scalars(select(Deployment).where(Deployment.name == name)).one()
 
 
 # --- activation, rollback, pointers ---------------------------------------------------------
@@ -348,38 +369,3 @@ def test_policies_are_scoped_to_their_project(session: Session, project: Project
         policies.activate_version(
             session, project=other, policy_name="balanced-support", version=1, actor="a"
         )
-
-
-# --- reading the gateway's catalog --------------------------------------------------------
-
-
-def test_catalog_facts_use_the_vendor_not_the_adapter_kind() -> None:
-    facts = policies.read_catalog_facts(
-        {
-            "deployments": [
-                {"alias": "a", "provider": "ollama", "provider_type": "openai_compatible"},
-                {"alias": "b", "provider_type": "openai_compatible"},
-            ]
-        }
-    )
-
-    assert facts.aliases == frozenset({"a", "b"})
-    assert dict(facts.provider_by_alias) == {"a": "ollama"}  # b declares no vendor
-    assert dict(facts.region_by_alias) == {"a": None, "b": None}
-
-
-def test_a_catalog_file_is_read_as_plain_json(tmp_path: Path) -> None:
-    good = tmp_path / "good.json"
-    good.write_text(json.dumps(CATALOG), encoding="utf-8")
-    assert policies.load_catalog(good) == CATALOG
-
-    for name, content, message in (
-        ("missing.json", None, "cannot read"),
-        ("broken.json", "{nope", "not valid JSON"),
-        ("list.json", "[]", "must be a JSON object"),
-    ):
-        path = tmp_path / name
-        if content is not None:
-            path.write_text(content, encoding="utf-8")
-        with pytest.raises(policies.PolicyError, match=message):
-            policies.load_catalog(path)

@@ -1,6 +1,5 @@
 """Runtime configuration, read from environment variables."""
 
-from pathlib import Path
 from typing import Literal
 
 from pydantic import Field
@@ -22,9 +21,11 @@ class Settings(BaseSettings):
     # Development seed only (app/seed.py): the plaintext key to register. A
     # development placeholder, not a secret; Compose supplies one.
     dev_seed_api_key: str | None = None
-    # The gateway's deployment catalog. Only the seed reads it, to check that a
-    # policy refers to deployments that exist; the gateway owns its format.
-    deployments_file: Path | None = None
+    # Development seed only: who may sign in to the seeded organization, and the
+    # credential the mock upstream expects. Placeholders, not secrets; Compose supplies them.
+    dev_admin_email: str | None = None
+    dev_admin_password: str | None = None
+    dev_mock_provider_key: str | None = None
 
     # --- management-plane sign-in (SPEC.md section 11.2) ------------------------------------
     # Browser origins allowed to make cookie-authenticated changes (comma separated).
@@ -44,6 +45,27 @@ class Settings(BaseSettings):
     argon2_time_cost: int = Field(default=3, ge=1)
     argon2_memory_kib: int = Field(default=65536, ge=8)
     argon2_parallelism: int = Field(default=4, ge=1)
+
+    # --- provider credentials (SPEC.md section 13.2) ----------------------------------------
+    # This service holds only PUBLIC keys: it can seal a credential and never open one.
+    # JSON of key id to base64url public key, and which id seals new credentials.
+    credential_public_keys: str | None = None
+    credential_active_key_id: str | None = None
+    # A development-only placeholder both services derive a keypair from. Refused
+    # (a startup error) in every environment but development.
+    dev_encryption_key: str | None = None
+
+    # --- upstream egress (SPEC.md sections 6.4, 13.4) -----------------------------------------
+    # The hosts the operator has approved. Administrators choose among them and can
+    # never add one. An empty list permits nothing.
+    upstream_allowed_hosts: str = ""
+    upstream_require_https: bool = False
+
+    # --- the gateway, which alone holds the credential keys -----------------------------------
+    # Verifying a provider needs its credential, so the gateway does it. These name
+    # it and authenticate this service to it (never exposed to browsers).
+    gateway_internal_url: str | None = None
+    internal_api_token: str | None = None
 
     @property
     def signup_allowed(self) -> bool:

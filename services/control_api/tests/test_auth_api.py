@@ -14,6 +14,7 @@ from tests.conftest import (
     create_org,
     error_of,
     make_settings,
+    production_settings,
 )
 
 SIGNUP = "/api/v1/auth/signup"
@@ -93,7 +94,7 @@ def test_signup_is_off_by_default_outside_development(
     from fastapi.testclient import TestClient
 
     hosted = create_app(
-        make_settings(database_url, app_env="production", dev_encryption_key=None),
+        production_settings(database_url),
         engine=engine,
         clock=clock,
     )
@@ -131,9 +132,7 @@ def test_the_cookie_is_secure_outside_development(
     from fastapi.testclient import TestClient
 
     hosted = create_app(
-        make_settings(
-            database_url, app_env="production", dev_encryption_key=None, signup_enabled=True
-        ),
+        production_settings(database_url, signup_enabled=True),
         engine=engine,
         clock=clock,
     )

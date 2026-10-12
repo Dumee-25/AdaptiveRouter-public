@@ -5,21 +5,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from alembic import command
-from sqlalchemy import Engine, create_engine, func, select
+from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
 from app import policy_cli
 from app.models import (
     AuditEvent,
     Organization,
-    Project,
     RoutingPolicy,
     RoutingPolicyVersion,
 )
-from app.schema_state import alembic_config
 from app.seed import SEED_DATA
 from app.settings import Settings
+from tests.factories import add_organization, add_project, standard_catalog
 
 # The escalation policy has no quality gates, so it needs no evaluation set to exist.
 BASE: dict[str, Any] = json.loads(
@@ -28,25 +26,12 @@ BASE: dict[str, Any] = json.loads(
 
 
 @pytest.fixture
-def engine(tmp_path: Path) -> Engine:
-    url = f"sqlite:///{(tmp_path / 'cli.sqlite').as_posix()}"
-    config = alembic_config()
-    config.set_main_option("sqlalchemy.url", url)
-    command.upgrade(config, "head")
-    return create_engine(url)
-
-
-@pytest.fixture
 def project_id(engine: Engine) -> uuid.UUID:
+    """A project with the four-deployment catalog the policy documents name."""
     with Session(engine) as session, session.begin():
-        org = Organization(name="org", status="active")
-        session.add(org)
-        session.flush()
-        project = Project(
-            org_id=org.id, environment="development", name="dev", task_classes=["general"]
-        )
-        session.add(project)
-        session.flush()
+        org = add_organization(session, "org")
+        project = add_project(session, org, task_classes=("general",))
+        standard_catalog(session, org, project)
         return project.id
 
 
@@ -56,8 +41,8 @@ def write(tmp_path: Path, name: str, document: dict[str, Any]) -> str:
     return str(path)
 
 
-def cli(engine: Engine, *argv: str, deployments_file: Path | None = None) -> int:
-    settings = Settings(database_url="sqlite://", deployments_file=deployments_file)
+def cli(engine: Engine, *argv: str) -> int:
+    settings = Settings(database_url="sqlite://")
     return policy_cli.run(list(argv), settings=settings, engine=engine)
 
 
@@ -251,9 +236,7 @@ def test_with_several_projects_one_must_be_chosen(
 ) -> None:
     with Session(engine) as session, session.begin():
         org = session.scalars(select(Organization)).one()
-        session.add(
-            Project(org_id=org.id, environment="development", name="other", task_classes=["g"])
-        )
+        add_project(session, org, "other", task_classes=("general",))
 
     assert cli(engine, "list") == 1
     assert "more than one project" in capsys.readouterr().err
@@ -274,37 +257,32 @@ def test_project_selector_problems_are_reported(
     assert "there is no project" in capsys.readouterr().err
 
 
-# --- catalog and configuration ---------------------------------------------------------------
+# --- the catalog and configuration ----------------------------------------------------------------
 
 
-def test_policies_are_checked_against_the_catalog_when_one_is_configured(
+def test_policies_are_checked_against_the_projects_aliases(
     engine: Engine, project_id: uuid.UUID, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    catalog = tmp_path / "deployments.json"
-    catalog.write_text(
-        json.dumps({"deployments": [{"alias": "mock-fast", "provider": "mock", "region": "x"}]}),
-        encoding="utf-8",
-    )
+    unknown = copy.deepcopy(BASE)
+    unknown["routing"]["allowed_model_aliases"].append("not-an-alias-of-this-project")
 
-    status = cli(engine, "publish", write(tmp_path, "a.json", BASE), deployments_file=catalog)
+    status = cli(engine, "publish", write(tmp_path, "a.json", unknown))
 
     assert status == 1
     assert "UNKNOWN_ALIAS" in capsys.readouterr().out
     assert count(engine, RoutingPolicy) == 0
 
 
-def test_a_configured_catalog_that_cannot_be_read_is_an_error(
-    engine: Engine, project_id: uuid.UUID, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_a_project_with_no_catalog_cannot_publish_anything(
+    engine: Engine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    status = cli(
-        engine,
-        "validate",
-        write(tmp_path, "a.json", BASE),
-        deployments_file=tmp_path / "nope.json",
-    )
+    with Session(engine) as session, session.begin():
+        add_project(session, add_organization(session, "bare"), task_classes=("general",))
+
+    status = cli(engine, "validate", write(tmp_path, "a.json", BASE))
 
     assert status == 1
-    assert "cannot read the deployment catalog" in capsys.readouterr().err
+    assert "UNKNOWN_ALIAS" in capsys.readouterr().out
 
 
 def test_a_missing_database_url_is_reported_plainly(
