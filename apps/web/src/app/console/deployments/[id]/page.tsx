@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 
 import {
+  deleteDeployment,
   setDeploymentEnabled,
   updateDeployment,
 } from "@/app/console/actions/deployments";
@@ -274,6 +275,23 @@ async function Detail({
                 deployment.id,
                 !deployment.enabled,
               )}
+            />
+          </Panel>
+
+          <Panel
+            title="Delete"
+            description="Removes this deployment with its price history, capability history, health checks and quality results. Past routing decisions are kept. A deployment that an alias still uses cannot be deleted: change the alias first."
+          >
+            <ConfirmAction
+              label="Delete…"
+              confirmLabel="Delete this deployment"
+              prompt={
+                <>
+                  Delete <strong>{deployment.name}</strong>? This cannot be
+                  undone.
+                </>
+              }
+              action={deleteDeployment.bind(null, deployment.id)}
             />
           </Panel>
         </>

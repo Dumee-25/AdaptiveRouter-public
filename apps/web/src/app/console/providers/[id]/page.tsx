@@ -296,8 +296,8 @@ async function Detail({
               prompt={
                 <>
                   Delete <strong>{provider.name}</strong> and its stored
-                  credential? This cannot be undone. Deployments still using it
-                  must be removed or moved first.
+                  credential? This cannot be undone. Its deployments must be
+                  deleted first.
                 </>
               }
               action={deleteProvider.bind(null, provider.id)}

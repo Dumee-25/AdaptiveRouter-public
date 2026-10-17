@@ -2861,6 +2861,81 @@
       }
     },
     "/api/v1/deployments/{deployment_id}": {
+      "delete": {
+        "description": "Only a deployment that no alias uses can be deleted. Its prices, capability history, health samples and quality results go with it; past routing decisions keep the id they were made with. To stop routing to a deployment without deleting it, disable it.",
+        "operationId": "delete_deployment_api_v1_deployments__deployment_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deployment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Deployment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An alias still uses the deployment"
+          }
+        },
+        "summary": "Delete a deployment",
+        "tags": [
+          "connect"
+        ]
+      },
       "get": {
         "operationId": "get_deployment_api_v1_deployments__deployment_id__get",
         "parameters": [

@@ -20,7 +20,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 from app import audit
@@ -29,7 +29,16 @@ from app.connect import capability_dict, current_profile, current_rate_card, las
 from app.errors import COMMON_ERRORS, ApiError, ErrorCode, ErrorResponse, not_found
 from app.identity.deps import Auth, Db, Now, authorize_org, member_org_ids, role_in
 from app.identity.rbac import Permission, can
-from app.models import CapabilityProfile, Deployment, ProviderAccount, RateCard
+from app.models import (
+    AliasDeployment,
+    CapabilityProfile,
+    Deployment,
+    DeploymentHealth,
+    OutputTokenStat,
+    ProviderAccount,
+    QualityGateResult,
+    RateCard,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["connect"])
 
@@ -480,6 +489,53 @@ def update_deployment(
     return deployment_out(db, deployment, provider, today=now.date())
 
 
+@router.delete(
+    "/deployments/{deployment_id}",
+    status_code=204,
+    summary="Delete a deployment",
+    description="Only a deployment that no alias uses can be deleted. Its prices, capability "
+    "history, health samples and quality results go with it; past routing decisions keep "
+    "the id they were made with. To stop routing to a deployment without deleting it, "
+    "disable it.",
+    responses={
+        **COMMON_ERRORS,
+        409: {"model": ErrorResponse, "description": "An alias still uses the deployment"},
+    },
+)
+def delete_deployment(deployment_id: UUID, auth: Auth, db: Db) -> None:
+    deployment, _ = get_deployment_for(db, auth, deployment_id, Permission.DEPLOYMENTS_MANAGE)
+    in_use = db.scalar(
+        select(func.count())
+        .select_from(AliasDeployment)
+        .where(AliasDeployment.deployment_id == deployment.id)
+    )
+    if in_use:
+        raise ApiError(
+            ErrorCode.CONFLICT,
+            "An alias still uses this deployment; remove it from the alias first.",
+        )
+    # Everything that belongs to the deployment goes first (the foreign keys require it).
+    db.execute(delete(QualityGateResult).where(QualityGateResult.deployment_id == deployment.id))
+    db.execute(delete(DeploymentHealth).where(DeploymentHealth.deployment_id == deployment.id))
+    db.execute(delete(RateCard).where(RateCard.deployment_id == deployment.id))
+    db.execute(delete(CapabilityProfile).where(CapabilityProfile.deployment_id == deployment.id))
+    # Derived data with no foreign key: rebuildable, and useless without its deployment.
+    db.execute(delete(OutputTokenStat).where(OutputTokenStat.deployment_id == deployment.id))
+    audit.record(
+        db,
+        org_id=deployment.org_id,
+        actor=audit.actor_for_user(auth.user.id),
+        event="deployment.deleted",
+        subject=f"deployment:{deployment.id}",
+        metadata={
+            "name": deployment.name,
+            "provider_account_id": str(deployment.provider_account_id),
+        },
+    )
+    db.delete(deployment)
+    db.commit()
+
+
 @router.get(
     "/deployments/{deployment_id}/health",
     response_model=HealthHistory,
@@ -489,8 +545,6 @@ def update_deployment(
     responses=COMMON_ERRORS,
 )
 def deployment_health(deployment_id: UUID, auth: Auth, db: Db, limit: Limit = 20) -> HealthHistory:
-    from app.models import DeploymentHealth
-
     deployment, _ = get_deployment_for(db, auth, deployment_id, Permission.DEPLOYMENTS_READ)
     rows = db.scalars(
         select(DeploymentHealth)

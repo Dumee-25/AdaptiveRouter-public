@@ -115,3 +115,21 @@ export async function setDeploymentEnabled(
       : "Disabled. Nothing is routed to it until you enable it again.",
   );
 }
+
+/** Refused by the API while an alias still uses the deployment; its message is shown as it is. */
+export async function deleteDeployment(
+  deploymentId: string,
+  _previous: ActionState,
+  _formData: FormData,
+): Promise<ActionState> {
+  const context = await requireConsoleContext();
+  if (!context.can(PERMISSIONS.deploymentsManage)) return NOT_PERMITTED;
+  try {
+    await call<void>(context.session, `/api/v1/deployments/${deploymentId}`, {
+      method: "DELETE",
+    });
+  } catch (error) {
+    return failure(error);
+  }
+  redirect("/console/deployments");
+}

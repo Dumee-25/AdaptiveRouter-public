@@ -1,10 +1,11 @@
 """Providers, deployments and aliases over HTTP: credentials, catalog and who may touch them."""
 
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
 import pytest
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 from tenax_security.vault import CredentialOpener, VaultError, credential_context
 
@@ -13,8 +14,12 @@ from app.models import (
     AuditEvent,
     CapabilityProfile,
     Deployment,
+    DeploymentHealth,
     ModelAlias,
+    OutputTokenStat,
+    Project,
     ProviderAccount,
+    QualityGateResult,
     RateCard,
 )
 from tests.conftest import (
@@ -26,6 +31,7 @@ from tests.conftest import (
     create_project,
     error_of,
 )
+from tests.factories import add_evaluation_set, add_result
 
 SECRET = "sk-test-0123456789abcdef-WXYZ"
 PROVIDERS = "/api/v1/providers"
@@ -346,14 +352,12 @@ def test_a_provider_with_deployments_cannot_be_deleted(
 
     error_of(owner.delete(f"{PROVIDERS}/{provider['id']}"), 409, "CONFLICT")
 
-    assert owner.delete(f"{DEPLOYMENTS}/{deployment['id']}").status_code in (404, 405)
-    # remove the deployment's use by deleting an unused provider instead
-    unused = make_provider(owner, org["id"], "unused", secret=SECRET)
-    assert owner.delete(f"{PROVIDERS}/{unused['id']}").status_code == 204
+    # once its deployments are deleted, the account (and its sealed credential) can go
+    assert owner.delete(f"{DEPLOYMENTS}/{deployment['id']}").status_code == 204
+    assert owner.delete(f"{PROVIDERS}/{provider['id']}").status_code == 204
     with Session(engine) as db:
-        assert (
-            db.get(ProviderAccount, UUID(unused["id"])) is None
-        )  # the sealed credential went with it
+        assert db.get(ProviderAccount, UUID(provider["id"])) is None
+        assert db.get(Deployment, UUID(deployment["id"])) is None
 
 
 def test_provider_changes_are_audited_without_the_secret(
@@ -808,3 +812,106 @@ def test_deployment_rows_exist_only_for_their_organization(
     with Session(engine) as db:
         deployment = db.scalars(select(Deployment)).one()
     assert str(deployment.org_id) == org["id"]
+
+
+# --- deleting a deployment ------------------------------------------------------------
+
+
+def _rows_of(db: Session, deployment_id: UUID) -> dict[str, int]:
+    """How many rows of each kind belong to a deployment."""
+
+    def count(model: Any) -> int:
+        return (
+            db.scalar(
+                select(func.count()).select_from(model).where(model.deployment_id == deployment_id)
+            )
+            or 0
+        )
+
+    return {
+        "capability profiles": count(CapabilityProfile),
+        "rate cards": count(RateCard),
+        "health samples": count(DeploymentHealth),
+        "quality results": count(QualityGateResult),
+        "output statistics": count(OutputTokenStat),
+    }
+
+
+def test_deleting_a_deployment_removes_what_belongs_to_it_and_nothing_else(
+    owner: Actor, org: dict[str, Any], engine: Engine, prober: FakeProber
+) -> None:
+    project = create_project(owner, org["id"])
+    provider = make_provider(owner, org["id"], secret=SECRET)
+    doomed = make_deployment(owner, org["id"], provider["id"], "doomed")
+    kept = make_deployment(owner, org["id"], provider["id"], "kept")
+    owner.post(f"{PROVIDERS}/{provider['id']}/test")  # a health sample for each deployment
+    with Session(engine) as db:
+        project_row = db.get(Project, UUID(project["id"]))
+        assert project_row is not None
+        evaluation_set = add_evaluation_set(db, project_row)
+        for made in (doomed, kept):
+            row = db.get(Deployment, UUID(made["id"]))
+            assert row is not None
+            add_result(db, project_row, evaluation_set, row, "0.97")
+            db.add(
+                OutputTokenStat(
+                    project_id=project_row.id,
+                    task_class="classify",
+                    deployment_id=row.id,
+                    org_id=project_row.org_id,
+                    sample_count=7,
+                    rolling_average=Decimal("120"),
+                )
+            )
+        db.commit()
+        everything = {name: 1 for name in _rows_of(db, UUID(doomed["id"]))}
+        assert _rows_of(db, UUID(doomed["id"])) == everything
+        assert _rows_of(db, UUID(kept["id"])) == everything
+
+    assert owner.delete(f"{DEPLOYMENTS}/{doomed['id']}").status_code == 204
+
+    error_of(owner.get(f"{DEPLOYMENTS}/{doomed['id']}"), 404, "NOT_FOUND")
+    with Session(engine) as db:
+        assert db.get(Deployment, UUID(doomed["id"])) is None
+        assert _rows_of(db, UUID(doomed["id"])) == {name: 0 for name in everything}
+        assert _rows_of(db, UUID(kept["id"])) == everything  # the other one is untouched
+    assert owner.get(f"{DEPLOYMENTS}/{kept['id']}").status_code == 200
+    # the name is free again
+    assert make_deployment(owner, org["id"], provider["id"], "doomed")["name"] == "doomed"
+
+
+def test_a_deployment_that_an_alias_uses_cannot_be_deleted(
+    owner: Actor, org: dict[str, Any], engine: Engine
+) -> None:
+    project = create_project(owner, org["id"])
+    provider = make_provider(owner, org["id"])
+    deployment = make_deployment(owner, org["id"], provider["id"])
+    owner.put(
+        _alias_url(project["id"], "chat"), {"deployments": [{"deployment_id": deployment["id"]}]}
+    )
+
+    error_of(owner.delete(f"{DEPLOYMENTS}/{deployment['id']}"), 409, "CONFLICT")
+    assert owner.get(f"{DEPLOYMENTS}/{deployment['id']}").status_code == 200
+
+    assert owner.delete(_alias_url(project["id"], "chat")).status_code == 204
+    assert owner.delete(f"{DEPLOYMENTS}/{deployment['id']}").status_code == 204
+    with Session(engine) as db:
+        event = db.scalars(select(AuditEvent).where(AuditEvent.event == "deployment.deleted")).one()
+    assert event.subject == f"deployment:{deployment['id']}"
+    assert event.event_metadata == {"name": "mock-fast", "provider_account_id": provider["id"]}
+
+
+def test_deleting_a_deployment_needs_the_permission_and_the_organization(
+    people: ActorFactory, owner: Actor, org: dict[str, Any]
+) -> None:
+    provider = make_provider(owner, org["id"])
+    deployment = make_deployment(owner, org["id"], provider["id"])
+    people("eng@acme.example")
+    add_member(owner, org["id"], "eng@acme.example", "engineer")
+    engineer = _login("eng@acme.example", people)
+    stranger = people("stranger@elsewhere.example")
+    create_org(stranger, "Elsewhere")
+
+    error_of(engineer.delete(f"{DEPLOYMENTS}/{deployment['id']}"), 403, "FORBIDDEN")
+    error_of(stranger.delete(f"{DEPLOYMENTS}/{deployment['id']}"), 404, "NOT_FOUND")
+    assert owner.get(f"{DEPLOYMENTS}/{deployment['id']}").status_code == 200

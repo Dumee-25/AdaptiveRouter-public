@@ -110,6 +110,7 @@ class World:
     carol_web: Person | None = None
     ids: dict[str, str] = field(default_factory=dict)
     bob_key: str = ""
+    throwaway: str = ""  # a credential that is stored, then destroyed
     seen: list[str] = field(default_factory=list)  # every response body, for the secret scan
 
 
@@ -636,8 +637,87 @@ def connect_checks(ctx: Context, register: Register) -> None:
 
     # --- credentials are never shown --------------------------------------------------------------
 
+    def deleting_a_provider_destroys_its_credential() -> None:
+        # Incident response (SPEC.md section 13.2): a stored credential can be destroyed. The
+        # account cannot go while a deployment uses it, and every row that belongs to the
+        # deployment goes first. Real foreign keys, so this needs the real database.
+        bob = need(world.bob)
+        base, org = ctx.control_api, world.ids["bob_org"]
+        world.throwaway = f"throwaway-credential-{world.suffix}-0123456789"
+        status, provider = bob.api(
+            "POST",
+            f"{base}/api/v1/providers",
+            {
+                "organization_id": org,
+                "name": f"throwaway-{world.suffix}",
+                "vendor": "mock",
+                "base_url": "http://mock-llm:8090",
+                "secret": world.throwaway,
+            },
+        )
+        expect(status == 201, (status, provider))
+        status, deployment = bob.api(
+            "POST",
+            f"{base}/api/v1/deployments",
+            {
+                "organization_id": org,
+                "provider_account_id": provider["id"],
+                "name": f"throwaway-model-{world.suffix}",
+                "model_id": "mock-llm-1",
+                "capabilities": {"chat": True},
+                "context_window": 4096,
+                "max_output_tokens": 512,
+                "rate_card": {"input_per_million": "0.1", "output_per_million": "0.4"},
+            },
+        )
+        expect(status == 201, (status, deployment))
+        keep(provider, deployment)
+        # verifying records a health sample, so the deployment has a row of every kind
+        status, verdict = bob.api("POST", f"{base}/api/v1/providers/{provider['id']}/test")
+        expect(status == 200, (status, verdict))
+
+        belongs_to_it = {
+            "the deployment": "SELECT count(*) FROM deployments WHERE id = :'v'",
+            "its capability profile": "SELECT count(*) FROM capability_profiles "
+            "WHERE deployment_id = :'v'",
+            "its rate card": "SELECT count(*) FROM rate_cards WHERE deployment_id = :'v'",
+            "its health sample": "SELECT count(*) FROM deployment_health "
+            "WHERE deployment_id = :'v'",
+        }
+        for what, query in belongs_to_it.items():
+            expect(ctx.sql(query, v=deployment["id"]) == "1", f"{what} was not stored")
+
+        status, refused = bob.api("DELETE", f"{base}/api/v1/providers/{provider['id']}")
+        expect(status == 409, ("an account in use was deleted", status, refused))
+        status, _ = bob.api("DELETE", f"{base}/api/v1/deployments/{deployment['id']}")
+        expect(status == 204, status)
+        status, _ = bob.api("DELETE", f"{base}/api/v1/providers/{provider['id']}")
+        expect(status == 204, status)
+
+        for what, query in belongs_to_it.items():
+            expect(ctx.sql(query, v=deployment["id"]) == "0", f"{what} is still stored")
+        stored = ctx.sql("SELECT count(*) FROM provider_accounts WHERE id = :'v'", v=provider["id"])
+        expect(stored == "0", "the account, and its sealed credential, is still stored")
+        status, _ = bob.api("GET", f"{base}/api/v1/deployments/{deployment['id']}")
+        expect(status == 404, status)
+
+        status, log = bob.api("GET", f"{base}/api/v1/organizations/{org}/audit-events?limit=100")
+        expect(status == 200, status)
+        events = {entry["event"] for entry in log["data"]}
+        expect({"deployment.deleted", "provider.deleted"} <= events, events)
+        keep(log)
+
     def credentials_are_sealed_and_never_shown() -> None:
-        secrets_in_play = [ctx.first_provider_key, ctx.second_provider_key, world.bob_key]
+        secrets_in_play = [
+            secret
+            for secret in (
+                ctx.first_provider_key,
+                ctx.second_provider_key,
+                world.bob_key,
+                world.throwaway,
+            )
+            if secret
+        ]
         blob = "\n".join(world.seen)
         for secret in secrets_in_play:
             expect(secret not in blob, "a secret appeared in a response or page")
@@ -813,6 +893,10 @@ def connect_checks(ctx: Context, register: Register) -> None:
     register(
         "revoking a key stops it on the next request, and last use is recorded",
         revoking_a_key_stops_it_at_once,
+    )
+    register(
+        "deleting a deployment and then its provider destroys the stored credential",
+        deleting_a_provider_destroys_its_credential,
     )
     register(
         "credentials are stored sealed and never appear in a response, a page or the audit log",

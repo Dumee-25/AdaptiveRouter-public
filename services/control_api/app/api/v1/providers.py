@@ -388,7 +388,7 @@ def delete_provider(provider_id: UUID, auth: Auth, db: Db) -> None:
     if in_use:
         raise ApiError(
             ErrorCode.CONFLICT,
-            "Deployments still use this account; delete or move them first.",
+            "Deployments still use this account; delete them first.",
         )
     audit.record(
         db,
