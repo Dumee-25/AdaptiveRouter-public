@@ -58,8 +58,8 @@ class Settings(BaseSettings):
     # How long shutdown waits for queued records to be written.
     decision_flush_seconds: float = Field(default=5.0, gt=0)
     # SPEC.md section 5.5: x-tenax-provider and x-tenax-model name the chosen
-    # upstream, so they are sent only when this is on. It stands in for a project
-    # privacy setting, which arrives with the management API (Phase 3).
+    # upstream, so they are sent only when this is on. It stands in for a per-project
+    # privacy setting, which does not exist yet (the management API has no such field).
     expose_route_details: bool = False
 
     # Resource limits against hostile or broken peers (SPEC.md section 13.4).

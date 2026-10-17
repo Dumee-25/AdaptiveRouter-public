@@ -35,7 +35,8 @@ auth/capabilities/budgets" and 7.2 lists the policy among the hard constraints.
 Two things stay as they were: a capability the deployment lacks is reported as
 `UNSUPPORTED_FEATURE` (the more useful answer, and Phase 1's), and the policy's
 `allowed_model_aliases` pool does not restrict explicit aliases, because the
-catalog is the project's approved set until Phase 3 adds per-project aliases.
+catalog is the project's approved set. (Phase 3 made that literally true: aliases
+are per project, [ADR 0019](0019-catalog-in-the-database.md), so the rule stands.)
 
 **`NO_ELIGIBLE_DEPLOYMENT` is `422`**, with the per-candidate reason codes in the
 message. SPEC.md 5.8 maps "incompatible capabilities" to 422; a 5xx would be

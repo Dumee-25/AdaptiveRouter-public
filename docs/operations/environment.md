@@ -5,14 +5,19 @@ Everything has a default, so `docker compose up` works without a `.env`.
 them. `.env` is git-ignored and must never be committed.
 
 All defaults below are **development-only**. Do not reuse them in a shared or
-hosted environment.
+hosted environment: see [Running outside development](#running-outside-development).
 
 ## Read by Docker Compose (`.env`)
 
 | Variable | Default | Purpose | Secret |
 |---|---|---|---|
-| `APP_ENV` | `development` | Passed to the seed job, which refuses to run unless this is `development` | no |
+| `APP_ENV` | `development` | Passed to the gateway, control API, seed job and web. Development-only behaviour (the seed, the encryption placeholder, plain-HTTP cookies, open sign-up) runs only when this is `development` | no |
 | `DEV_SEED_API_KEY` | `tx_test_dev_only_key_for_local_use_0000000000000000000` | The plaintext virtual key the seed job registers. A development placeholder | no (dev only) |
+| `DEV_ADMIN_EMAIL`, `DEV_ADMIN_PASSWORD` | `admin@tenax.local`, `tenax-dev-only-admin-password` | The owner account the seed creates so you can sign in to the console. Placeholders | no (dev only) |
+| `DEV_ENCRYPTION_KEY` | `tenax-dev-only-encryption-placeholder` | Both the control API and the gateway derive a credential keypair from it. Every service **refuses to start with it set** unless `APP_ENV=development` | no (dev only) |
+| `INTERNAL_API_TOKEN` | `tenax-dev-only-internal-api-token-placeholder` | The bearer token the control API uses to ask the gateway to verify a provider account. At least 32 characters. Never sent to a browser | **yes** (outside dev) |
+| `DEV_MOCK_PROVIDER_KEY`, `DEV_MOCK_PROVIDER_KEY_SECOND` | `dev-mock-provider-key-not-a-secret`, `dev-mock-provider-key-second-not-a-secret` | The two credentials the bundled mock upstream accepts. The seed seals the first into the database; the smoke test gives the second to a second organization. Never in the gateway's environment | no (dev only) |
+| `UPSTREAM_ALLOWED_HOSTS` | `mock-llm,host.docker.internal` | The only hosts an organization's provider accounts may name. Passed to the gateway, control API and seed | no |
 | `TENAX_WEB_PORT` | `13000` | Host port for the web app (127.0.0.1 only) | no |
 | `TENAX_GATEWAY_PORT` | `18080` | Host port for the gateway | no |
 | `TENAX_CONTROL_API_PORT` | `18081` | Host port for the control API | no |
@@ -31,36 +36,34 @@ Compose sets the ones marked "set by Compose"; the rest take their defaults.
 
 | Variable | Default | Accepted values | Purpose |
 |---|---|---|---|
-| `DATABASE_URL` | none (required) | `postgresql+psycopg://...` | Set by Compose. Where virtual keys and routing policies are read, and routing decisions written. Contains the password: a **secret** |
-| `DEPLOYMENTS_FILE` | `/etc/tenax/deployments.json` | path | Set by Compose (mounts `services/gateway/config/deployments.dev.json`). The deployment catalog |
-| `UPSTREAM_ALLOWED_HOSTS` | empty | comma-separated host names | Set by Compose. The only hosts the gateway may call. **Empty permits none**, so a missing value fails closed |
-| `UPSTREAM_REQUIRE_HTTPS` | `false` | `true`, `false` | Require `https://` upstream URLs. Set in hosted environments |
+| `DATABASE_URL` | none (required) | `postgresql+psycopg://...` | Set by Compose. Where virtual keys, each project's catalog, routing policies and evidence are read, and decisions written. Contains the password: a **secret** |
+| `APP_ENV` | `production` | `development`, `staging`, `production` | Defaults to production so nothing development-only runs by accident |
+| `CREDENTIAL_PRIVATE_KEYS` | none | JSON `{"<key id>": "<base64url 32-byte X25519 private key>"}` | The keys that open sealed provider credentials. Required outside development. A **secret**: give it to the gateway only. [Credentials](credentials.md) |
+| `DEV_ENCRYPTION_KEY` | none | any string | Development placeholder; a startup error unless `APP_ENV=development` |
+| `INTERNAL_API_TOKEN` | none | at least 32 characters | Mounts `/internal/v1/probe`, which the control API uses to verify a provider account. **Unset, the internal routes do not exist.** A **secret** |
+| `UPSTREAM_ALLOWED_HOSTS` | empty | comma-separated host names | The only hosts the gateway may call. **Empty permits none**, so a missing value fails closed. Re-checked each time a deployment is used |
+| `UPSTREAM_REQUIRE_HTTPS` | `false` | `true`, `false` | Require `https://` upstream URLs. Set in hosted environments so a credential is never sent in the clear |
 | `UPSTREAM_CONNECT_TIMEOUT_SECONDS` | `3.0` | number > 0 | Default connect timeout per deployment |
 | `UPSTREAM_FIRST_BYTE_TIMEOUT_SECONDS` | `12.0` | number > 0 | Default time to the first byte (or first stream chunk) |
 | `UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS` | `30.0` | number > 0 | Default maximum gap between stream chunks |
 | `REQUEST_DEADLINE_SECONDS` | `25.0` | number > 0 | Default overall deadline for a non-streaming request |
 | `STREAM_MAX_SECONDS` | `120.0` | number > 0 | Longest a single stream may run |
-| `ROUTING_STATE_TIMEOUT_SECONDS` | `2.0` | number > 0 | Budget for reading the policy and evidence per request. If it is exceeded the request is refused with a retryable 503: a governed request is never served ungoverned |
-| `DECISION_QUEUE_SIZE` | `1000` | integer >= 1 | Decisions and usage observations are written off the response path through this bounded queue. When full, new items are dropped and counted, never the request |
+| `ROUTING_STATE_TIMEOUT_SECONDS` | `2.0` | number > 0 | Budget for reading the catalog, policy and evidence per request. If it is exceeded the request is refused with a retryable 503: a governed request is never served ungoverned |
+| `DECISION_QUEUE_SIZE` | `1000` | integer >= 1 | Decisions, usage observations and key last-use times are written off the response path through this bounded queue. When full, new items are dropped and counted, never the request |
 | `DECISION_FLUSH_SECONDS` | `5.0` | number > 0 | How long shutdown waits for queued records to be written |
-| `EXPOSE_ROUTE_DETAILS` | `false` | `true`, `false` | Send `x-tenax-provider` and `x-tenax-model` naming the chosen deployment. Compose turns it on for development; leave it off where the upstream must not be revealed |
+| `EXPOSE_ROUTE_DETAILS` | `false` | `true`, `false` | Send `x-tenax-provider` and `x-tenax-model` naming the chosen deployment. Compose turns it on for development; leave it off where the upstream must not be revealed. Stands in for a per-project privacy setting that does not exist yet |
 | `MAX_REQUEST_BODY_BYTES` | `1048576` | integer >= 1024 | Larger bodies are refused with 413 |
 | `MAX_UPSTREAM_RESPONSE_BYTES` | `4194304` | integer >= 1024 | Larger upstream bodies are rejected, not buffered |
 
-The three per-deployment timeouts and the deadline can be overridden for one
-deployment in the catalog. The effective values must satisfy
-`connect < first byte <= request deadline` or the gateway refuses to start.
+A deployment's timeouts and deadline can be overridden for that deployment in the console or
+API. The effective values must satisfy `connect < first byte <= request deadline`; a
+deployment that does not is treated as unusable (and reported as disabled in the
+explanation) instead of stopping the gateway.
 
-**Catalog file.** `services/gateway/config/deployments.dev.json` lists each
-deployment's alias, vendor (`provider`), upstream model, declared capabilities
-and timeouts, plus what the router may assume: `region`, `capability_version`,
-`context_window`, `max_output_tokens`, a `rate_card`, a `latency_prior` and a
-`reliability_prior`. These are *declared*, each price and latency with a
-`source` and a `verified` flag, and the explanation says which. A deployment with
-no rate card or latency prior is never chosen by `tenax/auto`. A deployment's
-credential is never in the file: `api_key_env` names an environment variable,
-which is a **secret** and is read at startup. (`default_alias` from Phase 1 no
-longer exists: the router chooses.)
+**There is no catalog file and no provider credential in the environment.** The catalog
+(provider accounts, deployments, aliases) lives in the database and is managed per
+organization in the console ([ADR 0019](../adr/0019-catalog-in-the-database.md)); credentials
+are stored sealed ([ADR 0017](../adr/0017-credential-vault.md)).
 
 ### Control API, `migrate` and `seed`
 
@@ -69,20 +72,67 @@ longer exists: the router chooses.)
 | `DATABASE_URL` | none (required) | SQLAlchemy URL, `postgresql+psycopg://...` | Set by Compose from the `POSTGRES_*` values. A **secret** |
 | `DATABASE_CONNECT_TIMEOUT_SECONDS` | `2` | integer >= 1 | libpq connect timeout. Readiness additionally has a hard 2.5 s deadline |
 | `APP_ENV` | `production` | `development`, `staging`, `production` | Defaults to production so nothing development-only runs by accident. The seed job refuses to run unless this is `development` |
-| `DEV_SEED_API_KEY` | none | a key matching `tx_<live\|test>_<32-128 chars>` | Only the seed job reads it |
-| `DEPLOYMENTS_FILE` | none | path | Optional. The gateway's catalog, read by the seed job and `app.policy_cli` to check that a policy names deployments, providers and regions that exist. Compose mounts it for the seed job. If set but unreadable, they stop rather than skip the check |
+| `CREDENTIAL_PUBLIC_KEYS` | none | JSON `{"<key id>": "<base64url 32-byte X25519 public key>"}` | The keys provider credentials are sealed to. The control API can seal and never open. Required outside development |
+| `CREDENTIAL_ACTIVE_KEY_ID` | the only key | a key id from the map | Which key seals new credentials. Required when there are several |
+| `DEV_ENCRYPTION_KEY` | none | any string | Development placeholder; a startup error unless `APP_ENV=development` |
+| `GATEWAY_INTERNAL_URL` | none | `http://gateway:8080` | Where to reach the gateway to verify a provider account. Set by Compose. With this or `INTERNAL_API_TOKEN` unset, verifying returns 503 |
+| `INTERNAL_API_TOKEN` | none | at least 32 characters | Authenticates this service to the gateway. A **secret** |
+| `UPSTREAM_ALLOWED_HOSTS`, `UPSTREAM_REQUIRE_HTTPS` | empty, `false` | as for the gateway | A provider account's address is checked against them when it is saved. Keep them equal to the gateway's |
+| `WEB_ORIGINS` | `http://127.0.0.1:13000,http://localhost:13000` | comma-separated origins | Browser origins allowed to make cookie-authenticated changes. A request with another `Origin` is refused. Set to the web app's public origin(s) |
+| `SESSION_TTL_SECONDS` | `43200` | integer >= 60 | How long a sign-in lasts |
+| `SIGNUP_ENABLED` | on in development, off elsewhere | `true`, `false` | Whether anyone may create an account |
+| `SECURE_COOKIES` | on except in development | `true`, `false` | The `Secure` cookie attribute |
+| `PASSWORD_MIN_LENGTH` | `12` | integer >= 8 | Shortest accepted password |
+| `LOGIN_MAX_FAILURES`, `LOGIN_LOCK_SECONDS` | `10`, `900` | integers >= 1 | Consecutive failed sign-ins before an account is locked, and for how long |
+| `ARGON2_TIME_COST`, `ARGON2_MEMORY_KIB`, `ARGON2_PARALLELISM` | `3`, `65536`, `4` | integers | Password hashing cost. Tests lower it |
+| `DEV_SEED_API_KEY`, `DEV_ADMIN_EMAIL`, `DEV_ADMIN_PASSWORD`, `DEV_MOCK_PROVIDER_KEY` | none | | Only the seed job reads them |
+
+The control API holds public keys only and cannot open a credential. Request bodies are
+limited in size and unknown fields are rejected.
 
 ### Web
 
+Read when a request is handled, never baked into the build, never sent to the browser.
+
 | Variable | Default | Purpose |
 |---|---|---|
-| `GATEWAY_INTERNAL_URL` | `http://gateway:8080` | Set by Compose. Where the web **server** reads gateway readiness; read at request time, never exposed to the browser |
-| `CONTROL_API_INTERNAL_URL` | `http://control-api:8081` | Set by Compose. Same, for the control API |
+| `CONTROL_API_INTERNAL_URL` | `http://control-api:8081` | Set by Compose. Where the web **server** calls the control API for every page and change |
+| `GATEWAY_INTERNAL_URL` | `http://gateway:8080` | Set by Compose. Where the web server reads gateway readiness |
+| `PUBLIC_GATEWAY_BASE_URL` | `http://127.0.0.1:18080` | Set by Compose from `TENAX_GATEWAY_PORT`. Where applications reach the gateway; shown in the console's example request. Display only |
+| `APP_ENV` | none | Set by Compose. The session cookie is `Secure` unless this is `development` |
+| `TENAX_COOKIE_SECURE` | derived from `APP_ENV` | `true`/`false` overrides the `Secure` attribute of the web app's cookies |
+
+### mock-llm
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MOCK_ACCEPTED_API_KEYS` | empty | Comma-separated bearer keys the mock accepts; with none set it accepts any. Compose sets the two development keys. Requiring one is how the smoke test proves the gateway sends the credential it opened |
+
+## Running outside development
+
+The defaults are placeholders. Before a shared or hosted environment:
+
+| Setting | Value |
+|---|---|
+| `APP_ENV` | `production` (or `staging`). The seed will not run |
+| `DEV_ENCRYPTION_KEY` | **unset**. Setting it is a startup error |
+| `CREDENTIAL_PUBLIC_KEYS` and `CREDENTIAL_ACTIVE_KEY_ID` (control API), `CREDENTIAL_PRIVATE_KEYS` (gateway) | A generated keypair ([credentials](credentials.md)). The private key goes to the gateway only |
+| `INTERNAL_API_TOKEN` | A long random value shared by the control API and the gateway only |
+| `UPSTREAM_ALLOWED_HOSTS` | Exactly the provider hosts you approve. Nothing else is reachable |
+| `UPSTREAM_REQUIRE_HTTPS` | `true` |
+| `WEB_ORIGINS` | The web app's public origin(s), exactly |
+| `SIGNUP_ENABLED` | `false`, except while the first accounts are created |
+| `SECURE_COOKIES` / `TENAX_COOKIE_SECURE` | Leave unset (on) and serve the web app over HTTPS |
+| `EXPOSE_ROUTE_DETAILS` | `false` unless clients may learn which upstream served them |
+| `POSTGRES_PASSWORD` / `DATABASE_URL` | Strong and secret. The gateway still connects with the same role as the control API; a least-privilege role is Phase 7 |
+
+TLS is not terminated by anything in this repository: put a TLS-terminating proxy in front,
+publish only the web app and the gateway, and keep the control API and the gateway's
+`/internal` routes off the public network.
 
 ## Not defined yet
 
-SPEC.md section 17.2 lists `REDIS_URL`, `DEV_ENCRYPTION_KEY`,
-`OTEL_EXPORTER_OTLP_ENDPOINT`, `PROMPT_LOGGING_ENABLED` and
-`PUBLIC_GATEWAY_BASE_URL`. Nothing reads them yet, so they are not defined. Each
-is added, with its default and secrecy, by the phase that uses it. (Prompts are
-never logged: there is no switch to turn that on.)
+SPEC.md section 17.2 lists `REDIS_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT` and
+`PROMPT_LOGGING_ENABLED`. Nothing reads them yet, so they are not defined. Each is added,
+with its default and secrecy, by the phase that uses it. (Prompts are never logged: there is
+no switch to turn that on.)

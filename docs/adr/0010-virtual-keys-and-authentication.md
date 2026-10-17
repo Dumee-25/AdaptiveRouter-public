@@ -35,12 +35,18 @@ create them now, and the gateway has to check them on every request.
   synthetic org, project and key. It refuses unless `APP_ENV=development`, uses
   fixed IDs so it is idempotent, and takes the key from `DEV_SEED_API_KEY`, a
   development placeholder. It never prints the key.
+  *Extended in Phase 3:* the seed also creates the development organization's
+  owner account, provider accounts, deployments, aliases, policies and evidence
+  (ADR 0019), and still refuses to run outside development.
 
 ## Consequences
 
 - The gateway depends on the control API's schema. The Compose smoke test runs
   the real lookup against the migrated PostgreSQL schema; that is what catches
   the gateway's table definitions drifting.
-- Not done yet: key creation, rotation and revocation APIs (Phase 3), rate
-  limits (Phase 4), and a least-privilege database role for the gateway
-  (Phase 7; development uses the one superuser).
+- *Done in Phase 3:* keys are created, rotated (the old one keeps working for a
+  chosen grace period) and revoked through the control API and the console, shown
+  once, and carry an expiry and the `inference` scope. The gateway records when a
+  key was last used, off the request path (migration `0006`, ADR 0020). Not done:
+  rate limits and per-key RPM/TPM limits (Phase 4), and a least-privilege database
+  role for the gateway (Phase 7; development uses the one superuser).

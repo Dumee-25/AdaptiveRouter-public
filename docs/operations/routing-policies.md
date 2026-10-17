@@ -1,14 +1,16 @@
 # Routing policies
 
-How routing is configured and operated in Phase 2. The engine's behaviour is in
+How routing is configured and operated. The engine's behaviour is in
 [`docs/architecture/adaptive-router.md`](../architecture/adaptive-router.md); the
 decisions behind this are ADRs
 [0015](../adr/0015-policy-versions-and-lifecycle.md) and
 [0016](../adr/0016-routing-in-the-gateway.md).
 
-> Phase 2 serves **one seeded organization and project** and has no management
-> API or UI yet (Phase 3). Policies are operated with `app.policy_cli`. It is
-> not safe to expose to other tenants.
+> Policies belong to a **project**, and each organization manages its own. Use the
+> console (*Routing > Policies*), the role-checked
+> [control API](../api/control-api.md), or, with database access,
+> [`app.policy_cli`](#operating-policies-from-a-terminal). Setting up the models a
+> policy chooses among is in [Connect](connect.md).
 
 ## A policy document
 
@@ -77,32 +79,54 @@ exist for that task class, and more (each with a stable code, e.g.
 
 ## What the catalog must say
 
-A deployment is chosen only if the router can show it satisfies the policy, so
-each deployment in
-[`services/gateway/config/deployments.dev.json`](../../services/gateway/config/deployments.dev.json)
-declares, beyond how to call it:
+A deployment is chosen only if the router can show it satisfies the policy. The
+catalog is each organization's own, managed in the console or the API
+([Connect](connect.md), [ADR 0019](../adr/0019-catalog-in-the-database.md)); a
+policy's aliases are the project's aliases. Beyond how to call it, a deployment
+(and the provider account it runs on) declares:
 
 | Field | Used for |
 |---|---|
-| `provider` | The policy's `provider_allowlist` |
+| The account's vendor label | The policy's `provider_allowlist` |
 | `region`, `region_verified` | A strict `allowed_regions` rule needs a region that is verified |
-| `capability_version` | Quality results are valid only for the version they ran on |
+| `capability_version` | Quality results are valid only for the version they ran on. Changing the model, capabilities or limits makes a new version |
 | `context_window`, `max_output_tokens` | `CONTEXT_WINDOW_EXCEEDED`, `MAX_TOKENS_EXCEEDS_LIMIT`, the reservation bound |
-| `rate_card` | Cost, in `Decimal`. `source` and `verified` are shown in every explanation |
+| Rate card | Cost, in `Decimal`. `source` and `verified` are shown in every explanation |
 | `latency_prior` | `ttfb_ms + ms_per_output_token x tokens` |
 | `reliability_prior` | The reliability utility. Unknown scores as the bottom of the range |
+| Enabled, and the account's status | A disabled deployment, or one on an account that is not verified, is `DEPLOYMENT_DISABLED` |
 
-Everything in the development catalog is **declared**: the three `mock-*` rows
-price fictional models, and `local` carries an *administrator's estimate* of
-infrastructure cost (a local model has no price list, and is not described as
-free unless someone declares a zero rate).
+Everything in the development catalog (`services/control_api/seed_data/catalog.json`)
+is **declared**: the three `mock-*` rows price fictional models, and `local`
+carries an *administrator's estimate* of infrastructure cost (a local model has
+no price list, and is not described as free unless someone declares a zero rate).
 
 ## Operating policies
 
+In the console, *Routing > Policies* is the project's current state: which policy is the
+default, which versions are in force, and whether observe mode is on. A policy's page
+lists its versions with **View**, **Activate…** and **Observe…**, **Make this the
+default**, **Roll back…**, and **Compare two versions** (a line diff). *New policy* offers
+templates and a JSON editor; **Check** runs the same validator as the API and names each
+problem by path and code, and nothing is stored until you publish. The same operations
+are in the [control API](../api/control-api.md#endpoints):
+
+| Console | API | Role needed |
+|---|---|---|
+| Check | `POST .../policies/validate` | engineer and above |
+| Publish | `POST .../policies` | admin and owner |
+| Activate, Roll back, Make default, Observe, Turn observe mode off | `POST .../versions/{n}/activate`, `.../rollback`, `PUT .../default-policy`, `PUT`/`DELETE .../shadow-policy` | admin and owner |
+| View policies and versions | `GET .../policies` | analyst and above |
+
+Every change is an audit event under the person who made it.
+
+### Operating policies from a terminal
+
 The operator tool runs inside the control-api image (or from a checkout with
-`DATABASE_URL` pointing at the published Postgres port). Every command acts on
-the project (`--project <id>` if there is more than one), and every change is an
-audit event under `--actor`.
+`DATABASE_URL` pointing at the published Postgres port). It needs database access
+and does no sign-in or role check, so it is for the machine that can already reach the
+database. Every command acts on the project (`--project <id>` if there is more than
+one), and every change is an audit event under `--actor`.
 
 ```bash
 docker compose run --rm --no-deps control-api python -m app.policy_cli list
@@ -130,15 +154,15 @@ request**, with no restart. A request keeps the version it started under. A
 published version is never edited: a database trigger rejects `UPDATE` and
 `DELETE` on it, so "rolling back" is moving a pointer to an earlier row.
 
-`DEPLOYMENTS_FILE` makes `validate`, `publish` and the seed check a policy
-against the catalog. Compose sets it for the seed job; for the CLI add
-`-e DEPLOYMENTS_FILE=/etc/tenax/deployments.json` and mount the file, or run it
-from a checkout.
+`validate` and `publish` (in the CLI, the API and the console alike) check a policy
+against the project's own catalog (its aliases, their vendors and regions) and
+evidence in the database, so a policy cannot name a model the project does not have.
 
 ### The seed
 
-`docker compose up` runs the seed job, which publishes the four policies below
-and records the synthetic quality evidence. It is idempotent and **never
+`docker compose up` runs the seed job, which creates the development organization's
+catalog (see [Connect](connect.md)), publishes the four policies below and records
+the synthetic quality evidence. It is idempotent and **never
 overrides an operator**: a policy that has an active version keeps it, and a
 default or shadow pointer that has ever been set or cleared stays as left. If a
 seed document changed since it was last published, the new version is added and
@@ -211,18 +235,23 @@ reasons, estimates, utilities and score. It holds **no request content**.
 
 To adopt Tenax without changing what serves traffic: make a `fixed` policy (the
 model you use today) the default, publish the policy you are considering, and
-`shadow` it. Served traffic is untouched; each routed request also records what
-the shadow policy would have chosen, with estimated cost and latency, and **no
-upstream call**. The difference is an *estimate*, not a measured saving: the
-shadow route was never executed and its output quality never observed. When you
-are satisfied, `default` the shadow's policy.
+observe it (*Observe…* on a version in the console, or `shadow` in the CLI). Served
+traffic is untouched; each routed request also records what the shadow policy would
+have chosen, with estimated cost and latency, and **no upstream call**. The
+difference is an *estimate*, not a measured saving: the shadow route was never
+executed and its output quality never observed. When you are satisfied, make the
+observed policy the default.
 
-## Limits in Phase 2
+## Limits
 
 - One attempt per request. A deployment that fails fails the request; the
   ranking already holds the eligible backups for Phase 4's failover.
 - Latency and reliability are declared priors, not live measurements.
 - Output lengths are learned only from provider-reported usage on completed
   requests; a new deployment starts from the policy default.
-- A single project. No budgets, rate limits or authentication for operating
-  policies other than database access.
+- Policies are edited as JSON with server-side validation, not through a form for
+  every field ([ADR 0021](../adr/0021-web-console-server-side-only.md)). There are
+  no stored drafts: **Check** validates, publish stores.
+- Decisions are read from the database. The Decision Explorer arrives with Insights
+  (Phase 5).
+- No budgets or rate limits (Phase 4).

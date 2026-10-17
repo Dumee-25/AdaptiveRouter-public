@@ -1,4 +1,9 @@
-"""Operate routing policies from a terminal, until the management API exists (Phase 3).
+"""Operate routing policies from a terminal, with direct access to the database.
+
+This is an operator's tool. People manage policies through the console and the
+role-checked API (``/api/v1/projects/{id}/policies``), which run the same
+functions and write the same audit events; the CLI is for the machine that can
+reach the database, with no sign-in and no role check.
 
     python -m app.policy_cli list
     python -m app.policy_cli validate FILE

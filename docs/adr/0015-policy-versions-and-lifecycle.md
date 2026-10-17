@@ -38,6 +38,11 @@ needs a way to do all of this that is not an HTTP surface without authentication
   control-api image. It is not an endpoint, because an endpoint without
   authentication and roles would be a hole; Phase 3 adds the management API on
   the same functions.
+  *Done in Phase 3:* `app/policies.py` now sits behind authenticated, role-checked
+  endpoints under `/api/v1/projects/{id}/policies` and the console
+  ([ADR 0018](0018-identity-sessions-and-roles.md),
+  [ADR 0021](0021-web-console-server-side-only.md)). The CLI remains as an operator
+  tool and writes the same audit events.
 - **The seed never overrides an operator.** It publishes its documents, and
   activates one only when the policy has no active version. A pointer that has
   ever been set or cleared is left alone, which the audit log can tell apart
@@ -46,14 +51,16 @@ needs a way to do all of this that is not an HTTP surface without authentication
 
 ## Consequences
 
-- `DRAFT` and `RETIRED` are not materialised yet: a document is validated and
-  published in one step, and retiring is not deleting. Both are Phase 3 UI
-  concerns that sit on top of this without a schema change.
+- `DRAFT` and `RETIRED` are not materialised: a document is validated and
+  published in one step, and retiring is not deleting. Phase 3's console follows
+  that: **Check** validates without storing anything, then the document is
+  published. Stored drafts and retirement would sit on top of this without a
+  schema change.
 - Because the document is the unit, a policy edit is a new version with a new
   hash; two policies that differ only in a comment cannot exist (the JSON has
   no comments).
 - Every tenant-owned row carries `org_id` and `project_id` and every query is
   scoped by them, with composite foreign keys so a version cannot point at a
-  policy of another project. Phase 3 adds tenants without a rewrite.
+  policy of another project. Phase 3 added tenants without a rewrite, as intended.
 - The PostgreSQL trigger is not part of SQLite (tests); the Compose smoke test
   proves it against the real database.

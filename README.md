@@ -9,11 +9,14 @@ reliability, and records why it chose, so the decision can be inspected later.
 Tenax is **not** a warehouse, ERP or business-operations system. The full
 specification is [`SPEC.md`](SPEC.md) (v2.1).
 
-> **Status: Phase 2, AdaptiveRouter v1.** `tenax/auto` and `tenax/<task-class>`
-> are routed under a versioned policy: hard constraints first, then a strategy
-> over what remains, with every decision stored with its explanation and margin.
-> It runs against one seeded project, one attempt per request (failover is
-> Phase 4). See [Routing](#routing) and [Current limitations](#current-limitations).
+> **Status: Phase 3, Tenax Connect and multitenancy.** Organizations sign in to a
+> console, bring their own provider credentials (stored sealed: only the gateway
+> can open them), declare their models, map their project's aliases, publish
+> versioned routing policies and issue API keys. The gateway routes each key's
+> requests under its project's policy with that organization's own credentials,
+> and no organization can reach another's. One attempt per request (failover is
+> Phase 4). See [The console](#the-console), [Routing](#routing) and
+> [Current limitations](#current-limitations).
 
 ## Prerequisites
 
@@ -39,9 +42,9 @@ or, directly, `docker compose up --build`. All published ports are bound to
 
 | Service | URL | Notes |
 |---|---|---|
-| web | http://127.0.0.1:13000 | Live gateway and control API health |
+| web | http://127.0.0.1:13000 | The console (sign in at `/login`) and live gateway and control API health |
 | gateway | http://127.0.0.1:18080 | `POST /v1/chat/completions`, `GET /v1/models` |
-| control-api | http://127.0.0.1:18081 | Health endpoints |
+| control-api | http://127.0.0.1:18081 | The management API (`/api/v1`) and health endpoints |
 | mock-llm | http://127.0.0.1:18090 | Deterministic upstream |
 | postgres | 127.0.0.1:15432 | User, password and database `tenax` (see `.env.example`) |
 | redis | 127.0.0.1:16379 | Running, not used yet |
@@ -51,10 +54,38 @@ with a local Postgres or dev server; override them in `.env`
 (copy `.env.example`). Stop with `uv run scripts/tasks.py down`
 (`--volumes` also deletes the database).
 
-A one-shot `seed` job registers a synthetic organization, project and virtual
-key for local use, publishes four routing policies and records synthetic
+A one-shot `seed` job (development only: it refuses to run otherwise) creates a
+synthetic organization with an owner you can sign in as, a project, provider
+accounts and deployments, a virtual key, four routing policies and synthetic
 quality evidence. The key is a published placeholder:
-`tx_test_dev_only_key_for_local_use_0000000000000000000`.
+`tx_test_dev_only_key_for_local_use_0000000000000000000`. The owner is
+`admin@tenax.local` with the password `tenax-dev-only-admin-password`, also a
+published placeholder (see `.env.example`).
+
+## The console
+
+Open http://127.0.0.1:13000/login and sign in as the seeded owner. The **Overview**
+lists the steps for an organization and ticks each from what actually exists:
+
+1. a **project** (the application boundary that owns keys, aliases and policies);
+2. a **provider account**: an address the operator approved and, if it needs one, a
+   credential. The credential is sealed when you save it and never shown again;
+   the console immediately verifies it through the gateway;
+3. a **deployment**: one model on that account, with what it can do, what it costs
+   and how fast it is expected to be (declared, and labelled so);
+4. a **model alias**: the name your application uses, mapped to deployments;
+5. a **routing policy**, published and made the default (check it first);
+6. an **API key**, shown once.
+
+Then call the gateway with that key, exactly as below. To see the isolation, sign up
+a second account at `/signup` (development only), create its organization and repeat
+the steps with other names: the two never see each other's providers, credentials,
+models, keys or policies, and each one's requests reach the provider with their own
+credential. Roles (owner, admin, engineer, analyst, viewer) decide what each person is
+offered, and the API enforces the same rules. Setting up an organization, day-two
+operations and troubleshooting: [`docs/operations/connect.md`](docs/operations/connect.md).
+Credentials and what to do if one leaks:
+[`docs/operations/credentials.md`](docs/operations/credentials.md).
 
 ## Call the gateway
 
@@ -137,10 +168,11 @@ docker compose run --rm --no-deps control-api python -m app.policy_cli list
 
 ### A real local model
 
-If Ollama is running on this machine, the `local` alias reaches it through the
-gateway (`llama3.2:latest` by default; edit
-`services/gateway/config/deployments.dev.json` for another). Nothing leaves the
-machine. Do not point it at a `:cloud` model: those proxy to a third party.
+If Ollama is running on this machine, the seeded `local` alias reaches it through
+the gateway (`llama3.2:latest` by default; change the model under *Deployments >
+local* in the console, or in `services/control_api/seed_data/catalog.json` before
+seeding a fresh database). Nothing leaves the machine. Do not point it at a
+`:cloud` model: those proxy to a third party.
 
 ```bash
 curl -s http://127.0.0.1:18080/v1/chat/completions \
@@ -164,7 +196,7 @@ uv run scripts/tasks.py <task>
 | `up` | Build and start the Compose stack, wait until every health check passes |
 | `down` | Stop the stack (`--volumes` deletes the database volume) |
 | `migrate` | Apply Alembic migrations (starts Postgres if it is not running) |
-| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, routing (three workloads, a refusal, a policy change, observe mode, decision records read back from PostgreSQL), the official SDK (`--down` tears it down afterwards; `--local-llm` also calls a real local model) |
+| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, routing (three workloads, a refusal, a policy change, observe mode, decision records read back from PostgreSQL), credentials sent to the provider, then Phase 3: two people each set up an organization (sign-in, provider verified through the gateway, model, policy, key), routed calls use the right credential, nothing crosses between them, roles are enforced, secrets are stored sealed and never shown, and the official SDK (`--down` tears it down afterwards; `--local-llm` also calls a real local model) |
 | `lint` | ruff check and ESLint |
 | `format` | ruff format and Prettier; `--check` changes nothing |
 | `typecheck` | mypy (strict) and `tsc` |
@@ -186,7 +218,9 @@ schema is at head.
 
 The OpenAPI documents in `packages/schemas/openapi/` are checked in and a test
 fails if they drift from the code. After an intentional change, run
-`uv run scripts/tasks.py openapi` and commit the regenerated files with it.
+`uv run scripts/tasks.py openapi` and commit the regenerated files with it. That
+command also regenerates the console's TypeScript types from the control API's
+document, and a web test fails if the two drift.
 
 ## Repository layout
 
@@ -197,11 +231,14 @@ docker-compose.yml       the local stack
 scripts/                 task runner, smoke test, SDK check
 services/
   gateway/               FastAPI data plane: auth, aliases, routing, providers, execution
-  control_api/           FastAPI control plane, SQLAlchemy, Alembic, policies, dev seed
+  control_api/           FastAPI control plane: sign-in and roles, Connect, policies,
+                         keys, audit; SQLAlchemy, Alembic, dev seed
   mock_llm/              deterministic upstream with failure and stream fixtures
-apps/web/                Next.js control-plane shell
+apps/web/                Next.js console (server-rendered; the browser never calls a backend)
 packages/
   adaptive_router/       the pure routing engine and policy schema
+  tenax_security/        shared by gateway and control API: egress rules, virtual keys,
+                         the credential vault
   schemas/               checked-in OpenAPI baselines
 docs/                    architecture, ADRs, API and operations notes
 ```
@@ -211,9 +248,12 @@ docs/                    architecture, ADRs, API and operations notes
 - [`docs/architecture/overview.md`](docs/architecture/overview.md): data plane and control plane
 - [`docs/adr/`](docs/adr/): why each significant decision was made
 - [`docs/api/gateway.md`](docs/api/gateway.md): the gateway API as built
+- [`docs/api/control-api.md`](docs/api/control-api.md): the management API: sign-in, roles, every endpoint
 - [`docs/architecture/adaptive-router.md`](docs/architecture/adaptive-router.md): how a decision is made
+- [`docs/operations/connect.md`](docs/operations/connect.md): setting up an organization, day-two operations, troubleshooting
+- [`docs/operations/credentials.md`](docs/operations/credentials.md): how provider credentials are protected, key setup and rotation, incidents
 - [`docs/operations/routing-policies.md`](docs/operations/routing-policies.md): policies, evidence, observe mode
-- [`docs/operations/environment.md`](docs/operations/environment.md): environment variables
+- [`docs/operations/environment.md`](docs/operations/environment.md): environment variables, and what to change outside development
 
 ## Current limitations
 
@@ -221,36 +261,52 @@ docs/                    architecture, ADRs, API and operations notes
   and policies carry the retry and fallback rules, but nothing acts on them
   before Phase 4: a deployment that fails fails the request. There are no
   budgets, rate limits or circuit breakers either.
-- **Declared, not measured.** Prices, latency priors, reliability priors and the
-  quality results are admin-declared or synthetic fixtures, labelled as such in
-  every explanation. There is no live latency or error-rate estimate until
-  Phase 4, and real quality evidence arrives with Tenax Lab (Phase 6).
-- **One project.** Policies are operated with `app.policy_cli` against the
-  database; there is no management API, role check or UI before Phase 3, so this
-  must not be exposed to more than one tenant.
-- **One adapter, no cloud providers.** Only `openai_compatible` exists (Ollama,
-  llama.cpp, vLLM and the mock). OpenAI and Anthropic adapters need BYOK
-  credentials, which arrive with Connect (Phase 3) and Phase 4. No paid API is
-  called anywhere in this repository.
-- **No key management.** Keys are created by the development seed. There is no
-  API or UI to issue, rotate or revoke them, and no multi-tenant isolation tests
-  beyond the schema's constraints.
+- **Declared, not measured.** Prices, capabilities, latency priors, reliability
+  priors and the quality results are admin-declared or synthetic fixtures, labelled
+  as such in every explanation. Verifying a provider proves the credential is
+  accepted, not that a model does what was declared. There is no live latency or
+  error-rate estimate until Phase 4, and real quality evidence arrives with Tenax Lab
+  (Phase 6).
+- **One adapter, no native cloud providers.** Only `openai_compatible` exists
+  (OpenAI-compatible servers, Ollama, llama.cpp, vLLM and the mock). Provider
+  credentials are supported, but the OpenAI and Anthropic adapters, and anything that
+  needs request signing or custom headers, come with Phase 4. Verifying an account
+  needs the server to list its models at `/v1/models`. No paid API is called anywhere
+  in this repository.
+- **The keys that open credentials are configuration.** Provider credentials are
+  stored sealed and only the gateway can open them, but its private key is an
+  environment secret: there is no KMS or HSM, and changing the keypair means replacing
+  the credentials sealed to the old one
+  ([`docs/operations/credentials.md`](docs/operations/credentials.md)).
+- **Access is e-mail and password.** There are no invitations (an administrator adds
+  an existing account, so hosted use needs sign-up on while the first accounts are
+  made), password reset, e-mail verification, SSO or MFA. Account lockout is per
+  account; there is no per-IP rate limiting before Phase 4.
+- **API keys have no rate or spend limits.** They have an expiry, rotation with a grace
+  period, revocation and a last-used time. RPM/TPM limits arrive with Phase 4 and
+  usage attribution with Phase 5.
 - **Only routing is persisted about requests.** Each routed request stores its
   decision and explanation (never its content), and learned output lengths
   update a rolling average. There is no stored usage, cost, attempt trace or
-  metrics until Phases 4 and 5.
+  metrics until Phases 4 and 5, so the console shows configuration, not traffic, and
+  decisions are read from the database.
 - **`Idempotency-Key` and a client `x-tenax-request-id` are ignored.**
 - **Text only.** No tools, `response_format`, images or other parameters outside
   the documented subset.
-- **Development posture.** The gateway reads the database as the superuser, the
-  Postgres password default is a placeholder, and TLS is not configured.
-  Ports are loopback-only; do not publish them.
+- **Development posture.** The gateway and control API connect to the database as the
+  same superuser, the Postgres password default is a placeholder, and nothing here
+  terminates TLS. The gateway's internal verification route shares its port (a bearer
+  token is the boundary). The console's Content-Security-Policy does not restrict
+  scripts yet. Ports are loopback-only; do not publish them.
+  [`docs/operations/environment.md`](docs/operations/environment.md#running-outside-development)
+  lists what to change first.
 - **Redis runs but is not used**, and `worker` is not defined.
 - **The real-model check is not in CI.** CI has no Ollama; `smoke --local-llm`
   is a local check.
 - **ESLint 9 and TypeScript 5** are used because the current majors are not
   yet supported by `eslint-config-next` (ADR 0005). `npm audit` reports five
-  high advisories in the web app's dev tooling, all one issue: `braces` up to
-  3.0.3 (denial of service on pathological glob patterns), reached through
-  `eslint-config-next`. It only runs on this repository's own files and is not
-  in the runtime image; production dependencies audit clean.
+  high advisories in the web app's dev tooling, all one issue: `braces`
+  (stack exhaustion on deeply nested glob patterns, no fixed version listed),
+  reached through `eslint-config-next`. It only runs on this repository's own files
+  and is not in the runtime image; production dependencies audit clean (0
+  vulnerabilities).
