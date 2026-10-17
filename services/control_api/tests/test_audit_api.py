@@ -1,10 +1,14 @@
 """The audit log over HTTP, and the permissions the sign-in "who am I" reports."""
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from sqlalchemy import Engine, update
+from sqlalchemy.orm import Session
 
 from app.identity.rbac import ROLE_PERMISSIONS, Role
+from app.models import AuditEvent
 from tests.conftest import (
     Actor,
     ActorFactory,
@@ -33,17 +37,28 @@ def events_url(org: dict[str, Any]) -> str:
 
 
 def test_the_log_lists_what_happened_newest_first_with_who_did_it(
-    owner: Actor, org: dict[str, Any]
+    owner: Actor, org: dict[str, Any], engine: Engine
 ) -> None:
     project = create_project(owner, org["id"], "Support")
     key = owner.post(f"/api/v1/projects/{project['id']}/keys", {"name": "ci"})
     assert key.status_code == 201
+    # The timestamp is the database's clock, and SQLite's has one-second resolution, so events
+    # made in quick succession tie. Say which came first rather than depend on the speed of
+    # the test (PostgreSQL's now() has microsecond resolution).
+    started = datetime(2026, 1, 1, tzinfo=UTC)
+    with Session(engine) as db:
+        for minutes, name in enumerate(("organization.created", "project.created", "key.created")):
+            db.execute(
+                update(AuditEvent)
+                .where(AuditEvent.event == name)
+                .values(occurred_at=started + timedelta(minutes=minutes))
+            )
+        db.commit()
 
     body = owner.get(events_url(org)).json()
 
     names = [e["event"] for e in body["data"]]
-    assert "key.created" in names
-    assert names.index("key.created") < names.index("project.created")  # newest first
+    assert names == ["key.created", "project.created", "organization.created"]  # newest first
     created = next(e for e in body["data"] if e["event"] == "key.created")
     assert created["actor_label"] == "owner@acme.example"
     assert created["actor"].startswith("user:")
