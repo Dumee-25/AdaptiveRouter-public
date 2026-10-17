@@ -572,13 +572,19 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
         error_of(status, payload, 400, "INVALID_REQUEST")
 
     def a_policy_change_applies_to_the_next_request() -> None:
-        # The operator tool moves a pointer; the gateway is not restarted or told.
+        # The operator tool moves a pointer; the gateway is not restarted or told. It is
+        # pointed at the seeded project explicitly: once anyone has used the console, or this
+        # test has run before against the same database, there is more than one project.
+        project = sql(
+            "SELECT DISTINCT project_id FROM virtual_api_keys WHERE name = 'dev seed key'"
+        )
+        expect(project != "" and "\n" not in project, f"no single seeded project: {project!r}")
         try:
-            policy_cli("default", "fastest")
+            policy_cli("default", "fastest", "--project", project)
             _, headers, _ = route({**documented, "model": "tenax/auto"})
             expect(headers["x-tenax-policy-version"].startswith("fastest@"), headers)
         finally:
-            policy_cli("default", "balanced-support")
+            policy_cli("default", "balanced-support", "--project", project)
         _, headers, _ = route({**documented, "model": "tenax/auto"})
         expect(headers["x-tenax-policy-version"].startswith("balanced-support@"), headers)
 
