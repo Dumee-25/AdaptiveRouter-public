@@ -41,4 +41,6 @@ virtual_api_keys = sa.Table(
     sa.Column("scopes", sa.JSON),
     sa.Column("expires_at", sa.DateTime(timezone=True)),
     sa.Column("revoked_at", sa.DateTime(timezone=True)),
+    # Written off the request path, at most about once a minute per key.
+    sa.Column("last_used_at", sa.DateTime(timezone=True)),
 )

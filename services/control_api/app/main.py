@@ -17,10 +17,21 @@ from sqlalchemy import Engine
 from tenax_security.vault import sealer_from_config
 
 from app.api import health
-from app.api.v1 import aliases, auth, deployments, organizations, projects, providers
+from app.api.v1 import (
+    aliases,
+    auth,
+    deployments,
+    keys,
+    organizations,
+    policies,
+    projects,
+    providers,
+)
+from app.body_limit import BodySizeLimitMiddleware
 from app.connect import UnconfiguredProber, UpstreamProber
 from app.db import create_db_engine
 from app.errors import register_exception_handlers
+from app.gateway_prober import GatewayProber
 from app.identity.passwords import PasswordService
 from app.request_id import RequestIdMiddleware
 from app.settings import Settings
@@ -100,10 +111,17 @@ def create_app(
             dev_secret=resolved.dev_encryption_key,
             allow_dev_key=resolved.app_env == "development",
         )
-        app.state.prober = prober or UnconfiguredProber()
+        gateway_prober: GatewayProber | None = None
+        if prober is None and resolved.gateway_internal_url and resolved.internal_api_token:
+            gateway_prober = GatewayProber(
+                resolved.gateway_internal_url, resolved.internal_api_token
+            )
+        app.state.prober = prober or gateway_prober or UnconfiguredProber()
         try:
             yield
         finally:
+            if gateway_prober is not None:
+                gateway_prober.close()
             if engine is None:
                 db_engine.dispose()
 
@@ -117,7 +135,8 @@ def create_app(
         ),
         lifespan=lifespan,
     )
-    # Added first, so it runs inside the request-id middleware (which is outermost).
+    # Added first, so they run inside the request-id middleware (which is outermost).
+    app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(RequestIdMiddleware)
     register_exception_handlers(app)
     _document_error_envelope_only(app)
@@ -128,6 +147,8 @@ def create_app(
     app.include_router(providers.router)
     app.include_router(deployments.router)
     app.include_router(aliases.router)
+    app.include_router(policies.router)
+    app.include_router(keys.router)
     return app
 
 

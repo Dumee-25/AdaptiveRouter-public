@@ -7,7 +7,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(frozen=True, extra="ignore")
+    # hide_input_in_errors: a rejected value may be a secret, and must not reach a log.
+    model_config = SettingsConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True)
 
     # SQLAlchemy URL, e.g. postgresql+psycopg://user:password@postgres:5432/tenax.
     # Required: there is deliberately no default to fall back to.
@@ -65,7 +66,8 @@ class Settings(BaseSettings):
     # Verifying a provider needs its credential, so the gateway does it. These name
     # it and authenticate this service to it (never exposed to browsers).
     gateway_internal_url: str | None = None
-    internal_api_token: str | None = None
+    # A bearer token shared with the gateway; long and random, never shown to a browser.
+    internal_api_token: str | None = Field(default=None, min_length=32)
 
     @property
     def signup_allowed(self) -> bool:

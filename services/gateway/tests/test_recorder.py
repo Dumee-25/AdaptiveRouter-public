@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -13,9 +14,11 @@ from adaptive_router import RoutingInputs, RoutingRequest
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 import app.routing.recorder as recorder_module
-from app.auth.tables import metadata
+from app.auth.tables import metadata, virtual_api_keys
 from app.routing.recorder import (
+    KEY_USAGE_INTERVAL_SECONDS,
     DecisionRecorder,
+    KeyUsage,
     OutputObservation,
     ServedDecision,
     ShadowEvaluation,
@@ -317,3 +320,103 @@ async def test_statistics_are_per_task_class(engine: AsyncEngine) -> None:
 def test_policy_refs_are_value_objects() -> None:
     ref = PolicyRef(uuid.uuid4(), uuid.uuid4(), "p", 1, "h")
     assert ref == PolicyRef(ref.policy_id, ref.version_id, "p", 1, "h")
+
+
+# --- key usage ("last used") -------------------------------------------------------------------
+
+
+class Ticker:
+    """A clock the test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def test_a_key_use_is_queued_at_most_once_an_interval() -> None:
+    ticker = Ticker()
+    writer = RecordingWriter()
+    recorder = DecisionRecorder(writer, queue_size=10, clock=ticker)
+    recorder.start()
+    busy, quiet = uuid.uuid4(), uuid.uuid4()
+
+    for _ in range(50):  # a busy key costs one write, not fifty
+        recorder.note_key_use(busy)
+    recorder.note_key_use(quiet)
+    await recorder.drain()
+    assert sorted(u.key_id.int for u in writer.key_usage) == sorted([busy.int, quiet.int])
+
+    ticker.now += KEY_USAGE_INTERVAL_SECONDS - 1
+    recorder.note_key_use(busy)
+    await recorder.drain()
+    assert len(writer.key_usage) == 2  # still inside the interval
+
+    ticker.now += 2
+    recorder.note_key_use(busy)
+    await recorder.drain()
+    await recorder.aclose()
+    assert [u.key_id for u in writer.key_usage].count(busy) == 2
+    assert all(u.at.tzinfo is not None for u in writer.key_usage)
+
+
+async def test_a_dropped_key_use_is_retried_by_the_next_request() -> None:
+    gate = asyncio.Event()
+
+    class Gated(RecordingWriter):
+        async def write_served(self, record: ServedDecision) -> None:
+            await gate.wait()
+            await super().write_served(record)
+
+    writer = Gated()
+    recorder = DecisionRecorder(writer, queue_size=1, clock=Ticker())
+    recorder.start()
+    key = uuid.uuid4()
+    recorder.submit(served("req_a"))  # the worker takes this and waits on the gate...
+    await asyncio.sleep(0)
+    recorder.submit(served("req_b"))  # ...so this one fills the queue
+
+    recorder.note_key_use(key)  # no room: dropped, and not remembered as written
+    gate.set()
+    await recorder.drain()
+    assert writer.key_usage == []
+
+    recorder.note_key_use(key)  # the same instant: it is tried again, not suppressed
+    await recorder.drain()
+    await recorder.aclose()
+    assert [u.key_id for u in writer.key_usage] == [key]
+
+
+async def test_tracking_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recorder_module, "KEY_USAGE_MAX_TRACKED", 3)
+    recorder = DecisionRecorder(RecordingWriter(), queue_size=100, clock=Ticker())
+    recorder.start()
+
+    for _ in range(10):
+        recorder.note_key_use(uuid.uuid4())
+    await recorder.drain()
+    await recorder.aclose()
+
+    assert len(recorder._last_key_note) <= 3
+
+
+async def test_the_sql_writer_moves_last_used_forward_only(engine: AsyncEngine) -> None:
+    key_id, absent = uuid.uuid4(), uuid.uuid4()
+    async with engine.begin() as connection:
+        await connection.execute(
+            sa.insert(virtual_api_keys).values(
+                id=key_id, org_id=ORG, project_id=PROJECT, key_prefix="tx_test_abcd", key_hash="h"
+            )
+        )
+    writer = SqlDecisionWriter(engine)
+    later = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
+    earlier = datetime(2026, 10, 13, 11, 0, tzinfo=UTC)
+
+    await writer.touch_key(KeyUsage(key_id, earlier))
+    await writer.touch_key(KeyUsage(key_id, later))
+    await writer.touch_key(KeyUsage(key_id, earlier))  # a late write must not move it back
+    await writer.touch_key(KeyUsage(absent, later))  # a deleted key is not an error
+
+    (row,) = await rows(engine, virtual_api_keys)
+    assert row.last_used_at.replace(tzinfo=UTC) == later

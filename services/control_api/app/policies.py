@@ -5,10 +5,9 @@ time is a pointer: the policy's ``active_version_id``, the project's default
 policy, and the project's shadow version. Rolling back is moving the pointer to
 an earlier version, and every move is recorded as an audit event.
 
-Every function works inside the caller's transaction and does not commit. There
-is no HTTP surface for this yet: management endpoints need authentication and
-roles, which arrive in Phase 3. Until then it is reached by ``app.policy_cli``
-and the development seed.
+Every function works inside the caller's transaction and does not commit. It is
+reached over HTTP by ``app.api.v1.policies`` (signed in, role-checked), by the
+operator tool ``app.policy_cli``, and by the development seed.
 """
 
 import json
@@ -44,6 +43,18 @@ from app.models import (
 
 class PolicyError(Exception):
     """A lifecycle operation that cannot be done (unknown policy, nothing to roll back to...)."""
+
+
+class PolicyNotFound(PolicyError):
+    """No policy of that name in the project."""
+
+
+class PolicyVersionNotFound(PolicyError):
+    """The policy has no such version."""
+
+
+class PolicyStateError(PolicyError):
+    """The operation is not possible in the policy's current state (nothing active, ...)."""
 
 
 class PolicyValidationError(PolicyError):
@@ -94,7 +105,7 @@ def _policy(session: Session, project: Project, name: str) -> RoutingPolicy:
         )
     )
     if policy is None:
-        raise PolicyError(f"no policy named {name!r} in this project")
+        raise PolicyNotFound(f"no policy named {name!r} in this project")
     return policy
 
 
@@ -105,7 +116,7 @@ def _version(session: Session, policy: RoutingPolicy, number: int) -> RoutingPol
         )
     )
     if version is None:
-        raise PolicyError(f"policy {policy.name!r} has no version {number}")
+        raise PolicyVersionNotFound(f"policy {policy.name!r} has no version {number}")
     return version
 
 
@@ -203,10 +214,10 @@ def rollback(
     """Re-activate the version before the active one."""
     policy = _policy(session, project, policy_name)
     if policy.active_version_id is None:
-        raise PolicyError(f"policy {policy_name!r} has no active version to roll back from")
+        raise PolicyStateError(f"policy {policy_name!r} has no active version to roll back from")
     current = session.get(RoutingPolicyVersion, policy.active_version_id)
     if current is None:
-        raise PolicyError(f"policy {policy_name!r} has no active version to roll back from")
+        raise PolicyStateError(f"policy {policy_name!r} has no active version to roll back from")
     earlier = session.scalar(
         select(RoutingPolicyVersion)
         .where(
@@ -217,7 +228,7 @@ def rollback(
         .limit(1)
     )
     if earlier is None:
-        raise PolicyError(f"policy {policy_name!r} has no version before {current.version}")
+        raise PolicyStateError(f"policy {policy_name!r} has no version before {current.version}")
     return activate_version(
         session, project=project, policy_name=policy_name, version=earlier.version, actor=actor
     )
@@ -228,7 +239,7 @@ def set_default_policy(
 ) -> RoutingPolicy:
     policy = _policy(session, project, policy_name)
     if policy.active_version_id is None:
-        raise PolicyError(f"policy {policy_name!r} has no active version; activate one first")
+        raise PolicyStateError(f"policy {policy_name!r} has no active version; activate one first")
     project.default_policy_id = policy.id
     session.flush()
     _audit(

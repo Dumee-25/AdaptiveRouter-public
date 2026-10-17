@@ -19,7 +19,7 @@ from adaptive_router import Decision, PolicyConfigurationError, decide
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.responses import Response
-from tenax_security.vault import CredentialOpener, VaultError, credential_context
+from tenax_security.vault import CredentialOpener
 
 from app.auth.dependency import AuthContext, authenticate
 from app.errors import ErrorCode, ErrorResponse, GatewayError
@@ -34,6 +34,7 @@ from app.providers.base import (
     Usage,
     UsageSource,
 )
+from app.providers.credentials import CredentialUnusable, open_credential
 from app.request_id import get_request_id
 from app.request_validation.aliases import (
     TASK_CLASS_HEADER,
@@ -142,15 +143,13 @@ def _with_credential(opener: CredentialOpener, deployment: Deployment) -> Deploy
     if deployment.org_id is None or deployment.provider_account_id is None:
         raise GatewayError(ErrorCode.INTERNAL_ERROR, "The provider credential could not be used.")
     try:
-        secret = opener.open(
-            deployment.sealed_credential,
-            context=credential_context(deployment.org_id, deployment.provider_account_id),
+        secret = open_credential(
+            opener,
+            org_id=deployment.org_id,
+            provider_account_id=deployment.provider_account_id,
+            sealed=deployment.sealed_credential,
         )
-    except VaultError:
-        logger.error(
-            "the credential of provider account %s could not be opened",
-            deployment.provider_account_id,
-        )
+    except CredentialUnusable:
         raise GatewayError(
             ErrorCode.INTERNAL_ERROR, "The provider credential could not be used."
         ) from None

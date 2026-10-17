@@ -92,4 +92,7 @@ async def authenticate(
             retryable=True,
         ) from exc
 
-    return check_key(record, now=datetime.now(UTC))
+    context = check_key(record, now=datetime.now(UTC))
+    # For the key list's "last used". Never waits, never fails the request.
+    request.app.state.recorder.note_key_use(context.key_id)
+    return context

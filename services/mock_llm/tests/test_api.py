@@ -265,3 +265,23 @@ def test_the_fingerprint_is_stable_and_short() -> None:
     assert fingerprint("k") == fingerprint("k")
     assert fingerprint("k") != fingerprint("l")
     assert len(fingerprint("k")) == 16
+
+
+def test_models_lists_the_mock_model_and_is_not_a_completion() -> None:
+    response = client.get("/v1/models")
+
+    assert response.status_code == 200
+    assert response.json()["data"][0]["id"] == "mock-llm-1"
+    assert STATS.requests_total == 0  # what a provider check calls; not counted as a completion
+
+
+def test_a_keyed_mock_checks_the_key_on_models_too() -> None:
+    keyed = keyed_client("good-key")
+
+    missing = keyed.get("/v1/models")
+    wrong = keyed.get("/v1/models", headers={"Authorization": "Bearer bad-key"})
+    good = keyed.get("/v1/models", headers={"Authorization": "Bearer good-key"})
+
+    assert (missing.status_code, wrong.status_code, good.status_code) == (401, 401, 200)
+    assert STATS.unauthorized_total == 2
+    assert keyed.get("/_mock/credentials").json() == {fingerprint("good-key"): 1}

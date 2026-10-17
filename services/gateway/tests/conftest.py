@@ -45,7 +45,13 @@ from app.auth.store import KeyRecord
 from app.catalog import Catalog
 from app.main import create_app
 from app.providers.base import Capabilities, Deployment
-from app.routing.recorder import OutputObservation, ServedDecision, ShadowDecisionRecord
+from app.routing.accounts import AccountRecord, AccountStore
+from app.routing.recorder import (
+    KeyUsage,
+    OutputObservation,
+    ServedDecision,
+    ShadowDecisionRecord,
+)
 from app.routing.snapshot import (
     LoadedPolicy,
     OutputStatsRecord,
@@ -330,6 +336,16 @@ class FakeRoutingStore:
         return self.healthy
 
 
+class FakeAccountStore:
+    """Provider accounts by (organization, account) id, as the database would hold them."""
+
+    def __init__(self, *accounts: AccountRecord) -> None:
+        self._accounts = {(a.org_id, a.provider_account_id): a for a in accounts}
+
+    async def find_account(self, org_id: uuid.UUID, provider_account_id: uuid.UUID) -> Any:
+        return self._accounts.get((org_id, provider_account_id))
+
+
 class RecordingWriter:
     """Collects what the recorder would have written."""
 
@@ -337,6 +353,7 @@ class RecordingWriter:
         self.served: list[ServedDecision] = []
         self.shadow: list[ShadowDecisionRecord] = []
         self.observations: list[OutputObservation] = []
+        self.key_usage: list[KeyUsage] = []
         self.fail = False
 
     async def write_served(self, record: ServedDecision) -> None:
@@ -353,6 +370,11 @@ class RecordingWriter:
         if self.fail:
             raise ConnectionError("database is down")
         self.observations.append(observation)
+
+    async def touch_key(self, usage: KeyUsage) -> None:
+        if self.fail:
+            raise ConnectionError("database is down")
+        self.key_usage.append(usage)
 
 
 def wait_until(condition: Callable[[], bool], *, seconds: float = 3.0) -> None:
@@ -467,6 +489,7 @@ def gateway(
         catalog: Catalog | None = None,
         store: FakeKeyStore | None = None,
         routing: FakeRoutingStore | None = None,
+        accounts: AccountStore | None = None,
         **settings: Any,
     ) -> TestClient:
         routing_store = _routing_for(catalog, routing)
@@ -475,6 +498,7 @@ def gateway(
             key_store=store or key_store,
             routing_store=routing_store,
             decision_writer=writer,
+            account_store=accounts,
             opener=opener,
             upstream_transport=httpx2.MockTransport(handler),
         )

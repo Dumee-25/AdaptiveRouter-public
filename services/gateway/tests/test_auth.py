@@ -11,9 +11,11 @@ from tests.conftest import (
     VALID_REQUEST,
     FakeKeyStore,
     GatewayFactory,
+    RecordingWriter,
     UpstreamLog,
     key_record,
     upstream_ok,
+    wait_until,
 )
 
 PATH = "/v1/chat/completions"
@@ -188,3 +190,40 @@ def test_the_clients_key_is_never_sent_upstream(gateway: GatewayFactory) -> None
     headers = {k.lower(): v for k, v in upstream.requests[0].headers.items()}
     assert "authorization" not in headers
     assert DEV_KEY not in str(upstream.requests[0].headers)
+
+
+# --- "last used" ----------------------------------------------------------------------------
+
+
+def test_an_accepted_key_is_noted_for_its_last_used_time_once_a_minute(
+    gateway: GatewayFactory, writer: RecordingWriter
+) -> None:
+    client = gateway(UpstreamLog(upstream_ok))
+
+    for _ in range(5):
+        assert client.get("/v1/models", headers=AUTH).status_code == 200
+    wait_until(lambda: len(writer.key_usage) >= 1)
+
+    assert [usage.key_id for usage in writer.key_usage] == [key_record().key_id]  # one, not five
+
+
+def test_a_rejected_key_is_not_noted(gateway: GatewayFactory, writer: RecordingWriter) -> None:
+    client = gateway(UpstreamLog(upstream_ok))
+
+    response = client.get("/v1/models", headers={"Authorization": "Bearer tx_test_" + "z" * 43})
+    client.get("/v1/models", headers=AUTH)  # a later good call proves the recorder is running
+    wait_until(lambda: len(writer.key_usage) >= 1)
+
+    assert response.status_code == 401
+    assert len(writer.key_usage) == 1  # only the accepted request left a mark
+
+
+def test_a_failing_database_does_not_fail_the_authenticated_request(
+    gateway: GatewayFactory, writer: RecordingWriter
+) -> None:
+    writer.fail = True
+    client = gateway(UpstreamLog(upstream_ok))
+
+    response = client.get("/v1/models", headers=AUTH)
+
+    assert response.status_code == 200

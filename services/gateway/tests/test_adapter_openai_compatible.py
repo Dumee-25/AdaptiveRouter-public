@@ -451,3 +451,90 @@ def test_a_prepared_request_never_shows_headers_in_its_repr() -> None:
     prepared = PreparedRequest(path="/p", body={}, headers={"Authorization": "Bearer top-secret"})
 
     assert "top-secret" not in repr(prepared)
+
+
+# --- probing an account (no tokens spent) --------------------------------------------------
+
+
+async def test_a_probe_lists_the_models_with_the_credential() -> None:
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json={"object": "list", "data": []})
+
+    outcome = await adapter_for(handler).probe(deployment(api_key="probe-secret"))
+
+    assert outcome.ok is True
+    assert outcome.error_code is None
+    assert outcome.latency_ms is not None
+    assert outcome.latency_ms >= 0
+    (request,) = seen
+    assert (request.method, str(request.url)) == ("GET", "http://upstream.test:9000/v1/models")
+    assert request.headers["authorization"] == "Bearer probe-secret"
+
+
+async def test_a_probe_without_a_credential_sends_no_authorization() -> None:
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json={"data": []})
+
+    outcome = await adapter_for(handler).probe(deployment(api_key=None))
+
+    assert outcome.ok is True
+    assert "authorization" not in seen[0].headers
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (401, "UPSTREAM_REJECTED_CREDENTIAL"),
+        (403, "UPSTREAM_REJECTED_CREDENTIAL"),
+        (404, "UPSTREAM_PROBE_UNSUPPORTED"),
+        (405, "UPSTREAM_PROBE_UNSUPPORTED"),
+        (408, "UPSTREAM_UNAVAILABLE"),
+        (429, "UPSTREAM_UNAVAILABLE"),
+        (500, "UPSTREAM_UNAVAILABLE"),
+        (503, "UPSTREAM_UNAVAILABLE"),
+        (400, "UPSTREAM_REJECTED"),
+        (418, "UPSTREAM_REJECTED"),
+    ],
+)
+async def test_a_probe_answers_in_a_fixed_vocabulary(status: int, code: str) -> None:
+    body = b"SENTINEL upstream body that must never be surfaced"
+
+    outcome = await adapter_for(lambda request: httpx2.Response(status, content=body)).probe(
+        deployment(api_key="k")
+    )
+
+    assert outcome.ok is False
+    assert outcome.error_code == code
+    assert "SENTINEL" not in repr(outcome)
+
+
+async def test_a_probe_that_times_out_or_cannot_connect_says_so() -> None:
+    def slow(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ReadTimeout("too slow", request=request)
+
+    def down(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("refused", request=request)
+
+    timed_out = await adapter_for(slow).probe(deployment())
+    unreachable = await adapter_for(down).probe(deployment())
+
+    assert (timed_out.ok, timed_out.error_code) == (False, "UPSTREAM_TIMEOUT")
+    assert (unreachable.ok, unreachable.error_code) == (False, "UPSTREAM_UNREACHABLE")
+    assert timed_out.latency_ms is None
+    assert unreachable.latency_ms is None
+
+
+async def test_a_probe_does_not_follow_redirects_off_the_allowed_host() -> None:
+    # the application's client never follows redirects; a 3xx is just a rejection here
+    outcome = await adapter_for(
+        lambda request: httpx2.Response(302, headers={"location": "http://169.254.169.254/"})
+    ).probe(deployment(api_key="k"))
+
+    assert outcome.ok is False
+    assert outcome.error_code == "UPSTREAM_REJECTED"

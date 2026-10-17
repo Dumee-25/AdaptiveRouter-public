@@ -6,7 +6,7 @@ failing database can neither delay a response nor grow memory without limit.
 When the queue is full the new item is dropped and counted; that is the right
 trade, because the alternative is blocking or failing a request over telemetry.
 
-Three kinds of item:
+Four kinds of item:
 
 - ``ServedDecision``: why the request went where it did (SPEC.md section 7.7).
 - ``ShadowEvaluation``: compute, then store, what the project's shadow policy
@@ -15,12 +15,15 @@ Three kinds of item:
   upstream call.
 - ``OutputObservation``: one completed request's reported output tokens, which
   feed the rolling average the output-token rule uses (SPEC.md section 7.4).
+- ``KeyUsage``: a virtual key was accepted, for the key list's "last used". It is
+  coalesced to about one write a minute per key, so a busy key costs almost nothing.
 """
 
 import asyncio
 import contextlib
 import logging
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -32,6 +35,7 @@ from adaptive_router import RoutingInputs, decide
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.auth.tables import virtual_api_keys
 from app.routing.snapshot import PolicyRef
 from app.routing.tables import (
     AGGREGATE_DEPLOYMENT_ID,
@@ -45,6 +49,11 @@ logger = logging.getLogger("tenax.gateway.recorder")
 # The rolling average weighs roughly the last STATS_WINDOW observations: the
 # count stops growing there, so the average keeps adapting.
 STATS_WINDOW = 1000
+
+# A key's "last used" is written at most this often per key (approximate by design).
+KEY_USAGE_INTERVAL_SECONDS = 60.0
+# Bounds the memory spent remembering when each key was last written.
+KEY_USAGE_MAX_TRACKED = 10_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,7 +116,13 @@ class OutputObservation:
     output_tokens: int
 
 
-Item = ServedDecision | ShadowEvaluation | OutputObservation
+@dataclass(frozen=True, slots=True)
+class KeyUsage:
+    key_id: UUID
+    at: datetime
+
+
+Item = ServedDecision | ShadowEvaluation | OutputObservation | KeyUsage
 
 
 class DecisionWriter(Protocol):
@@ -117,12 +132,21 @@ class DecisionWriter(Protocol):
 
     async def observe_output(self, observation: OutputObservation) -> None: ...
 
+    async def touch_key(self, usage: KeyUsage) -> None: ...
+
 
 class DecisionRecorder:
     def __init__(
-        self, writer: DecisionWriter, *, queue_size: int = 1000, flush_seconds: float = 5.0
+        self,
+        writer: DecisionWriter,
+        *,
+        queue_size: int = 1000,
+        flush_seconds: float = 5.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._writer = writer
+        self._clock = clock
+        self._last_key_note: dict[UUID, float] = {}
         self._queue: asyncio.Queue[Item] = asyncio.Queue(maxsize=queue_size)
         self._flush_seconds = flush_seconds
         self._worker: asyncio.Task[None] | None = None
@@ -148,6 +172,18 @@ class DecisionRecorder:
                 logger.warning("decision recorder is full; %d items dropped so far", self.dropped)
             return False
         return True
+
+    def note_key_use(self, key_id: UUID) -> None:
+        """A key was just accepted. Queued at most once an interval per key; never blocks."""
+        now = self._clock()
+        last = self._last_key_note.get(key_id)
+        if last is not None and now - last < KEY_USAGE_INTERVAL_SECONDS:
+            return
+        if len(self._last_key_note) >= KEY_USAGE_MAX_TRACKED:
+            self._last_key_note.clear()  # forgetting only means one extra write per key
+        # Remembered only if it was queued, so a full queue is retried by the next request.
+        if self.submit(KeyUsage(key_id=key_id, at=datetime.now(UTC))):
+            self._last_key_note[key_id] = now
 
     async def drain(self) -> None:
         """Wait until everything queued so far has been written (or has failed)."""
@@ -186,6 +222,8 @@ class DecisionRecorder:
             await self._writer.write_served(item)
         elif isinstance(item, OutputObservation):
             await self._writer.observe_output(item)
+        elif isinstance(item, KeyUsage):
+            await self._writer.touch_key(item)
         else:
             decision = decide(item.inputs)
             selected = decision.candidate(decision.selected) if decision.selected else None
@@ -260,6 +298,19 @@ class SqlDecisionWriter:
                     evaluation_ms=Decimal(f"{record.evaluation_ms:.3f}"),
                     created_at=datetime.now(UTC),
                 )
+            )
+
+    async def touch_key(self, usage: KeyUsage) -> None:
+        keys = virtual_api_keys
+        async with self._engine.begin() as connection:
+            # Only ever forwards in time, so a late write cannot move it back.
+            await connection.execute(
+                sa.update(keys)
+                .where(
+                    keys.c.id == usage.key_id,
+                    sa.or_(keys.c.last_used_at.is_(None), keys.c.last_used_at < usage.at),
+                )
+                .values(last_used_at=usage.at)
             )
 
     async def observe_output(self, observation: OutputObservation) -> None:

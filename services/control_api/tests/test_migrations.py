@@ -58,7 +58,7 @@ def migrated_engine(sqlite_url: str) -> Engine:
 def test_there_is_exactly_one_head() -> None:
     script = ScriptDirectory.from_config(alembic_config())
 
-    assert script.get_heads() == ["0005"]
+    assert script.get_heads() == ["0006"]
 
 
 def test_upgrade_renders_offline_without_a_database() -> None:
@@ -72,7 +72,7 @@ def test_upgrade_renders_offline_without_a_database() -> None:
     assert "CREATE TABLE alembic_version" in sql
     assert "CREATE TABLE virtual_api_keys" in sql
     assert "JSONB" in sql  # the PostgreSQL variant is used
-    assert "'0005'" in sql
+    assert "'0006'" in sql
 
 
 def test_upgrade_creates_the_tables(migrated_engine: Engine) -> None:

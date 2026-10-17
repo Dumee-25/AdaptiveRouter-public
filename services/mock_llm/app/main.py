@@ -58,6 +58,20 @@ def create_app(accepted_api_keys: Collection[str] | None = None) -> FastAPI:
         description="Deterministic OpenAI-style upstream for local development and tests.",
     )
 
+    def refuse_unaccepted_key(authorization: str | None) -> JSONResponse | None:
+        """The provider's answer to a missing or wrong key, or None if the call may go on."""
+        if not accepted:
+            return None
+        presented = _bearer(authorization)
+        if presented is None or not any(
+            hmac.compare_digest(presented.encode(), key.encode()) for key in accepted
+        ):
+            STATS.unauthorized_total += 1
+            return _error("Incorrect API key provided.", code="invalid_api_key", status=401)
+        label = fingerprint(presented)
+        STATS.credentials[label] = STATS.credentials.get(label, 0) + 1
+        return None
+
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         # Name the offending fields; never echo their values.
@@ -82,21 +96,30 @@ def create_app(accepted_api_keys: Collection[str] | None = None) -> FastAPI:
         authorization: Annotated[str | None, Header()] = None,
     ) -> Response:
         STATS.requests_total += 1
-        if accepted:
-            presented = _bearer(authorization)
-            if presented is None or not any(
-                hmac.compare_digest(presented.encode(), key.encode()) for key in accepted
-            ):
-                STATS.unauthorized_total += 1
-                return _error("Incorrect API key provided.", code="invalid_api_key", status=401)
-            label = fingerprint(presented)
-            STATS.credentials[label] = STATS.credentials.get(label, 0) + 1
+        refusal = refuse_unaccepted_key(authorization)
+        if refusal is not None:
+            return refusal
         scenario = resolve_scenario(request)
         if scenario is None:
             return _error(
                 f"The model `{request.model}` does not exist.", code="model_not_found", status=404
             )
         return await scenario(request)
+
+    @app.get("/v1/models", summary="List the models (what a provider check calls)")
+    async def models(authorization: Annotated[str | None, Header()] = None) -> Response:
+        # Not counted in requests_total: that counts completions, which tests assert on.
+        refusal = refuse_unaccepted_key(authorization)
+        if refusal is not None:
+            return refusal
+        return JSONResponse(
+            {
+                "object": "list",
+                "data": [
+                    {"id": "mock-llm-1", "object": "model", "created": 0, "owned_by": "mock-llm"}
+                ],
+            }
+        )
 
     @app.get("/_mock/stats", summary="What the mock has seen (for tests)")
     async def stats() -> dict[str, int]:

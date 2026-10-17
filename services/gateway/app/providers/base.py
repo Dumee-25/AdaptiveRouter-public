@@ -117,6 +117,20 @@ class StreamChunk:
     usage: Usage | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ProbeOutcome:
+    """The answer to "does this account's credential work, and can it be reached?".
+
+    ``error_code`` is a fixed vocabulary (``UPSTREAM_UNREACHABLE``,
+    ``UPSTREAM_TIMEOUT``, ``UPSTREAM_REJECTED_CREDENTIAL``, ...): never an
+    upstream body, URL or credential.
+    """
+
+    ok: bool
+    latency_ms: int | None = None
+    error_code: str | None = None
+
+
 class ProviderErrorKind(StrEnum):
     TIMEOUT = "timeout"  # no answer in time: connect, first byte, or deadline
     UNAVAILABLE = "unavailable"  # unreachable, 429 or 5xx
@@ -180,6 +194,10 @@ class ProviderAdapter(Protocol):
         Raises ``ProviderError`` if the upstream fails or if the stream ends
         without its terminator; a stream that ends quietly is not a success.
         """
+        ...
+
+    async def probe(self, deployment: Deployment) -> ProbeOutcome:
+        """Check reachability and the credential without spending tokens."""
         ...
 
     def normalize_usage(self, payload: Mapping[str, object]) -> Usage: ...

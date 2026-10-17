@@ -28,6 +28,13 @@ x-credential-env: &credential-env
   APP_ENV: ${APP_ENV:-development}
   DEV_ENCRYPTION_KEY: ${DEV_ENCRYPTION_KEY:-tenax-dev-only-encryption-placeholder}
 
+# The control API asks the gateway (the only service that can open a credential) to
+# verify a provider account. They share this bearer token; it is never shown to a
+# browser. The value below is a development placeholder: set INTERNAL_API_TOKEN to a
+# long random value anywhere that is not your own machine.
+x-internal-env: &internal-env
+  INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-tenax-dev-only-internal-api-token-placeholder}
+
 # The upstream hosts the operator approves. Organizations choose among them and
 # can never add one: mock-llm is the bundled upstream, host.docker.internal is the
 # Ollama running on the developer's machine.
@@ -115,7 +122,7 @@ services:
     build: *gateway-build
     image: tenax/gateway:dev
     environment:
-      <<: [*database-env, *credential-env, *upstream-env]
+      <<: [*database-env, *credential-env, *upstream-env, *internal-env]
       # Development only: name the chosen deployment in x-tenax-provider and
       # x-tenax-model so a routing choice is visible to a client (SPEC.md 5.5).
       EXPOSE_ROUTE_DETAILS: "true"
@@ -180,7 +187,9 @@ services:
     build: *control-api-build
     image: tenax/control-api:dev
     environment:
-      <<: [*database-env, *credential-env, *upstream-env]
+      <<: [*database-env, *credential-env, *upstream-env, *internal-env]
+      # Verifying a provider account is done by the gateway, which holds the private key.
+      GATEWAY_INTERNAL_URL: http://gateway:8080
       # The web app's origins, which may make cookie-authenticated changes.
       WEB_ORIGINS: http://127.0.0.1:${TENAX_WEB_PORT:-13000},http://localhost:${TENAX_WEB_PORT:-13000}
     depends_on:

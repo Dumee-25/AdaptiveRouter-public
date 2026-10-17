@@ -7,7 +7,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(frozen=True, extra="ignore")
+    # hide_input_in_errors: a rejected value may be a secret, and must not reach a log.
+    model_config = SettingsConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True)
 
     # Where keys, policies and each project's catalog are read (SQLAlchemy URL,
     # postgresql+psycopg://...), and decisions written. Required at startup unless
@@ -24,6 +25,11 @@ class Settings(BaseSettings):
     # A development-only placeholder both services derive a keypair from. Refused (a
     # startup error) in every environment but development.
     dev_encryption_key: str | None = None
+
+    # Lets the control API ask this service to verify a provider account (only the
+    # gateway can open a credential). Unset, the /internal routes do not exist. Set it
+    # to a long random value shared with the control API; it is a bearer token.
+    internal_api_token: str | None = Field(default=None, min_length=32)
 
     # Upstream egress (SPEC.md section 6.4). Comma-separated host names the operator
     # has approved; an organization's provider accounts may only name these. An
