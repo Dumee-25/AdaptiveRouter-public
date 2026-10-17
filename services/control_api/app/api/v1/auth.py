@@ -21,6 +21,7 @@ from app import audit
 from app.api.v1.common import StrictModel, normalize_email
 from app.errors import COMMON_ERRORS, ApiError, ErrorCode, ErrorResponse
 from app.identity.deps import Auth, Db, Now, Passwords, SettingsDep
+from app.identity.rbac import ROLE_PERMISSIONS, Role
 from app.identity.sessions import (
     SESSION_COOKIE,
     create_session,
@@ -56,6 +57,9 @@ class MembershipOut(BaseModel):
     organization_id: UUID
     organization_name: str
     role: str
+    # What the role may do (for example `keys.create`), so a client can offer only what will work.
+    # This is a convenience: the server checks every request regardless.
+    permissions: list[str]
 
 
 class SessionOut(BaseModel):
@@ -221,7 +225,12 @@ def me(auth: Auth, db: Db) -> MeOut:
     return MeOut(
         user=user_out(auth.user),
         memberships=[
-            MembershipOut(organization_id=org.id, organization_name=org.name, role=m.role)
+            MembershipOut(
+                organization_id=org.id,
+                organization_name=org.name,
+                role=m.role,
+                permissions=sorted(p.value for p in ROLE_PERMISSIONS[Role(m.role)]),
+            )
             for m, org in rows
         ],
         csrf_token=csrf_token_for(auth.token),

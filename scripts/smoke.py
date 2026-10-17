@@ -35,6 +35,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from smoke_connect import Context as ConnectContext
+from smoke_connect import connect_checks
+
 ROOT = Path(__file__).resolve().parent.parent
 REQUEST_FILE = ROOT / "docs" / "api" / "chat-completions.request.json"
 SDK_CHECK = ROOT / "scripts" / "sdk_check.py"
@@ -158,12 +161,17 @@ def published_address(service: str, container_port: int) -> str:
     return address
 
 
-def seed_setting(name: str) -> str:
-    """A value the seed job runs with, as Compose resolves it (so .env overrides count)."""
+def service_environment(service: str) -> dict[str, str]:
+    """A service's environment as Compose resolves it (so .env overrides count)."""
     result = compose("config", "--format", "json", capture=True)
     expect(result.returncode == 0, "docker compose config failed")
     config = json.loads(result.stdout)
-    return str(config["services"]["seed"]["environment"][name])
+    return {key: str(value) for key, value in config["services"][service]["environment"].items()}
+
+
+def seed_setting(name: str) -> str:
+    """A value the seed job runs with."""
+    return service_environment("seed")[name]
 
 
 def dev_api_key() -> str:
@@ -795,6 +803,29 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
     results.check(
         "stored credentials are sealed blobs, never plaintext",
         the_database_holds_credentials_sealed_never_plain,
+    )
+    # --- Phase 3: Connect and multitenancy ---------------------------------------------------
+    # Two organizations, each with its own credentials, models, policy and key. The mock
+    # upstream accepts two provider keys so each organization can have a different one.
+    accepted = service_environment("mock-llm")["MOCK_ACCEPTED_API_KEYS"].split(",")
+    expect(len(accepted) >= 2, "mock-llm should accept a second provider key")
+    connect_checks(
+        ConnectContext(
+            web=web,
+            control_api=control_api,
+            gateway=gateway,
+            mock=mock,
+            alice_virtual_key=key,
+            admin_email=seed_setting("DEV_ADMIN_EMAIL"),
+            admin_password=seed_setting("DEV_ADMIN_PASSWORD"),
+            first_provider_key=seed_setting("DEV_MOCK_PROVIDER_KEY"),
+            second_provider_key=accepted[1],
+            expect=expect,
+            http=http,
+            sql=sql,
+            fingerprint=fingerprint,
+        ),
+        results.check,
     )
     results.check("the official OpenAI SDK works against the gateway", official_sdk)
     if local_llm:

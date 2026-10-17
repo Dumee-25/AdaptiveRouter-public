@@ -157,7 +157,8 @@ def task_openapi(args: argparse.Namespace) -> bool:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(result.stdout)  # bytes: no newline translation on Windows
         print(f"  wrote {target.relative_to(ROOT)}")
-    return ok
+    # The web app's TypeScript types come from the control API baseline just written.
+    return npm("run", "generate:api") and ok
 
 
 def task_up(_: argparse.Namespace) -> bool:

@@ -215,9 +215,16 @@ services:
       context: apps/web
     image: tenax/web:dev
     environment:
-      # Read by the web server at request time, over the internal network.
+      # Read by the web server at request time, over the internal network. The
+      # browser never calls either service: sign-in, every page and every change
+      # go through the web server, which holds the control API's session in an
+      # HttpOnly cookie.
       GATEWAY_INTERNAL_URL: http://gateway:8080
       CONTROL_API_INTERNAL_URL: http://control-api:8081
+      # Whether the session cookie is Secure (it is, everywhere but development).
+      APP_ENV: ${APP_ENV:-development}
+      # Where applications reach the gateway, shown in the console's examples.
+      PUBLIC_GATEWAY_BASE_URL: http://127.0.0.1:${TENAX_GATEWAY_PORT:-18080}
     depends_on:
       gateway:
         condition: service_healthy

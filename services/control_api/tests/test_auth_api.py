@@ -225,9 +225,10 @@ def test_me_lists_the_users_organizations_and_roles(people: ActorFactory) -> Non
     me = alice.get("/api/v1/me").json()
 
     assert me["user"]["email"] == "alice@example.com"
-    assert me["memberships"] == [
-        {"organization_id": org["id"], "organization_name": "Acme", "role": "owner"}
-    ]
+    (membership,) = me["memberships"]
+    assert (membership["organization_id"], membership["organization_name"]) == (org["id"], "Acme")
+    assert membership["role"] == "owner"
+    assert "keys.create" in membership["permissions"]
     assert me["csrf_token"] == alice.csrf
 
 

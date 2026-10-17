@@ -19,6 +19,7 @@ from tenax_security.vault import sealer_from_config
 from app.api import health
 from app.api.v1 import (
     aliases,
+    audit_events,
     auth,
     deployments,
     keys,
@@ -149,6 +150,7 @@ def create_app(
     app.include_router(aliases.router)
     app.include_router(policies.router)
     app.include_router(keys.router)
+    app.include_router(audit_events.router)
     return app
 
 
