@@ -207,6 +207,11 @@ uv run scripts/tasks.py <task>
 Run `uv run scripts/tasks.py --help` for the list. CI
 (`.github/workflows/ci.yml`) runs these same tasks, plus `smoke --down`.
 
+`smoke` starts the stack if it is not running and **reuses it, with its data, if it is**;
+each run sets up a second organization under a random name. Run
+`uv run scripts/tasks.py down --volumes` first for a clean slate. `--local-llm` needs
+Ollama running on the host.
+
 ### Migrations
 
 Migrations are applied by the one-shot `migrate` Compose service on every
