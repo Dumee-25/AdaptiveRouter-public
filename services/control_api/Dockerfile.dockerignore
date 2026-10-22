@@ -1,0 +1,17 @@
+# The build context is the repository root, so list what the image needs and
+# nothing else. Anything not re-included below (.env files, .git, virtualenvs,
+# other services, tests) is never sent to the Docker daemon.
+*
+
+!packages/adaptive_router/pyproject.toml
+!packages/adaptive_router/src
+
+!services/control_api/pyproject.toml
+!services/control_api/uv.lock
+!services/control_api/alembic.ini
+!services/control_api/app
+!services/control_api/migrations
+!services/control_api/seed_data
+
+**/__pycache__
+**/*.py[cod]

@@ -1,0 +1,46 @@
+{
+  "_note": "SYNTHETIC development fixtures. These are not measurements of any model: they exist so the quality gate has evidence to act on until Tenax Lab produces real results (Phase 6).",
+  "evaluation_sets": [
+    {
+      "name": "support-classify-examples",
+      "task_class": "classify",
+      "version": 3,
+      "scoring_method": "exact_match",
+      "item_count": 200
+    }
+  ],
+  "quality_results": [
+    {
+      "evaluation_set": "support-classify-examples",
+      "evaluation_set_version": 3,
+      "deployment_alias": "mock-fast",
+      "capability_version": 1,
+      "sample_count": 200,
+      "pass_rate": "0.97"
+    },
+    {
+      "evaluation_set": "support-classify-examples",
+      "evaluation_set_version": 3,
+      "deployment_alias": "mock-premium",
+      "capability_version": 1,
+      "sample_count": 200,
+      "pass_rate": "0.99"
+    },
+    {
+      "evaluation_set": "support-classify-examples",
+      "evaluation_set_version": 3,
+      "deployment_alias": "local",
+      "capability_version": 1,
+      "sample_count": 200,
+      "pass_rate": "0.91"
+    },
+    {
+      "evaluation_set": "support-classify-examples",
+      "evaluation_set_version": 2,
+      "deployment_alias": "mock-economy",
+      "capability_version": 1,
+      "sample_count": 200,
+      "pass_rate": "0.96"
+    }
+  ]
+}

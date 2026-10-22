@@ -1,13 +1,16 @@
-# Gateway API (Phase 1)
+# Gateway API (Phase 2)
 
 An OpenAI-compatible Chat Completions endpoint for a documented subset. This is
 the contract as built; the machine-readable version is
 [`packages/schemas/openapi/gateway.openapi.json`](../../packages/schemas/openapi/gateway.openapi.json).
 Locally the gateway listens on `http://127.0.0.1:18080`.
 
-> **What routing means today.** `tenax/auto` and `tenax/<task-class>` go to one
-> configured default deployment. Choosing among deployments by cost, latency and
-> reliability is the AdaptiveRouter, which arrives in Phase 2.
+> **What routing means today.** `tenax/auto` and `tenax/<task-class>` are routed
+> by AdaptiveRouter under the project's routing policy: hard constraints first,
+> then the policy's strategy among what remains. There is **one attempt**: when
+> the chosen deployment fails the request fails, because failover is Phase 4.
+> Phase 2 is for one seeded project and is not safe to expose to other tenants.
+> See [Routing](#routing).
 
 ## Authentication
 
@@ -62,9 +65,9 @@ developer role refuses a request that needs it before anything is sent upstream.
 
 | `model` | Meaning |
 |---|---|
-| `tenax/auto` | Let Tenax choose. Task class `general` unless the header sets one |
+| `tenax/auto` | Let Tenax choose under the policy in force. Task class `general` unless the header sets one |
 | `tenax/<task-class>` | Same, with the class in the name, e.g. `tenax/classify`. The class must be on the project's whitelist (`GET /v1/models` lists them) |
-| an explicit alias | Restrict the request to that alias' deployment |
+| an explicit alias | Restrict the request to that alias' deployment. The policy's hard constraints still apply to it |
 
 An unknown task class is `404 UNKNOWN_MODEL_ALIAS`; it never falls back to
 `general` (ADR 0013).
@@ -74,14 +77,21 @@ An unknown task class is `404 UNKNOWN_MODEL_ALIAS`; it never falls back to
 | Header | Behaviour |
 |---|---|
 | `x-tenax-task-class` | Optional; must be on the project's whitelist. Conflicting with a `tenax/<class>` model name is `400 INVALID_REQUEST` |
-| `x-tenax-policy` | Rejected (`UNSUPPORTED_FEATURE`) until policies exist (Phase 2) |
+| `x-tenax-policy` | Optional; the name of one of the project's active policies. Without it the project's default policy applies. A name with no active version is `404 POLICY_NOT_FOUND`; a malformed one is `400 INVALID_REQUEST` |
 | `Idempotency-Key` | Accepted and **ignored**: there is no replay protection yet |
 | `x-tenax-request-id` (request) | Ignored. The gateway always generates its own |
 
 ### Response
 
 `200` with the upstream's Chat Completions body, unchanged (extra fields are
-kept), and the header `x-tenax-request-id: req_...`.
+kept), and these headers:
+
+| Header | Value |
+|---|---|
+| `x-tenax-request-id` | `req_...`, the gateway's own id. Also on every error |
+| `x-tenax-route-id` | `rt_...`, an opaque id for this routing decision |
+| `x-tenax-policy-version` | `<policy name>@<version>`, the immutable version this request was routed under |
+| `x-tenax-provider`, `x-tenax-model` | The chosen provider and deployment alias. **Sent only when the gateway is configured to** (`EXPOSE_ROUTE_DETAILS`; the development stack does), because naming the upstream is a privacy decision (SPEC.md section 5.5) |
 
 ### Streaming (`stream: true`)
 
@@ -137,15 +147,64 @@ One envelope everywhere. `request_id` matches the `x-tenax-request-id` header.
 | `INVALID_REQUEST` | 404 / 405 | no | No such endpoint, or the wrong method |
 | `UNSUPPORTED_FEATURE` | 400 | no | A field, header or value outside the subset, or a capability the deployment lacks |
 | `UNKNOWN_MODEL_ALIAS` | 404 | no | `model` is not `tenax/auto`, a whitelisted `tenax/<class>`, or a catalog alias |
+| `POLICY_NOT_FOUND` | 404 | no | `x-tenax-policy` names a policy with no active version, or the project has no default policy |
+| `NO_ELIGIBLE_DEPLOYMENT` | 422 | no | The request is valid but no permitted deployment can serve it under the policy in force. The message lists why each candidate was excluded |
 | `UPSTREAM_REJECTED` | 502 | no | The upstream returned a 4xx, or a body that is not a valid completion |
 | `UPSTREAM_UNAVAILABLE` | 503 | yes | The upstream could not be reached, or answered 429 or 5xx (`Retry-After` passed on when given) |
 | `UPSTREAM_TIMEOUT` | 504 | yes | The upstream did not answer within its first-byte timeout or the request deadline |
-| `INTERNAL_ERROR` | 500 | no | An unexpected gateway error |
-| `INTERNAL_ERROR` | 503 | yes | Keys could not be checked (the database is unreachable); the request fails closed |
+| `INTERNAL_ERROR` | 500 | no | An unexpected gateway error, or a stored policy that cannot be read as a policy |
+| `INTERNAL_ERROR` | 503 | yes | Keys or routing state could not be read (the database is unreachable); the request fails closed |
 | `STREAM_INTERRUPTED` | n/a | no | In-stream only: the stream failed after it began |
 
 Messages never contain request content, upstream response bodies, upstream
 addresses or credentials.
+
+## Routing
+
+For each request the gateway reads one snapshot: the policy in force (the
+`x-tenax-policy` name, else the project's default) and the evidence it needs
+(quality results, observed output lengths). The engine then:
+
+1. takes the pool: the policy's `allowed_model_aliases`, or just the alias the
+   client named;
+2. removes every candidate that breaks a **hard constraint**, recording each
+   reason: capabilities the request needs, provider and region allowlists,
+   context window and `max_tokens`, unknown price, the per-request cost cap,
+   predicted latency against the policy's timeouts and deadline, and the
+   quality gate;
+3. applies the policy's strategy (`fixed`, `priority`, `lowest_estimated_cost`,
+   `lowest_predicted_latency` or `weighted`) to what is left, with a
+   deterministic tie-break.
+
+A hard constraint is never traded against a better score. The decision, with
+every candidate's numbers and the margin to the runner-up, is stored (see
+[`docs/operations/routing-policies.md`](../operations/routing-policies.md)); it
+holds no request content. The policy's `deadline_ms` and timeouts also cap the
+upstream call itself, and can only shorten a deployment's own timeouts.
+
+When nothing is eligible the response is `422 NO_ELIGIBLE_DEPLOYMENT`, and
+nothing is sent upstream:
+
+```json
+{
+  "error": {
+    "code": "NO_ELIGIBLE_DEPLOYMENT",
+    "message": "No permitted deployment can serve this request under policy 'balanced-support' (version 1) for task class 'classify'. mock-economy: QUALITY_EVALUATION_STALE; mock-fast: MAX_TOKENS_EXCEEDS_LIMIT; ...",
+    "request_id": "req_...",
+    "retryable": false
+  }
+}
+```
+
+Naming a deployment (`model: "mock-fast"`) skips the choice but not the
+governance: the same constraints are checked for that one alias, and a project
+with no policy in force is refused. A capability the deployment lacks is still
+reported as `UNSUPPORTED_FEATURE`, as before.
+
+**Observe mode.** A project may name a *shadow policy*. For each routed request
+the gateway also records what that policy would have chosen, from the same
+snapshot, off the response path. It makes no upstream call and never changes the
+served route; the difference is an **estimate**, not a measured saving.
 
 ## `GET /v1/models`
 
@@ -153,14 +212,19 @@ The aliases this key may use, in the OpenAI list shape, each with its declared
 capabilities. `tenax/auto`, `tenax/general`, one `tenax/<class>` per whitelisted
 class, and every catalog alias. It does not reveal upstream addresses or models.
 
+The capabilities of the routed names (`tenax/auto`, `tenax/<class>`) are what
+*some* routable deployment supports, because the router chooses per request. A
+request that needs more than any one deployment offers is refused with
+`NO_ELIGIBLE_DEPLOYMENT` rather than half-served.
+
 ## `GET /health/live` and `GET /health/ready`
 
 `/health/live` returns `200` whenever the process is running. `/health/ready`
-returns `200`, or `503` when the gateway cannot authenticate requests (the
-database is unreachable or not migrated):
+returns `200`, or `503` when the gateway cannot authenticate or route requests
+(the database is unreachable, or not migrated to this version's schema):
 
 ```json
-{ "service": "gateway", "status": "ok", "checks": { "database": "ok" } }
+{ "service": "gateway", "status": "ok", "checks": { "database": "ok", "routing": "ok" } }
 ```
 
 Readiness deliberately does **not** depend on provider health: an outage of one

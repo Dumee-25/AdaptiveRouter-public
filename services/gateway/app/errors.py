@@ -5,7 +5,7 @@ Every non-streaming failure is returned as::
     {"error": {"code": ..., "message": ..., "request_id": ..., "retryable": ...}}
 
 Only the codes this build can produce are defined; later phases add the rest of
-the section 5.8 list (NO_ELIGIBLE_DEPLOYMENT, BUDGET_EXCEEDED, RATE_LIMITED, ...).
+the section 5.8 list (BUDGET_EXCEEDED, RATE_LIMITED, ...).
 Messages must never contain request content, upstream error bodies, upstream
 URLs or credentials.
 
@@ -37,6 +37,8 @@ class ErrorCode(StrEnum):
     INVALID_REQUEST = "INVALID_REQUEST"
     UNSUPPORTED_FEATURE = "UNSUPPORTED_FEATURE"
     UNKNOWN_MODEL_ALIAS = "UNKNOWN_MODEL_ALIAS"
+    POLICY_NOT_FOUND = "POLICY_NOT_FOUND"
+    NO_ELIGIBLE_DEPLOYMENT = "NO_ELIGIBLE_DEPLOYMENT"
     UPSTREAM_TIMEOUT = "UPSTREAM_TIMEOUT"
     UPSTREAM_UNAVAILABLE = "UPSTREAM_UNAVAILABLE"
     UPSTREAM_REJECTED = "UPSTREAM_REJECTED"
@@ -51,15 +53,20 @@ class _Spec:
 
 
 # HTTP status mapping, following section 5.8: 400 validation, 401 auth, 403
-# access, 404 unknown alias, 502 upstream rejected or invalid, 503 unavailable,
-# 504 timeout. STREAM_INTERRUPTED never becomes an HTTP status (the response
-# has already started); 502 is nominal.
+# access, 404 unknown alias or policy, 422 no eligible deployment, 502 upstream
+# rejected or invalid, 503 unavailable, 504 timeout. STREAM_INTERRUPTED never
+# becomes an HTTP status (the response has already started); 502 is nominal.
 _SPECS: dict[ErrorCode, _Spec] = {
     ErrorCode.UNAUTHORIZED: _Spec(401, retryable=False),
     ErrorCode.FORBIDDEN: _Spec(403, retryable=False),
     ErrorCode.INVALID_REQUEST: _Spec(400, retryable=False),
     ErrorCode.UNSUPPORTED_FEATURE: _Spec(400, retryable=False),
     ErrorCode.UNKNOWN_MODEL_ALIAS: _Spec(404, retryable=False),
+    ErrorCode.POLICY_NOT_FOUND: _Spec(404, retryable=False),
+    # Valid request, but nothing permitted can serve it under the active policy.
+    # 422 rather than 503: retrying the same request changes nothing, and SDKs
+    # retry 5xx automatically.
+    ErrorCode.NO_ELIGIBLE_DEPLOYMENT: _Spec(422, retryable=False),
     ErrorCode.UPSTREAM_TIMEOUT: _Spec(504, retryable=True),
     ErrorCode.UPSTREAM_UNAVAILABLE: _Spec(503, retryable=True),
     ErrorCode.UPSTREAM_REJECTED: _Spec(502, retryable=False),

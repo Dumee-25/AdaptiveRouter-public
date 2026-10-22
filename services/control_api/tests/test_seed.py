@@ -1,3 +1,6 @@
+import json
+import shutil
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -5,9 +8,25 @@ from alembic import command
 from sqlalchemy import Engine, create_engine, func, select
 from sqlalchemy.orm import Session
 
-from app.models import Organization, Project, VirtualApiKey
+from app import policies
+from app.models import (
+    EvaluationSet,
+    Organization,
+    Project,
+    QualityGateResult,
+    RoutingPolicy,
+    RoutingPolicyVersion,
+    VirtualApiKey,
+)
 from app.schema_state import alembic_config
-from app.seed import DEV_ORG_ID, DEV_PROJECT_ID, DEV_TASK_CLASSES, run, seed_dev_data
+from app.seed import (
+    DEV_ORG_ID,
+    DEV_PROJECT_ID,
+    DEV_TASK_CLASSES,
+    SEED_DATA,
+    run,
+    seed_dev_data,
+)
 from app.settings import Settings
 from app.virtual_keys import hash_key
 
@@ -110,3 +129,119 @@ def test_run_seeds_and_does_not_print_the_key(
     assert "seeded development data" in out
     assert DEV_KEY not in out
     assert _count(engine, VirtualApiKey) == 1
+
+
+# --- policies, evaluation evidence and the pointers ------------------------------------------
+
+CATALOG = {
+    "deployments": [
+        {"alias": "mock-economy", "provider": "mock", "region": "eu-west"},
+        {"alias": "mock-fast", "provider": "mock", "region": "eu-west"},
+        {"alias": "mock-premium", "provider": "mock", "region": "us-east"},
+        {"alias": "local", "provider": "ollama", "region": "local"},
+    ]
+}
+
+
+def test_seed_publishes_activates_and_points_the_project_at_its_policies(engine: Engine) -> None:
+    summary = seed_dev_data(engine, DEV_KEY, catalog=CATALOG)
+
+    assert set(summary.policies) == {"balanced-support", "cheapest", "fastest", "escalation"}
+    with Session(engine) as session:
+        project = session.get(Project, DEV_PROJECT_ID)
+        assert project is not None
+        default = session.get(RoutingPolicy, project.default_policy_id)
+        assert default is not None
+        assert default.name == "balanced-support"
+        assert default.active_version_id is not None
+        shadow = session.get(RoutingPolicyVersion, project.shadow_policy_version_id)
+        assert shadow is not None
+        assert shadow.version == 1
+        shadow_policy = session.get(RoutingPolicy, shadow.policy_id)
+        assert shadow_policy is not None
+        assert shadow_policy.name == "cheapest"
+        # every policy is active, so each can be named in x-tenax-policy
+        policies_ = session.scalars(select(RoutingPolicy)).all()
+        assert all(p.active_version_id is not None for p in policies_)
+
+
+def test_seed_records_the_synthetic_quality_evidence(engine: Engine) -> None:
+    seed_dev_data(engine, DEV_KEY, catalog=CATALOG)
+
+    with Session(engine) as session:
+        evaluation_set = session.scalar(select(EvaluationSet))
+        assert evaluation_set is not None
+        assert (evaluation_set.name, evaluation_set.version) == ("support-classify-examples", 3)
+        results = {
+            (r.deployment_alias, r.evaluation_set_version): (r.pass_rate, r.source)
+            for r in session.scalars(select(QualityGateResult))
+        }
+    assert results[("mock-fast", 3)][0] == Decimal("0.97")
+    assert results[("local", 3)][0] == Decimal("0.91")
+    assert ("mock-economy", 3) not in results  # only an older version's result exists: stale
+    assert {source for _, source in results.values()} == {"seed"}
+
+
+def test_reseeding_adds_nothing_and_keeps_operator_choices(engine: Engine) -> None:
+    seed_dev_data(engine, DEV_KEY, catalog=CATALOG)
+    with Session(engine) as session, session.begin():
+        project = session.get(Project, DEV_PROJECT_ID)
+        assert project is not None
+        # an operator pins a different policy as the default and clears the shadow
+        policies.set_default_policy(session, project=project, policy_name="fastest", actor="op")
+        policies.clear_shadow(session, project=project, actor="op")
+
+    again = seed_dev_data(engine, DEV_KEY, catalog=CATALOG)
+
+    assert again.evaluation_results == 0
+    with Session(engine) as session:
+        assert _count(engine, RoutingPolicyVersion) == 4  # no new versions
+        project = session.get(Project, DEV_PROJECT_ID)
+        assert project is not None
+        default = session.get(RoutingPolicy, project.default_policy_id)
+        assert default is not None
+        assert default.name == "fastest"
+        assert project.shadow_policy_version_id is None
+
+
+def test_seed_policies_are_checked_against_the_catalog(engine: Engine) -> None:
+    thin = {"deployments": [{"alias": "mock-fast", "provider": "mock", "region": "eu-west"}]}
+
+    with pytest.raises(policies.PolicyValidationError, match="UNKNOWN_ALIAS"):
+        seed_dev_data(engine, DEV_KEY, catalog=thin)
+
+
+def test_a_changed_seed_document_is_published_but_not_activated(
+    engine: Engine, tmp_path: Path
+) -> None:
+    seed_dev_data(engine, DEV_KEY, catalog=CATALOG)
+    edited = tmp_path / "seed"
+    shutil.copytree(SEED_DATA, edited)
+    path = edited / "policies" / "balanced-support.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["constraints"]["deadline_ms"] = 20000
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    summary = seed_dev_data(engine, DEV_KEY, catalog=CATALOG, seed_dir=edited)
+
+    assert summary.not_activated == ("balanced-support v2",)
+    with Session(engine) as session:
+        policy = session.scalar(
+            select(RoutingPolicy).where(RoutingPolicy.name == "balanced-support")
+        )
+        assert policy is not None
+        active = session.get(RoutingPolicyVersion, policy.active_version_id)
+        assert active is not None
+        assert active.version == 1  # an edit to the seed never silently changes routing
+
+
+def test_the_seed_policies_agree_with_the_gateways_development_catalog(engine: Engine) -> None:
+    # Both files live in this repository and drift between them is otherwise only
+    # found when the Compose stack's seed job fails.
+    path = Path(__file__).resolve().parents[2] / "gateway" / "config" / "deployments.dev.json"
+
+    catalog = policies.load_catalog(path)
+    summary = seed_dev_data(engine, DEV_KEY, catalog=catalog)
+
+    assert set(summary.policies) == {"balanced-support", "cheapest", "fastest", "escalation"}
+    assert summary.not_activated == ()

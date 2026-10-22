@@ -17,18 +17,22 @@ from app.errors import register_exception_handlers
 from app.providers.openai_compatible import OpenAICompatibleAdapter
 from app.request_id import RequestIdMiddleware
 from app.request_validation.body_limit import BodySizeLimitMiddleware
+from app.routing.recorder import DecisionRecorder, DecisionWriter, SqlDecisionWriter
+from app.routing.service import RoutingService
+from app.routing.store import RoutingStore, SqlRoutingStore
 from app.settings import Settings
 
-API_VERSION = "0.2.0"
+API_VERSION = "0.3.0"
 
 
 def _document_error_envelope_only(app: FastAPI) -> None:
     """Drop FastAPI's automatic 422 documentation.
 
-    This gateway never returns 422 or FastAPI's ``{"detail": [...]}`` body:
+    This gateway never returns FastAPI's 422 ``{"detail": [...]}`` body:
     validation failures use the 400 error envelope (SPEC.md section 5.8), which
     each route documents itself. Leaving the automatic entry would publish a
-    contract the gateway does not honour.
+    contract the gateway does not honour. A 422 a route declares itself
+    (``NO_ELIGIBLE_DEPLOYMENT``) is the gateway's own and is kept.
     """
     generate = app.openapi
 
@@ -37,7 +41,9 @@ def _document_error_envelope_only(app: FastAPI) -> None:
             schema = generate()
             for path_item in schema.get("paths", {}).values():
                 for operation in path_item.values():
-                    operation.get("responses", {}).pop("422", None)
+                    responses = operation.get("responses", {})
+                    if responses.get("422", {}).get("description") == "Validation Error":
+                        responses.pop("422")
             schemas = schema.get("components", {}).get("schemas", {})
             schemas.pop("HTTPValidationError", None)
             schemas.pop("ValidationError", None)
@@ -46,17 +52,26 @@ def _document_error_envelope_only(app: FastAPI) -> None:
     app.openapi = openapi  # type: ignore[method-assign]
 
 
+def _required(engine: AsyncEngine | None) -> AsyncEngine:
+    if engine is None:  # unreachable: an engine is built whenever a store is missing
+        raise RuntimeError("no database engine")
+    return engine
+
+
 def create_app(
     settings: Settings | None = None,
     *,
     catalog: Catalog | None = None,
     key_store: KeyStore | None = None,
+    routing_store: RoutingStore | None = None,
+    decision_writer: DecisionWriter | None = None,
     upstream_transport: httpx2.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Build the application.
 
-    ``catalog``, ``key_store`` and ``upstream_transport`` replace the file, the
-    database and the network. They exist so tests can supply their own.
+    ``catalog``, ``key_store``, ``routing_store``, ``decision_writer`` and
+    ``upstream_transport`` replace the file, the database and the network. They
+    exist so tests can supply their own.
     """
     resolved = settings or Settings()
 
@@ -70,12 +85,21 @@ def create_app(
         loaded = catalog or load_catalog(resolved.deployments_file, settings=resolved)
 
         engine: AsyncEngine | None = None
-        store = key_store
-        if store is None:
+        if key_store is None or routing_store is None or decision_writer is None:
             if not resolved.database_url:
-                raise RuntimeError("DATABASE_URL is required: the gateway looks keys up in it.")
+                raise RuntimeError(
+                    "DATABASE_URL is required: keys and routing policies are looked up in it."
+                )
             engine = create_async_engine(resolved.database_url, pool_pre_ping=True)
-            store = SqlKeyStore(engine)
+        store = key_store or SqlKeyStore(_required(engine))
+        state = routing_store or SqlRoutingStore(_required(engine))
+        writer = decision_writer or SqlDecisionWriter(_required(engine))
+        recorder = DecisionRecorder(
+            writer,
+            queue_size=resolved.decision_queue_size,
+            flush_seconds=resolved.decision_flush_seconds,
+        )
+        recorder.start()
 
         client = httpx2.AsyncClient(
             transport=upstream_transport,
@@ -89,11 +113,18 @@ def create_app(
         app.state.settings = resolved
         app.state.catalog = loaded
         app.state.key_store = store
+        app.state.routing_store = state
+        app.state.routing = RoutingService(
+            state, state_timeout_seconds=resolved.routing_state_timeout_seconds
+        )
+        app.state.recorder = recorder
         app.state.providers = {adapter.provider_type: adapter}
         try:
             yield
         finally:
             await client.aclose()
+            # Queued decisions are written before the connections they use go away.
+            await recorder.aclose()
             if engine is not None:
                 await engine.dispose()
 
@@ -102,9 +133,10 @@ def create_app(
         version=API_VERSION,
         description=(
             "Tenax data plane: an OpenAI-compatible Chat Completions endpoint. "
-            "**Phase 1 build:** authenticated, non-streaming and SSE. `tenax/auto` and "
-            "`tenax/<task-class>` resolve to a single configured deployment; routing "
-            "among deployments arrives in Phase 2."
+            "**Phase 2 build:** authenticated, non-streaming and SSE. `tenax/auto` and "
+            "`tenax/<task-class>` are routed by AdaptiveRouter under the project's policy "
+            "(or the one named in `x-tenax-policy`); there is one attempt and no failover "
+            "yet (Phase 4)."
         ),
         lifespan=lifespan,
     )

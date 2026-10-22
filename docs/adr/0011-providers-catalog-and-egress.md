@@ -31,6 +31,10 @@ the gateway reach an arbitrary address.
   The timeout budget must satisfy `connect < first byte <= request deadline`
   (SPEC.md section 9.3). `tenax/auto` and `tenax/<task-class>` resolve to
   `default_alias` until the router exists (Phase 2).
+  *Superseded in Phase 2:* `default_alias` is gone and the router chooses; each
+  deployment now also declares the facts routing needs
+  ([ADR 0016](0016-routing-in-the-gateway.md)). The egress, credential and
+  timeout rules above are unchanged.
 - **Egress.** Every upstream URL is checked at startup against a mandatory host
   allowlist (`UPSTREAM_ALLOWED_HOSTS`; empty permits nothing). Cloud metadata
   and link-local addresses are always refused, credentials in URLs are refused,

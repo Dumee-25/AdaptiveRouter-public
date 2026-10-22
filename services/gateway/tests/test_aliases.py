@@ -23,12 +23,12 @@ def code_of(model: str, header: str | None = None) -> ErrorCode:
     return info.value.code
 
 
-def test_auto_is_the_general_class_on_the_default_deployment() -> None:
+def test_auto_is_the_general_class_and_leaves_the_choice_to_the_router() -> None:
     resolved = resolve("tenax/auto")
 
     assert resolved.kind is AliasKind.AUTO
     assert resolved.task_class == "general"
-    assert resolved.deployment is CATALOG.default
+    assert resolved.deployment is None
 
 
 def test_the_header_sets_the_class_for_auto() -> None:
@@ -40,7 +40,7 @@ def test_a_task_class_in_the_model_name_declares_the_class() -> None:
 
     assert resolved.kind is AliasKind.TASK_CLASS
     assert resolved.task_class == "classify"
-    assert resolved.deployment is CATALOG.default
+    assert resolved.deployment is None
 
 
 def test_general_is_always_a_valid_class_even_if_unlisted() -> None:

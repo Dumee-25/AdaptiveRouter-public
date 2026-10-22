@@ -21,7 +21,14 @@ from pathlib import Path
 import smoke
 
 ROOT = Path(__file__).resolve().parent.parent
-PYTHON_SERVICES = ("gateway", "control_api", "mock_llm")
+# Every Python project (own pyproject.toml, uv.lock, virtualenv): name -> directory.
+PYTHON_PROJECTS = {
+    "gateway": ROOT / "services" / "gateway",
+    "control_api": ROOT / "services" / "control_api",
+    "mock_llm": ROOT / "services" / "mock_llm",
+    "adaptive_router": ROOT / "packages" / "adaptive_router",
+}
+# The services that expose an OpenAPI document live in OPENAPI_BASELINES below.
 WEB_DIR = ROOT / "apps" / "web"
 OPENAPI_DIR = ROOT / "packages" / "schemas" / "openapi"
 # service directory -> checked-in baseline file name
@@ -45,7 +52,7 @@ def tool(name: str) -> str:
 
 
 def service_dir(service: str) -> Path:
-    return ROOT / "services" / service
+    return PYTHON_PROJECTS[service]
 
 
 def run(command: Sequence[str], cwd: Path = ROOT) -> bool:
@@ -69,7 +76,7 @@ def scripts_tool(*args: str) -> bool:
 
 def each_python_service(*args: str) -> bool:
     # Run every service even if an earlier one fails, so one run shows everything.
-    results = [uv_run(service, *args) for service in PYTHON_SERVICES]
+    results = [uv_run(service, *args) for service in PYTHON_PROJECTS]
     return all(results)
 
 
@@ -81,7 +88,7 @@ def compose(*args: str) -> bool:
 
 
 def task_install(_: argparse.Namespace) -> bool:
-    results = [run([tool("uv"), "sync", "--frozen"], cwd=service_dir(s)) for s in PYTHON_SERVICES]
+    results = [run([tool("uv"), "sync", "--frozen"], cwd=service_dir(s)) for s in PYTHON_PROJECTS]
     results.append(npm("ci"))
     return all(results)
 

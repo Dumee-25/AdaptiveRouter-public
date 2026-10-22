@@ -1,0 +1,212 @@
+"""The structured decision explanation (SPEC.md section 7.7).
+
+Persisted fields, not generated prose: every value here is something the engine
+computed from its inputs. The explanation reflects decision-time observations;
+it is never recomputed from today's data.
+"""
+
+from dataclasses import dataclass, field
+from decimal import Decimal
+from enum import StrEnum
+from typing import Any
+
+from adaptive_router.feature_extraction import TokenEstimate
+
+EXPLANATION_SCHEMA_VERSION = 1
+_SCORE_PLACES = 6
+
+
+class Ineligible(StrEnum):
+    """Why a candidate was removed before scoring. Hard constraints are never traded off."""
+
+    UNKNOWN_ALIAS = "UNKNOWN_ALIAS"
+    DEPLOYMENT_DISABLED = "DEPLOYMENT_DISABLED"
+    PROVIDER_NOT_ALLOWED = "PROVIDER_NOT_ALLOWED"
+    REGION_NOT_ALLOWED = "REGION_NOT_ALLOWED"
+    REGION_UNVERIFIED = "REGION_UNVERIFIED"
+    CAPABILITY_CHAT_MISSING = "CAPABILITY_CHAT_MISSING"
+    CAPABILITY_STREAMING_MISSING = "CAPABILITY_STREAMING_MISSING"
+    CAPABILITY_SYSTEM_MESSAGES_MISSING = "CAPABILITY_SYSTEM_MESSAGES_MISSING"
+    CAPABILITY_DEVELOPER_ROLE_MISSING = "CAPABILITY_DEVELOPER_ROLE_MISSING"
+    MAX_TOKENS_EXCEEDS_LIMIT = "MAX_TOKENS_EXCEEDS_LIMIT"
+    CONTEXT_WINDOW_EXCEEDED = "CONTEXT_WINDOW_EXCEEDED"
+    PRICE_UNKNOWN = "PRICE_UNKNOWN"
+    PRICE_CURRENCY_UNSUPPORTED = "PRICE_CURRENCY_UNSUPPORTED"
+    COST_ABOVE_LIMIT = "COST_ABOVE_LIMIT"
+    LATENCY_UNKNOWN = "LATENCY_UNKNOWN"
+    DEADLINE_EXCEEDED = "DEADLINE_EXCEEDED"
+    FIRST_BYTE_EXCEEDS_TIMEOUT = "FIRST_BYTE_EXCEEDS_TIMEOUT"
+    QUALITY_GATE_FAILED = "QUALITY_GATE_FAILED"
+    QUALITY_SAMPLES_TOO_FEW = "QUALITY_SAMPLES_TOO_FEW"
+    QUALITY_EVALUATION_MISSING = "QUALITY_EVALUATION_MISSING"
+    QUALITY_EVALUATION_STALE = "QUALITY_EVALUATION_STALE"
+    QUALITY_EVIDENCE_REQUIRED = "QUALITY_EVIDENCE_REQUIRED"
+
+
+class SelectionReason(StrEnum):
+    HIGHEST_ELIGIBLE_WEIGHTED_SCORE = "HIGHEST_ELIGIBLE_WEIGHTED_SCORE"
+    LOWEST_ESTIMATED_COST = "LOWEST_ESTIMATED_COST"
+    LOWEST_PREDICTED_LATENCY = "LOWEST_PREDICTED_LATENCY"
+    PRIORITY_ORDER_FIRST_ELIGIBLE = "PRIORITY_ORDER_FIRST_ELIGIBLE"
+    FIXED_ALIAS = "FIXED_ALIAS"
+    FIXED_FALLBACK = "FIXED_FALLBACK"
+    EXPLICIT_ALIAS = "EXPLICIT_ALIAS"
+    NO_ELIGIBLE_CANDIDATE = "NO_ELIGIBLE_CANDIDATE"
+
+
+class FlipUnavailable(StrEnum):
+    REQUIRED_UTILITY_ABOVE_BOUND = "REQUIRED_UTILITY_ABOVE_BOUND"
+    OBJECTIVE_HAS_ZERO_WEIGHT = "OBJECTIVE_HAS_ZERO_WEIGHT"
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateEvaluation:
+    alias: str
+    provider: str | None
+    eligible: bool
+    reasons: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+    estimated_cost_usd: Decimal | None = None
+    reservation_cost_usd: Decimal | None = None
+    output_tokens: TokenEstimate | None = None
+    reservation_output_tokens: TokenEstimate | None = None
+    predicted_latency_ms: int | None = None
+    reliability: float | None = None
+    quality: float | None = None
+    quality_source: str | None = None
+    price_source: str | None = None
+    price_verified: bool | None = None
+    utilities: dict[str, float] | None = None
+    contributions: dict[str, float] | None = None
+    score: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"deployment": self.alias, "eligible": self.eligible}
+        if self.provider is not None:
+            out["provider"] = self.provider
+        if self.reasons:
+            out["reasons"] = list(self.reasons)
+        if self.warnings:
+            out["warnings"] = list(self.warnings)
+        if self.estimated_cost_usd is not None:
+            out["estimated_cost_usd"] = str(self.estimated_cost_usd)
+        if self.reservation_cost_usd is not None:
+            out["reservation_cost_usd"] = str(self.reservation_cost_usd)
+        if self.output_tokens is not None:
+            out["output_tokens"] = _tokens(self.output_tokens)
+        if self.reservation_output_tokens is not None:
+            out["reservation_output_tokens"] = _tokens(self.reservation_output_tokens)
+        if self.predicted_latency_ms is not None:
+            out["predicted_latency_ms"] = self.predicted_latency_ms
+        if self.reliability is not None:
+            out["reliability"] = round(self.reliability, _SCORE_PLACES)
+        if self.quality is not None or self.quality_source is not None:
+            out["quality"] = {
+                "value": None if self.quality is None else round(self.quality, _SCORE_PLACES),
+                "source": self.quality_source,
+            }
+        if self.price_source is not None:
+            out["price"] = {"source": self.price_source, "verified": self.price_verified}
+        if self.utilities is not None:
+            out["utilities"] = _rounded(self.utilities)
+        if self.score is not None:
+            out["score"] = round(self.score, _SCORE_PLACES)
+        if self.contributions is not None:
+            out["contributions"] = _rounded(self.contributions)
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class FlipCondition:
+    """What the runner-up would need, on one objective alone, to tie the winner."""
+
+    objective: str
+    achievable: bool
+    runner_up_needs: dict[str, Any] | None = None
+    reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"objective": self.objective, "achievable": self.achievable}
+        if self.runner_up_needs is not None:
+            out["runner_up_needs"] = self.runner_up_needs
+        if self.reason is not None:
+            out["reason"] = self.reason
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class Margin:
+    """The gap to the runner-up. It is not a confidence or a probability (SPEC.md 7.7)."""
+
+    runner_up: str
+    score_margin: float | None = None
+    # For strategies that compare one value: {"metric": ..., "selected": ..., "runner_up": ...}
+    compared: dict[str, Any] | None = None
+    flip_conditions: tuple[FlipCondition, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"runner_up_deployment": self.runner_up}
+        if self.score_margin is not None:
+            out["score_margin"] = round(self.score_margin, _SCORE_PLACES)
+        if self.compared is not None:
+            out["compared"] = self.compared
+        if self.flip_conditions:
+            out["flip_conditions"] = [flip.to_dict() for flip in self.flip_conditions]
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    policy_name: str
+    strategy: str
+    task_class: str
+    selected: str | None
+    selection_reason: str
+    candidates: tuple[CandidateEvaluation, ...]
+    # Eligible aliases, best first. After the selected one these are the backups
+    # a later phase's fallback may use; they already passed every hard constraint.
+    ranking: tuple[str, ...]
+    input_tokens: TokenEstimate
+    selected_score: float | None = None
+    margin: Margin | None = None
+    quality_weight_disabled: bool = False
+    evaluation_ms: float = 0.0
+    schema_version: int = field(default=EXPLANATION_SCHEMA_VERSION)
+
+    def candidate(self, alias: str) -> CandidateEvaluation | None:
+        for evaluation in self.candidates:
+            if evaluation.alias == alias:
+                return evaluation
+        return None
+
+    def to_dict(self, *, policy_version: int | None = None) -> dict[str, Any]:
+        policy: dict[str, Any] = {"name": self.policy_name}
+        if policy_version is not None:
+            policy["version"] = policy_version
+        out: dict[str, Any] = {
+            "schema_version": self.schema_version,
+            "policy": policy,
+            "strategy": self.strategy,
+            "task_class": self.task_class,
+            "selected_deployment": self.selected,
+            "selection_reason": self.selection_reason,
+            "ranking": list(self.ranking),
+            "estimates": {"input_tokens": _tokens(self.input_tokens)},
+            "candidates": [c.to_dict() for c in self.candidates],
+            "evaluation_ms": round(self.evaluation_ms, 3),
+        }
+        if self.selected_score is not None:
+            out["selected_score"] = round(self.selected_score, _SCORE_PLACES)
+        if self.margin is not None:
+            out["margin"] = self.margin.to_dict()
+        if self.quality_weight_disabled:
+            out["quality_weight_disabled"] = True
+        return out
+
+
+def _tokens(estimate: TokenEstimate) -> dict[str, Any]:
+    return {"tokens": estimate.tokens, "source": estimate.source}
+
+
+def _rounded(values: dict[str, float]) -> dict[str, float]:
+    return {key: round(value, _SCORE_PLACES) for key, value in values.items()}

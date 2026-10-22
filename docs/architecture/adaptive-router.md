@@ -1,0 +1,173 @@
+# AdaptiveRouter
+
+The routing engine in [`packages/adaptive_router`](../../packages/adaptive_router).
+It decides which deployment serves a request, and says why. Design rationale is
+in [ADR 0014](../adr/0014-adaptive-router-is-a-pure-package.md); the gateway's
+use of it is [ADR 0016](../adr/0016-routing-in-the-gateway.md). The behaviour is
+SPEC.md section 7.
+
+## The shape of a decision
+
+```text
+RoutingInputs (one immutable snapshot)             decide()                 Decision
+  request features  (task class, input size,   1. pool
+                     roles, streaming,         2. estimates          ->  selected deployment
+                     max_tokens, named alias)  3. hard constraints       reason
+  policy document                              4. strategy               every candidate:
+  candidates        (capabilities, rate card,  5. ranking + margin         eligible? reasons,
+                     latency prior, ...)                                   cost, latency, score
+  quality results   (per set / deployment)                                 margin, flip conditions
+  output statistics (rolling averages)                                     ranking (the backups)
+```
+
+`decide` is a pure function: no I/O, no clock, no randomness. The same snapshot
+always gives the same decision, which is what makes a shadow decision comparable
+to the served one.
+
+## 1. The pool
+
+The candidates are, in order of precedence: the one alias the client named; the
+policy's `fixed_alias` and `fallback_aliases`; its `priority_order`; otherwise its
+`allowed_model_aliases`. An alias the catalog does not have is reported as
+`UNKNOWN_ALIAS`, not silently skipped.
+
+## 2. Estimates
+
+| Estimate | Rule |
+|---|---|
+| Input tokens | `ceil(characters / 4)`, labelled `chars_div_4_heuristic`. An approximation, and named as one |
+| Output tokens (scoring) | The deployment's rolling average once it has the policy's `min_samples`; else the project and task class average once *it* has them; else `default_output_tokens`. Capped at the request's `max_tokens` |
+| Output tokens (reservation) | The request's `max_tokens`; else the smaller of the policy's `max_output_tokens_bound` and the deployment's own limit |
+| Cost | `Decimal`: `input x input_rate + output x output_rate`, per million tokens, from the deployment's rate card. The cost cap is held against the *reservation* bound, so a verbose answer cannot breach it |
+| Latency | `ttfb + ms_per_output_token x output tokens` from the deployment's declared prior; either the duration or the TTFB, per the policy's `latency_metric` |
+
+Every number carries its source (`price.source`, `price.verified`,
+`output_tokens.source`), so an explanation says what was declared and what was
+observed. Nothing here is a measurement of the deployment's own latency yet:
+rolling latency and error rates are Phase 4.
+
+## 3. Hard constraints
+
+Applied **before** scoring and never traded against it. Every failing reason is
+recorded.
+
+| Reason | When |
+|---|---|
+| `UNKNOWN_ALIAS` | The pool names an alias the catalog lacks |
+| `DEPLOYMENT_DISABLED` | The deployment is marked `enabled: false` |
+| `PROVIDER_NOT_ALLOWED` | Not in the policy's `provider_allowlist` |
+| `REGION_UNVERIFIED`, `REGION_NOT_ALLOWED` | A strict region rule needs a region that is both known **and verified**, and in the allowed list |
+| `CAPABILITY_CHAT_MISSING`, `CAPABILITY_STREAMING_MISSING`, `CAPABILITY_SYSTEM_MESSAGES_MISSING`, `CAPABILITY_DEVELOPER_ROLE_MISSING` | The request (or the policy's `require_streaming_compatibility`) needs it |
+| `MAX_TOKENS_EXCEEDS_LIMIT` | `max_tokens` is above the deployment's output limit |
+| `CONTEXT_WINDOW_EXCEEDED` | Estimated input plus the reservation bound exceeds the window |
+| `PRICE_UNKNOWN`, `PRICE_CURRENCY_UNSUPPORTED` | No rate card, or not USD. Unknown price means no way to bound cost, so it excludes |
+| `COST_ABOVE_LIMIT` | The reservation cost exceeds `max_estimated_request_cost_usd` |
+| `LATENCY_UNKNOWN` | No latency prior |
+| `FIRST_BYTE_EXCEEDS_TIMEOUT`, `DEADLINE_EXCEEDED` | Predicted TTFB exceeds the policy's first-byte timeout, or (non-streaming) predicted duration exceeds `deadline_ms` |
+| `QUALITY_GATE_FAILED`, `QUALITY_SAMPLES_TOO_FEW` | The current result is below the gate's bar, or has too few samples |
+| `QUALITY_EVALUATION_MISSING`, `QUALITY_EVALUATION_STALE` | No result, or only results for an older evaluation set or deployment capability version (the gate's `missing_evaluation: reject`; `warn` makes it a warning) |
+| `QUALITY_EVIDENCE_REQUIRED` | `weighted` with a quality weight and `missing_quality: reject`, and no evidence |
+
+A result is valid only for the evaluation-set version and the deployment's
+`capability_version` it was measured on; changing either makes it stale.
+
+If nothing is eligible the decision is `NO_ELIGIBLE_CANDIDATE` and the gateway
+answers `422 NO_ELIGIBLE_DEPLOYMENT`.
+
+## 4. Strategies
+
+| Strategy | Chooses | Margin recorded |
+|---|---|---|
+| `fixed` | `fixed_alias`; the fallbacks only if it is ineligible (`FIXED_FALLBACK`) | order positions |
+| `priority` | The first eligible alias in `priority_order` | order positions |
+| `lowest_estimated_cost` | The cheapest eligible; ties by latency, then alias | the two costs |
+| `lowest_predicted_latency` | The fastest eligible by `latency_metric`; ties by cost, then alias | the two latencies |
+| `weighted` | The highest weighted score (below) | score margin and flip conditions |
+| (a named alias) | That alias, if eligible (`EXPLICIT_ALIAS`) | none |
+
+### Weighted
+
+```text
+score(c) = w_cost * u_cost + w_latency * u_latency + w_reliability * u_reliability + w_quality * u_quality
+```
+
+Each utility is in `[0, 1]`, scaled against the **policy's fixed reference
+ranges** (`normalization`), clamped: `u = (max - x) / (max - min)` for cost and
+latency, `(x - min) / (max - min)` for reliability and quality. Because the
+ranges are part of the published policy, a score means the same on the next
+request.
+
+- **Unknown reliability scores as the bottom of its range**, not as perfect.
+- **Missing quality is never a free 100%.** `conservative_prior` scores it 0,
+  `disable_weight` drops the objective for everyone and renormalises the other
+  weights (recorded as `quality_weight_disabled`), `reject` excludes the candidate.
+- Ties (scores equal to 9 decimal places) break by lower cost, then lower
+  latency, then alias.
+
+**A note on choosing ranges.** Utilities saturate at the ends of the range, so a
+cost range far wider than real per-request costs makes every candidate look
+equally cheap, and the cost weight stops mattering. Pick the range from the
+costs the workload actually has. (The seeded policies use 0.001 USD; at 0.01 the
+choice flipped on a 0.0005 margin once observed outputs were short.)
+
+## 5. The explanation
+
+`Decision.to_dict()` is what is stored and returned, with
+`schema_version: 1`. It holds fields the engine computed, not prose:
+
+```json
+{
+  "schema_version": 1,
+  "policy": {"name": "balanced-support", "version": 2},
+  "strategy": "weighted",
+  "task_class": "classify",
+  "selected_deployment": "mock-fast",
+  "selection_reason": "HIGHEST_ELIGIBLE_WEIGHTED_SCORE",
+  "selected_score": 0.9755,
+  "ranking": ["mock-fast", "mock-premium"],
+  "estimates": {"input_tokens": {"tokens": 15, "source": "chars_div_4_heuristic"}},
+  "candidates": [
+    {"deployment": "mock-fast", "eligible": true, "provider": "mock",
+     "estimated_cost_usd": "0.00000690", "predicted_latency_ms": 298,
+     "price": {"source": "admin_declared", "verified": false},
+     "quality": {"value": 0.97, "source": "gate_result"},
+     "utilities": {"cost": 0.9931, "latency": 0.9867, "reliability": 0.94, "quality": 0.97},
+     "contributions": {"cost": 0.3476, "latency": 0.296, "reliability": 0.235, "quality": 0.097},
+     "score": 0.9755},
+    {"deployment": "local", "eligible": false, "reasons": ["QUALITY_GATE_FAILED"]}
+  ],
+  "margin": {
+    "runner_up_deployment": "mock-premium",
+    "score_margin": 0.0493,
+    "flip_conditions": [
+      {"objective": "cost", "achievable": true, "runner_up_needs": {"estimated_cost_usd": "..."}},
+      {"objective": "reliability", "achievable": false, "reason": "REQUIRED_UTILITY_ABOVE_BOUND"}
+    ]
+  },
+  "evaluation_ms": 0.31
+}
+```
+
+**The margin** is the score gap to the runner-up, with one flip condition per
+weighted objective: the value the runner-up would need on that objective *alone*
+to tie. The score is a weighted sum, so the required gain on objective *i* is
+`margin / w_i`, converted back to the objective's unit through the policy's
+range; if that exceeds the range, or the weight is 0, it is `achievable: false`.
+It is **not** a confidence or a probability, and is not labelled as one. The
+`ranking` after the selected alias lists the eligible backups, which Phase 4's
+fallback will use.
+
+## Verification
+
+The suite under `packages/adaptive_router/tests` covers each constraint and
+strategy, the quality gate's stale/missing rules, the margin arithmetic, the
+SPEC.md 7.7 worked example (the runner-up needs a predicted latency of 1740 ms),
+and 400 seeded random scenarios checked against an independently written
+oracle.
+
+## Not in Phase 2
+
+Rolling latency and reliability from observed traffic, circuit breakers and
+health (Phase 4); budgets and rate limits (Phase 4); contextual or learned
+selection (post-MVP, SPEC.md 7.9); an LLM classifier for task class (the task
+class is the caller's, validated against a whitelist).

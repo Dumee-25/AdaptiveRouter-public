@@ -9,12 +9,14 @@ worse.
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Literal
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel
 
 from app.auth.store import KeyStore
+from app.routing.store import RoutingStore
 
 router = APIRouter(prefix="/health", tags=["health"])
 
@@ -45,16 +47,28 @@ async def live() -> LiveResponse:
     summary="The gateway can authenticate and serve requests",
 )
 async def ready(request: Request, response: Response) -> ReadyResponse:
-    store: KeyStore = request.app.state.key_store
-    try:
-        async with asyncio.timeout(READY_TIMEOUT_SECONDS):
-            database_ok = await store.ping()
-    except Exception:
-        database_ok = False
+    keys: KeyStore = request.app.state.key_store
+    routing: RoutingStore = request.app.state.routing_store
 
-    checks: dict[str, Literal["ok", "failed"]] = {"database": "ok" if database_ok else "failed"}
-    if not database_ok:
+    async def probe(ping: Callable[[], Awaitable[bool]]) -> bool:
+        try:
+            async with asyncio.timeout(READY_TIMEOUT_SECONDS):
+                return await ping()
+        except Exception:
+            return False
+
+    # Keys and routing state live in the same database but are separate checks:
+    # a database that is up but not migrated to this code's schema fails the second.
+    database_ok = await probe(keys.ping)
+    routing_ok = await probe(routing.ping)
+
+    checks: dict[str, Literal["ok", "failed"]] = {
+        "database": "ok" if database_ok else "failed",
+        "routing": "ok" if routing_ok else "failed",
+    }
+    ready = database_ok and routing_ok
+    if not ready:
         response.status_code = 503
     return ReadyResponse(
-        service=SERVICE_NAME, status="ok" if database_ok else "unavailable", checks=checks
+        service=SERVICE_NAME, status="ok" if ready else "unavailable", checks=checks
     )

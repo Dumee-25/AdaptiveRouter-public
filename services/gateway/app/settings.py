@@ -32,6 +32,21 @@ class Settings(BaseSettings):
     # Longest a single stream may run (SPEC.md section 17.2: STREAM_MAX_SECONDS).
     stream_max_seconds: float = Field(default=120.0, gt=0)
 
+    # Routing state (policies, quality evidence, output statistics) is read per
+    # request. When it cannot be read within this budget the request is refused:
+    # a governed request is never served ungoverned.
+    routing_state_timeout_seconds: float = Field(default=2.0, gt=0)
+    # Decisions and usage observations are written off the response path through
+    # a bounded queue. When it is full the oldest-first rule is "drop the new
+    # item": a slow database must never slow or fail a response.
+    decision_queue_size: int = Field(default=1000, ge=1)
+    # How long shutdown waits for queued records to be written.
+    decision_flush_seconds: float = Field(default=5.0, gt=0)
+    # SPEC.md section 5.5: x-tenax-provider and x-tenax-model name the chosen
+    # upstream, so they are sent only when this is on. It stands in for a project
+    # privacy setting, which arrives with the management API (Phase 3).
+    expose_route_details: bool = False
+
     # Resource limits against hostile or broken peers (SPEC.md section 13.4).
     max_request_body_bytes: int = Field(default=1_048_576, ge=1024)
     max_upstream_response_bytes: int = Field(default=4_194_304, ge=1024)

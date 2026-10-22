@@ -199,10 +199,22 @@ def test_unsupported_parameters_are_rejected_not_dropped(
     assert upstream.requests == []
 
 
-def test_the_policy_header_is_rejected_until_policies_exist(gateway: GatewayFactory) -> None:
-    response = post(gateway(), headers={"x-tenax-policy": "balanced"})
+def test_an_unknown_policy_is_a_404_and_costs_nothing(gateway: GatewayFactory) -> None:
+    upstream = UpstreamLog(upstream_ok)
 
-    assert_error(response, status=400, code="UNSUPPORTED_FEATURE")
+    response = post(gateway(upstream), headers={"x-tenax-policy": "balanced"})
+
+    error = assert_error(response, status=404, code="POLICY_NOT_FOUND")
+    assert "balanced" in error["message"]
+    assert upstream.requests == []
+
+
+@pytest.mark.parametrize("value", ["Balanced", "has space", "../x", "x" * 80])
+def test_a_malformed_policy_name_is_invalid(gateway: GatewayFactory, value: str) -> None:
+    response = post(gateway(), headers={"x-tenax-policy": value})
+
+    error = assert_error(response, status=400, code="INVALID_REQUEST")
+    assert value not in error["message"]  # the header value is not echoed
 
 
 def test_stream_options_without_streaming_is_invalid(gateway: GatewayFactory) -> None:

@@ -1,0 +1,309 @@
+"""The decision recorder and its SQL writer: best effort, bounded, and never in the way."""
+
+import asyncio
+import uuid
+from collections.abc import AsyncIterator
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+import sqlalchemy as sa
+from adaptive_router import RoutingInputs, RoutingRequest
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+import app.routing.recorder as recorder_module
+from app.auth.tables import metadata
+from app.routing.recorder import (
+    DecisionRecorder,
+    OutputObservation,
+    ServedDecision,
+    ShadowEvaluation,
+    SqlDecisionWriter,
+)
+from app.routing.snapshot import PolicyRef
+from app.routing.tables import output_token_stats, routing_decisions, shadow_decisions
+from tests.conftest import (
+    RecordingWriter,
+    candidate_for,
+    loaded,
+    make_deployment,
+    policy_document,
+)
+
+pytestmark = pytest.mark.anyio
+
+ORG = uuid.UUID(int=1)
+PROJECT = uuid.UUID(int=2)
+
+
+def served(request_id: str = "req_1", **overrides: Any) -> ServedDecision:
+    values: dict[str, Any] = {
+        "route_id": uuid.uuid4(),
+        "request_id": request_id,
+        "org_id": ORG,
+        "project_id": PROJECT,
+        "policy_version_id": uuid.uuid4(),
+        "task_class": "classify",
+        "strategy": "weighted",
+        "selected_alias": "fast",
+        "reason": "HIGHEST_ELIGIBLE_WEIGHTED_SCORE",
+        "schema_version": 1,
+        "explanation": {"selected_deployment": "fast", "candidates": [{"deployment": "fast"}]},
+        "margin": {"runner_up_deployment": "cheap", "score_margin": 0.0625},
+        "evaluation_ms": 0.1234,
+    }
+    return ServedDecision(**{**values, **overrides})
+
+
+def observation(
+    tokens: int, alias: str = "fast", task_class: str = "classify"
+) -> OutputObservation:
+    return OutputObservation(ORG, PROJECT, task_class, alias, tokens)
+
+
+def shadow_job(request_id: str = "req_1") -> ShadowEvaluation:
+    a, b = make_deployment("a"), make_deployment("b")
+    policy = loaded(policy_document(["a", "b"], name="shadow", routing=_cheapest(["a", "b"])))
+    inputs = RoutingInputs(
+        request=RoutingRequest(task_class="general", input_chars=400),
+        policy=policy.document,
+        candidates={"a": candidate_for(a), "b": candidate_for(b)},
+    )
+    return ShadowEvaluation(
+        request_id=request_id,
+        org_id=ORG,
+        project_id=PROJECT,
+        served_alias="b",
+        policy=policy.ref,
+        inputs=inputs,
+    )
+
+
+def _cheapest(aliases: list[str]) -> dict[str, Any]:
+    return {
+        "strategy": "lowest_estimated_cost",
+        "allowed_model_aliases": aliases,
+        "output_token_estimate": {
+            "source": "rolling_average",
+            "min_samples": 5,
+            "default_output_tokens": 100,
+            "max_output_tokens_bound": 1024,
+        },
+    }
+
+
+# --- the queue ---------------------------------------------------------------------------
+
+
+async def test_items_are_written_in_the_order_they_were_submitted() -> None:
+    writer = RecordingWriter()
+    recorder = DecisionRecorder(writer, queue_size=10)
+    recorder.start()
+
+    for number in range(3):
+        assert recorder.submit(served(f"req_{number}")) is True
+    await recorder.drain()
+    await recorder.aclose()
+
+    assert [r.request_id for r in writer.served] == ["req_0", "req_1", "req_2"]
+
+
+async def test_a_full_queue_sheds_new_items_and_counts_them() -> None:
+    gate = asyncio.Event()
+
+    class Slow(RecordingWriter):
+        async def write_served(self, record: ServedDecision) -> None:
+            await gate.wait()
+            await super().write_served(record)
+
+    writer = Slow()
+    recorder = DecisionRecorder(writer, queue_size=2)
+    recorder.start()
+
+    # Submitted back to back, so the worker has not run yet: the queue takes two
+    # and the rest are shed immediately rather than waiting for room.
+    accepted = [recorder.submit(served(f"req_{n}")) for n in range(6)]
+
+    assert accepted == [True, True, False, False, False, False]
+    assert recorder.dropped == 4
+    gate.set()
+    await recorder.drain()
+    await recorder.aclose()
+    assert [r.request_id for r in writer.served] == ["req_0", "req_1"]
+
+
+async def test_a_failing_write_is_counted_and_does_not_stop_the_worker() -> None:
+    writer = RecordingWriter()
+    recorder = DecisionRecorder(writer, queue_size=10)
+    recorder.start()
+
+    writer.fail = True
+    recorder.submit(served("req_lost"))
+    await recorder.drain()
+    writer.fail = False
+    recorder.submit(served("req_kept"))
+    await recorder.drain()
+    await recorder.aclose()
+
+    assert recorder.failed == 1
+    assert [r.request_id for r in writer.served] == ["req_kept"]
+
+
+async def test_nothing_is_accepted_before_start_or_after_close() -> None:
+    recorder = DecisionRecorder(RecordingWriter(), queue_size=4)
+    assert recorder.submit(served()) is False  # not started
+
+    recorder.start()
+    await recorder.aclose()
+
+    assert recorder.submit(served()) is False
+    assert recorder.dropped == 2
+
+
+async def test_close_gives_queued_items_a_chance_then_gives_up() -> None:
+    class Stuck(RecordingWriter):
+        async def write_served(self, record: ServedDecision) -> None:
+            await asyncio.sleep(3600)
+
+    recorder = DecisionRecorder(Stuck(), queue_size=4, flush_seconds=0.05)
+    recorder.start()
+    recorder.submit(served())
+
+    async with asyncio.timeout(2):
+        await recorder.aclose()  # does not hang on a database that never answers
+
+
+async def test_a_shadow_evaluation_is_computed_by_the_worker() -> None:
+    writer = RecordingWriter()
+    recorder = DecisionRecorder(writer, queue_size=4)
+    recorder.start()
+
+    recorder.submit(shadow_job("req_9"))
+    await recorder.drain()
+    await recorder.aclose()
+
+    assert len(writer.shadow) == 1
+    record = writer.shadow[0]
+    assert record.request_id == "req_9"
+    assert record.served_alias == "b"
+    assert record.would_select_alias == "a"  # equal prices: ties go to the alias order
+    assert record.estimated_cost_usd is not None
+    assert record.predicted_latency_ms is not None
+    assert record.explanation["policy"]["name"] == "shadow"
+
+
+# --- the SQL writer ------------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def engine(tmp_path: Path) -> AsyncIterator[AsyncEngine]:
+    created = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'record.sqlite').as_posix()}")
+    async with created.begin() as connection:
+        await connection.run_sync(metadata.create_all)
+    yield created
+    await created.dispose()
+
+
+async def rows(engine: AsyncEngine, table: sa.Table) -> list[Any]:
+    async with engine.connect() as connection:
+        return list((await connection.execute(sa.select(table))).all())
+
+
+async def test_a_served_decision_is_stored_with_its_explanation(engine: AsyncEngine) -> None:
+    writer = SqlDecisionWriter(engine)
+    record = served()
+
+    await writer.write_served(record)
+
+    (row,) = await rows(engine, routing_decisions)
+    assert row.id == record.route_id
+    assert row.request_id == "req_1"
+    assert (row.org_id, row.project_id) == (ORG, PROJECT)
+    assert row.policy_version_id == record.policy_version_id
+    assert (row.strategy, row.selected_alias) == ("weighted", "fast")
+    assert row.reason == "HIGHEST_ELIGIBLE_WEIGHTED_SCORE"
+    assert row.candidate_snapshot["candidates"] == [{"deployment": "fast"}]
+    assert row.margin == {"runner_up_deployment": "cheap", "score_margin": 0.0625}
+    assert Decimal(row.evaluation_ms) == Decimal("0.123")
+    assert row.created_at is not None
+
+
+async def test_a_refusal_is_stored_without_a_selection(engine: AsyncEngine) -> None:
+    await SqlDecisionWriter(engine).write_served(
+        served(selected_alias=None, reason="NO_ELIGIBLE_CANDIDATE", margin=None)
+    )
+
+    (row,) = await rows(engine, routing_decisions)
+    assert row.selected_alias is None
+    assert row.margin is None
+
+
+async def test_a_shadow_decision_is_stored_as_an_estimate(engine: AsyncEngine) -> None:
+    recorder = DecisionRecorder(SqlDecisionWriter(engine), queue_size=4)
+    recorder.start()
+
+    recorder.submit(shadow_job("req_5"))
+    await recorder.drain()
+    await recorder.aclose()
+
+    (row,) = await rows(engine, shadow_decisions)
+    assert row.request_id == "req_5"
+    assert (row.would_select_alias, row.served_alias) == ("a", "b")
+    assert row.estimated_cost_usd is not None
+    assert row.predicted_latency_ms is not None
+    assert row.candidate_snapshot["strategy"] == "lowest_estimated_cost"
+
+
+async def test_output_observations_keep_a_running_average(engine: AsyncEngine) -> None:
+    writer = SqlDecisionWriter(engine)
+
+    for tokens in (100, 200, 300):
+        await writer.observe_output(observation(tokens, alias="fast"))
+    await writer.observe_output(observation(500, alias="cheap"))
+
+    by_alias = {r.deployment_alias: r for r in await rows(engine, output_token_stats)}
+    assert (by_alias["fast"].sample_count, Decimal(by_alias["fast"].rolling_average)) == (
+        3,
+        Decimal("200"),
+    )
+    assert by_alias["cheap"].sample_count == 1
+    # the task-class aggregate sees every deployment: (100 + 200 + 300 + 500) / 4
+    assert (by_alias[""].sample_count, Decimal(by_alias[""].rolling_average)) == (
+        4,
+        Decimal("275"),
+    )
+
+
+async def test_the_average_keeps_adapting_once_the_window_is_full(
+    engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(recorder_module, "STATS_WINDOW", 3)
+    writer = SqlDecisionWriter(engine)
+
+    for tokens in (10, 20, 30, 40, 50):
+        await writer.observe_output(observation(tokens))
+
+    (row,) = [r for r in await rows(engine, output_token_stats) if r.deployment_alias == "fast"]
+    assert row.sample_count == 3  # capped, so new observations keep their weight
+    # 10 -> 15 -> 20 -> 26.667 -> 34.444
+    assert abs(float(row.rolling_average) - 34.444) < 0.01
+
+
+async def test_statistics_are_per_task_class(engine: AsyncEngine) -> None:
+    writer = SqlDecisionWriter(engine)
+
+    await writer.observe_output(observation(100, task_class="classify"))
+    await writer.observe_output(observation(900, task_class="summarize"))
+
+    averages = {
+        (r.task_class, r.deployment_alias): Decimal(r.rolling_average)
+        for r in await rows(engine, output_token_stats)
+    }
+    assert averages[("classify", "")] == Decimal("100")
+    assert averages[("summarize", "")] == Decimal("900")
+
+
+def test_policy_refs_are_value_objects() -> None:
+    ref = PolicyRef(uuid.uuid4(), uuid.uuid4(), "p", 1, "h")
+    assert ref == PolicyRef(ref.policy_id, ref.version_id, "p", 1, "h")

@@ -24,6 +24,10 @@ projects = sa.Table(
     sa.Column("org_id", sa.Uuid),
     sa.Column("environment", sa.String),
     sa.Column("task_classes", sa.JSON),
+    # The policy tenax/auto routes under, and the version observe mode evaluates
+    # alongside it (SPEC.md sections 7.10 and 12.1). Read by app/routing.
+    sa.Column("default_policy_id", sa.Uuid),
+    sa.Column("shadow_policy_version_id", sa.Uuid),
 )
 
 virtual_api_keys = sa.Table(

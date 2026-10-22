@@ -1,20 +1,38 @@
-"""The deployment catalog: which upstreams the gateway may call.
+"""The deployment catalog: which upstreams the gateway may call, and what is known of them.
 
-Phase 1 reads a JSON file (not YAML, so nothing can deserialize into an
+Phase 1 and 2 read a JSON file (not YAML, so nothing can deserialize into an
 executable object). It is operator configuration, validated at startup: a bad
 file stops the gateway from starting rather than failing a request later.
-
-``tenax/auto`` and ``tenax/<task-class>`` resolve to ``default_alias`` for now.
-Choosing among deployments is the AdaptiveRouter's job and arrives in Phase 2.
 Credentials are never in the file: an entry names an environment variable.
+
+Each entry carries two kinds of facts:
+
+- how to call it (``base_url``, ``model``, timeouts, ``capabilities``), used by
+  the provider adapter; and
+- what the router may assume about it (``provider``, ``region``, ``rate_card``,
+  ``latency_prior``, ``reliability_prior``...), used by AdaptiveRouter.
+
+Everything the router is told is *declared* by the operator and labelled with a
+source and a ``verified`` flag, so the explanation can say where a price came
+from. A deployment with no rate card or latency prior is never chosen by
+``tenax/auto``: with no price or latency the router cannot show it satisfies
+the policy's cost and deadline constraints.
 """
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
+from adaptive_router import (
+    Candidate,
+    CapabilityProfile,
+    LatencyPrior,
+    RateCard,
+)
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.providers.base import Capabilities, Deployment
@@ -23,6 +41,10 @@ from app.settings import Settings
 
 # Lowercase, no slash: an alias can never collide with the reserved tenax/ namespace.
 ALIAS_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,62}$"
+# The vendor label policies refer to in provider_allowlist.
+PROVIDER_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,31}$"
+REGION_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,31}$"
+SOURCE_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,39}$"
 
 
 class CatalogError(Exception):
@@ -37,6 +59,31 @@ class CapabilitiesConfig(BaseModel):
     stream_usage: bool = False
     system_messages: bool = False
     developer_role: bool = False
+
+
+class RateCardConfig(BaseModel):
+    """Prices per million tokens (SPEC.md section 7.4). Decimal, never float."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+    input_per_million: Decimal = Field(ge=0, max_digits=18, decimal_places=6)
+    output_per_million: Decimal = Field(ge=0, max_digits=18, decimal_places=6)
+    # "provider_list_price", "admin_declared"...
+    source: str = Field(pattern=SOURCE_PATTERN)
+    verified: bool = False
+    effective_from: date | None = None
+
+
+class LatencyPriorConfig(BaseModel):
+    """predicted duration = ttfb + ms_per_output_token * output tokens."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ttfb_ms: int = Field(ge=1, le=600_000)
+    ms_per_output_token: Decimal = Field(ge=0, max_digits=12, decimal_places=4)
+    source: str = Field(pattern=SOURCE_PATTERN)
+    verified: bool = False
 
 
 class DeploymentConfig(BaseModel):
@@ -54,11 +101,29 @@ class DeploymentConfig(BaseModel):
     stream_idle_timeout_seconds: float | None = Field(default=None, gt=0)
     request_deadline_seconds: float | None = Field(default=None, gt=0)
 
+    # --- what the router may assume (SPEC.md sections 6.1 and 7) -------------------------
+    # The vendor, as a policy's provider_allowlist names it. Not the adapter kind.
+    provider: str = Field(pattern=PROVIDER_PATTERN)
+    # A disabled deployment stays callable by explicit alias but is never routed to.
+    enabled: bool = True
+    region: str | None = Field(default=None, pattern=REGION_PATTERN)
+    # A strict region rule needs a region that is verified, not just declared.
+    region_verified: bool = False
+    # Bump when the deployment's behaviour changes: quality results are valid only
+    # for the capability version they were measured on (SPEC.md section 7.8).
+    capability_version: int = Field(default=1, ge=1)
+    max_output_tokens: int | None = Field(default=None, ge=1)
+    context_window: int | None = Field(default=None, ge=1)
+    rate_card: RateCardConfig | None = None
+    latency_prior: LatencyPriorConfig | None = None
+    # Prior probability that a call succeeds, in [0, 1]. Unknown scores as the
+    # bottom of the range, not as perfect.
+    reliability_prior: float | None = Field(default=None, ge=0, le=1)
+
 
 class CatalogConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    default_alias: str
     deployments: list[DeploymentConfig] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -67,21 +132,62 @@ class CatalogConfig(BaseModel):
         duplicates = sorted({alias for alias in aliases if aliases.count(alias) > 1})
         if duplicates:
             raise ValueError(f"duplicate aliases: {', '.join(duplicates)}")
-        if self.default_alias not in aliases:
-            raise ValueError(f"default_alias {self.default_alias!r} is not a deployment alias")
         return self
 
 
 @dataclass(frozen=True, slots=True)
 class Catalog:
     deployments: tuple[Deployment, ...]
-    default: Deployment
+    # What the router sees of each deployment, by alias. Built from the same
+    # entries as ``deployments``, so the two cannot disagree.
+    candidates: Mapping[str, Candidate] = field(default_factory=dict)
 
     def get(self, alias: str) -> Deployment | None:
         for deployment in self.deployments:
             if deployment.alias == alias:
                 return deployment
         return None
+
+
+def _candidate(entry: DeploymentConfig) -> Candidate:
+    caps = entry.capabilities
+    rate = entry.rate_card
+    prior = entry.latency_prior
+    return Candidate(
+        alias=entry.alias,
+        provider=entry.provider,
+        capabilities=CapabilityProfile(
+            chat=caps.chat,
+            streaming=caps.streaming,
+            system_messages=caps.system_messages,
+            developer_role=caps.developer_role,
+            max_output_tokens=entry.max_output_tokens,
+            context_window=entry.context_window,
+        ),
+        capability_version=entry.capability_version,
+        enabled=entry.enabled,
+        region=entry.region,
+        region_verified=entry.region_verified,
+        rate_card=None
+        if rate is None
+        else RateCard(
+            currency=rate.currency,
+            input_per_million=rate.input_per_million,
+            output_per_million=rate.output_per_million,
+            source=rate.source,
+            verified=rate.verified,
+            effective_from=rate.effective_from,
+        ),
+        latency=None
+        if prior is None
+        else LatencyPrior(
+            ttfb_ms=prior.ttfb_ms,
+            ms_per_output_token=prior.ms_per_output_token,
+            source=prior.source,
+            verified=prior.verified,
+        ),
+        reliability=entry.reliability_prior,
+    )
 
 
 def build_catalog(
@@ -91,6 +197,7 @@ def build_catalog(
     allowed_hosts = parse_allowed_hosts(settings.upstream_allowed_hosts)
 
     deployments: list[Deployment] = []
+    candidates: dict[str, Candidate] = {}
     for entry in config.deployments:
         url = str(entry.base_url)
         try:
@@ -137,9 +244,9 @@ def build_catalog(
                 api_key=api_key,
             )
         )
+        candidates[entry.alias] = _candidate(entry)
 
-    default = next(d for d in deployments if d.alias == config.default_alias)
-    return Catalog(deployments=tuple(deployments), default=default)
+    return Catalog(deployments=tuple(deployments), candidates=candidates)
 
 
 def load_catalog(
