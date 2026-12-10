@@ -12,6 +12,7 @@ assumed: what a deployment supports is declared in its catalog entry
 
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Mapping
 from typing import Any, TypeGuard
 
@@ -22,6 +23,7 @@ from app.providers.base import (
     ChatRequest,
     Deployment,
     PreparedRequest,
+    ProbeOutcome,
     ProviderError,
     ProviderErrorKind,
     ProviderResponse,
@@ -35,6 +37,7 @@ from app.wire import ChatCompletionResponse
 logger = logging.getLogger("tenax.gateway.providers.openai_compatible")
 
 CHAT_COMPLETIONS_PATH = "/v1/chat/completions"
+MODELS_PATH = "/v1/models"
 DEFAULT_MAX_EVENT_BYTES = 1_048_576
 
 
@@ -103,6 +106,47 @@ class OpenAICompatibleAdapter:
         if deployment.api_key:
             headers["Authorization"] = f"Bearer {deployment.api_key}"
         return PreparedRequest(path=CHAT_COMPLETIONS_PATH, body=body, headers=headers)
+
+    # --- verification ----------------------------------------------------
+
+    async def probe(self, deployment: Deployment) -> ProbeOutcome:
+        """List the server's models with the credential.
+
+        It costs no tokens (so it is safe against a metered provider), and it
+        exercises the network path, TLS and authentication, which is what
+        "verified" has to mean. Only the status is read: the body is neither
+        needed nor trusted.
+        """
+        url = deployment.base_url.rstrip("/") + MODELS_PATH
+        headers = {"Accept": "application/json"}
+        if deployment.api_key:
+            headers["Authorization"] = f"Bearer {deployment.api_key}"
+        timeout = self._timeout(deployment, read_seconds=deployment.first_byte_timeout_seconds)
+        started = time.monotonic()
+        try:
+            async with self._client.stream(
+                "GET", url, headers=headers, timeout=timeout
+            ) as response:
+                status = response.status_code
+        except httpx2.TimeoutException:
+            return ProbeOutcome(ok=False, error_code="UPSTREAM_TIMEOUT")
+        except httpx2.HTTPError:
+            return ProbeOutcome(ok=False, error_code="UPSTREAM_UNREACHABLE")
+        latency_ms = int((time.monotonic() - started) * 1000)
+
+        if 200 <= status < 300:
+            return ProbeOutcome(ok=True, latency_ms=latency_ms)
+        if status in (401, 403):
+            return ProbeOutcome(
+                ok=False, latency_ms=latency_ms, error_code="UPSTREAM_REJECTED_CREDENTIAL"
+            )
+        if status in (404, 405, 501):  # reachable, but cannot be checked this way
+            return ProbeOutcome(
+                ok=False, latency_ms=latency_ms, error_code="UPSTREAM_PROBE_UNSUPPORTED"
+            )
+        if status == 408 or status == 429 or status >= 500:
+            return ProbeOutcome(ok=False, latency_ms=latency_ms, error_code="UPSTREAM_UNAVAILABLE")
+        return ProbeOutcome(ok=False, latency_ms=latency_ms, error_code="UPSTREAM_REJECTED")
 
     # --- non-streaming ---------------------------------------------------
 

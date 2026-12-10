@@ -34,7 +34,7 @@ A phase is done only when its listed checks have been **run** and pass.
 | 0 | Repository and contracts. **Done.** |
 | 1 | Gateway hot path: project-bound virtual keys, validation, `tenax/auto` and `tenax/<task-class>`, provider contract, mock + local OpenAI-compatible provider, sync proxy, SSE relay, structured errors, cancellation. **Done** (on branch `phase-1-gateway-hot-path` until merged). |
 | 2 | AdaptiveRouter v1 against one seeded org/project: hard constraints, fixed/priority/cheapest/latency/weighted, policy versions, explanations with decision margin, output-token rule, quality gate (seeded results), observe mode. **Done** (on branch `phase-2-adaptive-router` until merged). |
-| 3 | Connect and multitenancy: orgs/projects/RBAC, encrypted credentials, deployment catalog, key UI |
+| 3 | Connect and multitenancy: orgs/projects/RBAC, sealed credentials, managed deployment catalog and aliases, provider verification, key and policy UI. **Done** (on branch `phase-3-connect-multitenancy` until merged). |
 | 4 | Resilience and governed spend: second native provider, retries, fallback, circuit breakers, rate limits, budgets/reservations |
 | 5 | Insights dashboard on real persisted data |
 | 6 | Lab: playground, benchmarks, baselines, quality-gate evaluation runs |
@@ -42,7 +42,7 @@ A phase is done only when its listed checks have been **run** and pass.
 | 8 | Adaptive quality optimisation (optional) |
 
 Tenant-owned tables carry `org_id` and `project_id` from Phase 2, so Phase 3
-adds multitenancy without a schema rewrite.
+added multitenancy without a schema rewrite.
 
 ## Run, check, test
 
@@ -68,7 +68,10 @@ unverified change.
 Host ports (all 127.0.0.1): web 13000, gateway 18080, control API 18081,
 mock-llm 18090, Postgres 15432, Redis 16379. In PowerShell use `curl.exe`.
 The development key is `tx_test_dev_only_key_for_local_use_0000000000000000000`
-(a published placeholder; the seed job registers it).
+(a published placeholder; the seed job registers it). The console's seeded owner is
+`admin@tenax.local` (password in `.env.example`, also a published placeholder). Never
+use a real credential in a check; the mock upstream accepts the two
+`DEV_MOCK_PROVIDER_KEY*` placeholders.
 
 The owner's machine has Ollama running on the host, reached from containers as
 `host.docker.internal:11434` (catalog alias `local`, model `llama3.2:latest`).
@@ -79,20 +82,22 @@ a third party and must not be used for tests; do not make paid API calls.
 
 ```text
 services/gateway/      FastAPI data plane (package `app`)
-services/control_api/  FastAPI control plane + Alembic + policies (package `app`)
+services/control_api/  FastAPI control plane: identity, Connect, policies, keys, audit,
+                       Alembic, dev seed (package `app`)
 services/mock_llm/     deterministic upstream with a scenario registry
-apps/web/              Next.js control-plane shell
+apps/web/              Next.js console (server-rendered; the browser never calls a backend)
 packages/adaptive_router/  pure routing engine + policy schema (package `adaptive_router`)
+packages/tenax_security/   egress rules, virtual keys, credential vault (package `tenax_security`)
 packages/schemas/      checked-in OpenAPI baselines
 scripts/               tasks.py (runner), smoke.py (stack smoke test)
 docs/                  architecture/, adr/, api/, operations/
 ```
 
 Each Python service is its own uv project (`pyproject.toml`, `uv.lock`,
-`.venv`, Dockerfile); they are not a workspace (ADR 0001). `adaptive_router` is
-a path dependency of the gateway and the control API, so those two images are
-built from the **repository root** (their `Dockerfile.dockerignore` is an
-allowlist). Create directories and files only when something uses them.
+`.venv`, Dockerfile); they are not a workspace (ADR 0001). `adaptive_router` and
+`tenax_security` are path dependencies of the gateway and the control API, so those
+two images are built from the **repository root** (their `Dockerfile.dockerignore`
+is an allowlist). Create directories and files only when something uses them.
 
 ## Conventions
 
@@ -114,8 +119,9 @@ allowlist). Create directories and files only when something uses them.
 **Gateway**
 - Request path: `request_validation/body_limit` -> `auth/` -> `request_validation/aliases`
   -> `routing/` (snapshot, decision) -> `providers/` (capability check, request
-  shaping) -> `execution/dispatcher` or `execution/stream`. Keep that layering:
-  adapters never import from `api/`.
+  shaping; the chosen deployment's credential is opened here, for this call only)
+  -> `execution/dispatcher` or `execution/stream`. Keep that layering: adapters
+  never import from `api/`.
 - Routing (ADR 0014, 0016): the engine is pure and takes one snapshot; everything
   that reads or writes state is in `app/routing/`. A governed request is never
   served ungoverned (routing state unreadable -> retryable 503, no policy ->
@@ -128,19 +134,47 @@ allowlist). Create directories and files only when something uses them.
 - A new provider is a new adapter satisfying `providers/base.ProviderAdapter`,
   with contract tests against `httpx2.MockTransport` fixtures. Do not branch on
   provider type anywhere above the adapter.
-- Deployments live in the catalog file (`config/deployments.dev.json`). A new
-  upstream host must be added to `UPSTREAM_ALLOWED_HOSTS`; credentials are
-  environment variables named by `api_key_env`, never values in the file.
-  Timeouts must satisfy `connect < first byte <= request deadline`.
+- The catalog is per organization and project and lives in the database (provider
+  accounts, deployments, capability profiles, rate cards, aliases; ADR 0019), managed
+  through the control API. The development stack seeds it from
+  `services/control_api/seed_data/catalog.json`. The gateway reads a project's catalog
+  on every request, never from a file or the environment. A new upstream host is added
+  by the operator to `UPSTREAM_ALLOWED_HOSTS`; organizations choose among those and
+  cannot add one. Timeouts must satisfy `connect < first byte <= request deadline`.
+- Provider credentials (ADR 0017): the control API holds only public keys and seals; the
+  gateway holds the private keys and opens a credential in one place
+  (`providers/credentials.py`), for the one deployment being called, and keeps nothing.
+  A sealed value is bound to its organization and account. **No provider credential is
+  read from the environment** (only the clearly marked `DEV_*` placeholders, and only
+  when `APP_ENV=development`). A credential never appears in a response, log, error,
+  audit event, test assertion message or fixture other than a published placeholder.
+- Verifying a provider account is the gateway's job (`/internal/v1/probe`, ADR 0020): it
+  answers with a code from a fixed vocabulary and never returns the provider's reply.
 - A stream's first chunk is read before the response starts, so early failures
   stay ordinary JSON errors. After that, failures are an in-stream
   `STREAM_INTERRUPTED` event and no `[DONE]` (ADR 0012). Never fall back to
   another model after the first chunk.
-- Keys are looked up on every request and not cached (ADR 0010). The gateway's
-  table definitions in `app/auth/tables.py` and `app/routing/tables.py` mirror
-  the control API's migrations; change them together and run `smoke` against
-  real PostgreSQL, which reads the decision tables back.
+- Keys and the project's catalog are looked up on every request and not cached
+  (ADR 0010, 0019). The gateway's table definitions in `app/auth/tables.py` and
+  `app/routing/tables.py` mirror the control API's migrations; change them together
+  and run `smoke` against real PostgreSQL, which reads the decision and catalog
+  tables back.
 - Readiness depends on the gateway's own database only, never provider health.
+
+**Control API**
+- Every route that touches tenant data derives the organization from the resource it
+  names and checks the caller's membership (`app/identity/deps.py`). A non-member
+  gets `404 NOT_FOUND`, the same as a missing resource; `403 FORBIDDEN` is only for
+  members whose role lacks the permission. Never trust an `organization_id` in a
+  body on its own. Add a permission to `identity/rbac.py` (and
+  `apps/web/src/lib/permissions.ts`) instead of checking a role name.
+- A change to security-relevant state writes an `audit_events` row in the same
+  transaction (`app/audit.py`): identifiers and versions, never secrets or content.
+- Request bodies are strict (unknown fields rejected). Error messages name fields and
+  constraints, never the value sent. Lists are paginated (`limit` 1 to 100, `offset`).
+- A new or changed endpoint needs tests for success, the role boundary and the
+  cross-tenant case; regenerate the baselines (`tasks.py openapi`) and update
+  `docs/api/control-api.md`.
 
 **Database**
 - Schema changes are Alembic revisions in `services/control_api/migrations`.
@@ -153,6 +187,10 @@ allowlist). Create directories and files only when something uses them.
   enforce it, so the offline PostgreSQL render in `test_migrations.py` is what
   catches it.
 - No product table before the phase that uses it (SPEC.md section 12 lists them).
+- Tenant-owned tables carry `org_id` (and `project_id` when project-scoped) and
+  composite foreign keys, so a row cannot point at another organization's parent.
+  Deleting something that others reference means deleting the dependents first;
+  `smoke` proves the order against real PostgreSQL.
 
 **API contracts**
 - OpenAPI baselines in `packages/schemas/openapi/` are checked in and guarded by
@@ -164,7 +202,17 @@ allowlist). Create directories and files only when something uses them.
   relevant guide in `apps/web/node_modules/next/dist/docs/` before changing web
   code.
 - The browser never calls backend services directly; the web server reads them
-  using runtime environment variables.
+  using runtime environment variables (ADR 0021).
+- Every change is a Server Action that begins with `requireConsoleContext()` (the
+  person's role comes from the control API's `/me`, per request) and calls the
+  control API as that person; the session is an `HttpOnly` cookie. Hiding a control
+  is a courtesy, the API decides.
+- A secret is shown once, through an action's result state; it is never put in a
+  URL, cookie, storage or cache. Signed-in pages are `no-store`.
+- `control-api.types.ts` is generated from the OpenAPI baseline (`tasks.py openapi`
+  runs `npm run generate:api`); never edit it by hand.
+- Cache Components: read cookies, headers, search parameters and the clock inside
+  `Suspense` after `await connection()` (or `currentTime()` from `lib/dal`).
 - No fabricated data, sample charts or placeholder numbers. Empty states say
   "no data". No link or button that does not work.
 - State is conveyed by text and symbol, never colour alone.
@@ -192,8 +240,10 @@ allowlist). Create directories and files only when something uses them.
   traffic. Synthetic data is labelled synthetic.
 - Hard constraints (capability, region, budget, health, quality gate) are never
   loosened to get a better score.
-- No arbitrary upstream URLs from inference callers (SSRF). Upstreams are
-  operator or admin configured and allow-listed.
+- No arbitrary upstream URLs from inference callers (SSRF). Upstreams are chosen
+  by an administrator, from hosts the operator has allow-listed.
+- One organization never reaches another's data, models or credentials: a request
+  that names something of another tenant is answered as if it did not exist.
 - Never evaluate customer-supplied code or expressions.
 - No prompt or response body logging or retention by default; secrets are
   encrypted and never returned, logged or placed in errors.

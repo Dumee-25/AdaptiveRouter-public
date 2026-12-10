@@ -1,29 +1,44 @@
 """Runtime configuration, read from environment variables."""
 
-from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(frozen=True, extra="ignore")
+    # hide_input_in_errors: a rejected value may be a secret, and must not reach a log.
+    model_config = SettingsConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True)
 
-    # Where virtual keys are looked up (SQLAlchemy URL, postgresql+psycopg://...).
-    # Required at startup unless a key store is injected (tests).
+    # Where keys, policies and each project's catalog are read (SQLAlchemy URL,
+    # postgresql+psycopg://...), and decisions written. Required at startup unless
+    # the stores are injected (tests).
     database_url: str | None = None
 
-    # The deployment catalog: which upstreams exist and what each supports.
-    # Phase 1 uses a file. Phase 3 replaces it with the managed catalog.
-    deployments_file: Path = Path("/etc/tenax/deployments.json")
+    # Defaults to production so nothing development-only runs by accident.
+    app_env: Literal["development", "staging", "production"] = "production"
 
-    # Upstream egress (SPEC.md section 6.4). Comma-separated host names. An
+    # Provider credentials (SPEC.md section 13.2). The control plane seals them to a
+    # public key; this service holds the PRIVATE keys and opens a credential only at
+    # the moment it calls the provider. JSON of key id to base64url private key.
+    credential_private_keys: str | None = None
+    # A development-only placeholder both services derive a keypair from. Refused (a
+    # startup error) in every environment but development.
+    dev_encryption_key: str | None = None
+
+    # Lets the control API ask this service to verify a provider account (only the
+    # gateway can open a credential). Unset, the /internal routes do not exist. Set it
+    # to a long random value shared with the control API; it is a bearer token.
+    internal_api_token: str | None = Field(default=None, min_length=32)
+
+    # Upstream egress (SPEC.md section 6.4). Comma-separated host names the operator
+    # has approved; an organization's provider accounts may only name these. An
     # empty list permits no upstream at all, so a missing setting fails closed.
     upstream_allowed_hosts: str = ""
     # Hosted environments must set this; local development talks plain HTTP.
     upstream_require_https: bool = False
 
-    # Timeouts. The per-deployment values in the catalog override these three.
+    # Timeouts. A deployment's own values override these.
     upstream_connect_timeout_seconds: float = Field(default=3.0, gt=0)
     upstream_first_byte_timeout_seconds: float = Field(default=12.0, gt=0)
     upstream_stream_idle_timeout_seconds: float = Field(default=30.0, gt=0)
@@ -43,8 +58,8 @@ class Settings(BaseSettings):
     # How long shutdown waits for queued records to be written.
     decision_flush_seconds: float = Field(default=5.0, gt=0)
     # SPEC.md section 5.5: x-tenax-provider and x-tenax-model name the chosen
-    # upstream, so they are sent only when this is on. It stands in for a project
-    # privacy setting, which arrives with the management API (Phase 3).
+    # upstream, so they are sent only when this is on. It stands in for a per-project
+    # privacy setting, which does not exist yet (the management API has no such field).
     expose_route_details: bool = False
 
     # Resource limits against hostile or broken peers (SPEC.md section 13.4).

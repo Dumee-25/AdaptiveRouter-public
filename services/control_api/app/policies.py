@@ -5,17 +5,15 @@ time is a pointer: the policy's ``active_version_id``, the project's default
 policy, and the project's shadow version. Rolling back is moving the pointer to
 an earlier version, and every move is recorded as an audit event.
 
-Every function works inside the caller's transaction and does not commit. There
-is no HTTP surface for this yet: management endpoints need authentication and
-roles, which arrive in Phase 3. Until then it is reached by ``app.policy_cli``
-and the development seed.
+Every function works inside the caller's transaction and does not commit. It is
+reached over HTTP by ``app.api.v1.policies`` (signed in, role-checked), by the
+operator tool ``app.policy_cli``, and by the development seed.
 """
 
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -32,6 +30,7 @@ from adaptive_router.types import EvaluationSetInfo
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.connect import primary_deployments, project_catalog_facts
 from app.models import (
     AuditEvent,
     EvaluationSet,
@@ -44,6 +43,18 @@ from app.models import (
 
 class PolicyError(Exception):
     """A lifecycle operation that cannot be done (unknown policy, nothing to roll back to...)."""
+
+
+class PolicyNotFound(PolicyError):
+    """No policy of that name in the project."""
+
+
+class PolicyVersionNotFound(PolicyError):
+    """The policy has no such version."""
+
+
+class PolicyStateError(PolicyError):
+    """The operation is not possible in the policy's current state (nothing active, ...)."""
 
 
 class PolicyValidationError(PolicyError):
@@ -94,7 +105,7 @@ def _policy(session: Session, project: Project, name: str) -> RoutingPolicy:
         )
     )
     if policy is None:
-        raise PolicyError(f"no policy named {name!r} in this project")
+        raise PolicyNotFound(f"no policy named {name!r} in this project")
     return policy
 
 
@@ -105,7 +116,7 @@ def _version(session: Session, policy: RoutingPolicy, number: int) -> RoutingPol
         )
     )
     if version is None:
-        raise PolicyError(f"policy {policy.name!r} has no version {number}")
+        raise PolicyVersionNotFound(f"policy {policy.name!r} has no version {number}")
     return version
 
 
@@ -122,6 +133,8 @@ def publish_policy(
     Re-publishing a document identical to the latest version is a no-op, so
     seeds and scripts can be re-run safely.
     """
+    if context is None:
+        context = build_context(session, project=project, document=document)
     parsed, report = parse_and_validate(document, context)
     if parsed is None or not report.ok:
         raise PolicyValidationError(report)
@@ -201,10 +214,10 @@ def rollback(
     """Re-activate the version before the active one."""
     policy = _policy(session, project, policy_name)
     if policy.active_version_id is None:
-        raise PolicyError(f"policy {policy_name!r} has no active version to roll back from")
+        raise PolicyStateError(f"policy {policy_name!r} has no active version to roll back from")
     current = session.get(RoutingPolicyVersion, policy.active_version_id)
     if current is None:
-        raise PolicyError(f"policy {policy_name!r} has no active version to roll back from")
+        raise PolicyStateError(f"policy {policy_name!r} has no active version to roll back from")
     earlier = session.scalar(
         select(RoutingPolicyVersion)
         .where(
@@ -215,7 +228,7 @@ def rollback(
         .limit(1)
     )
     if earlier is None:
-        raise PolicyError(f"policy {policy_name!r} has no version before {current.version}")
+        raise PolicyStateError(f"policy {policy_name!r} has no version before {current.version}")
     return activate_version(
         session, project=project, policy_name=policy_name, version=earlier.version, actor=actor
     )
@@ -226,7 +239,7 @@ def set_default_policy(
 ) -> RoutingPolicy:
     policy = _policy(session, project, policy_name)
     if policy.active_version_id is None:
-        raise PolicyError(f"policy {policy_name!r} has no active version; activate one first")
+        raise PolicyStateError(f"policy {policy_name!r} has no active version; activate one first")
     project.default_policy_id = policy.id
     session.flush()
     _audit(
@@ -275,55 +288,16 @@ def clear_shadow(session: Session, *, project: Project, actor: str) -> None:
 # --- context for validation -----------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class CatalogFacts:
-    """What validation needs to know about deployments, from the catalog file."""
-
-    aliases: frozenset[str]
-    provider_by_alias: Mapping[str, str]
-    region_by_alias: Mapping[str, str | None]
-    capability_version_by_alias: Mapping[str, int]
-
-
-def load_catalog(path: Path) -> dict[str, Any]:
-    """Read the gateway's deployment catalog file as plain JSON."""
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise PolicyError(f"cannot read the deployment catalog {path}: {exc.strerror}") from exc
-    except json.JSONDecodeError as exc:
-        raise PolicyError(f"the deployment catalog {path} is not valid JSON: {exc.msg}") from exc
-    if not isinstance(raw, dict):
-        raise PolicyError(f"the deployment catalog {path} must be a JSON object")
-    return raw
-
-
-def read_catalog_facts(raw: Mapping[str, Any]) -> CatalogFacts:
-    """Pull the few facts policy validation needs out of the gateway's catalog JSON.
-
-    Read as plain data on purpose: the catalog schema belongs to the gateway.
-    """
-    aliases: set[str] = set()
-    providers: dict[str, str] = {}
-    regions: dict[str, str | None] = {}
-    versions: dict[str, int] = {}
-    for entry in raw.get("deployments", []):
-        alias = str(entry["alias"])
-        aliases.add(alias)
-        # ``provider`` is the vendor a policy's allowlist names. ``provider_type``
-        # is the adapter kind (openai_compatible...) and is not a substitute.
-        provider = entry.get("provider")
-        if isinstance(provider, str):
-            providers[alias] = provider
-        region = entry.get("region")
-        regions[alias] = region if isinstance(region, str) else None
-        versions[alias] = int(entry.get("capability_version", 1))
-    return CatalogFacts(frozenset(aliases), providers, regions, versions)
-
-
 def build_context(
-    session: Session, *, project: Project, document: Mapping[str, Any], facts: CatalogFacts | None
+    session: Session, *, project: Project, document: Mapping[str, Any]
 ) -> PolicyContext:
+    """What a document is validated against: the project's catalog and its evidence.
+
+    Everything comes from the database, so a policy can only name aliases that
+    exist for this project, with vendors and regions that really are theirs.
+    """
+    facts = project_catalog_facts(session, project.id)
+    primaries = primary_deployments(session, project.id)
     sets = {
         row.name: EvaluationSetInfo(row.name, row.version, row.task_class, row.scoring_method)
         for row in session.scalars(
@@ -354,20 +328,24 @@ def build_context(
                 EvaluationSet.name == info.name,
                 QualityGateResult.evaluation_set_version == info.version,
             )
-        )
-        versions = facts.capability_version_by_alias if facts is not None else {}
+        ).all()
         passing[info.name] = frozenset(
-            row.deployment_alias
-            for row in rows
-            if row.capability_version == versions.get(row.deployment_alias, row.capability_version)
-            and row.pass_rate >= bar
-            and row.sample_count >= min_samples
+            alias
+            for alias, (deployment, _account) in primaries.items()
+            if any(
+                row.deployment_id == deployment.id
+                # valid only for the deployment version it ran on (SPEC.md 7.8)
+                and row.capability_version == deployment.capability_version
+                and row.pass_rate >= bar
+                and row.sample_count >= min_samples
+                for row in rows
+            )
         )
 
     return PolicyContext(
-        known_aliases=None if facts is None else facts.aliases,
-        provider_by_alias=None if facts is None else facts.provider_by_alias,
-        region_by_alias=None if facts is None else facts.region_by_alias,
+        known_aliases=facts.aliases,
+        provider_by_alias=facts.provider_by_alias,
+        region_by_alias=facts.region_by_alias,
         task_classes=frozenset(project.task_classes),
         evaluation_sets=sets,
         passing_aliases=passing,

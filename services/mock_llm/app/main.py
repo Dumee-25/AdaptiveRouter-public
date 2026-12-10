@@ -4,7 +4,13 @@ It is not a Tenax data-plane component and holds no provider logic. Tenax
 services call it where, in a real deployment, they would call a model provider.
 """
 
-from fastapi import FastAPI, Request
+import hashlib
+import hmac
+import os
+from collections.abc import Collection
+from typing import Annotated
+
+from fastapi import FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.responses import Response
@@ -28,12 +34,43 @@ def _error(message: str, *, code: str | None = None, status: int = 400) -> JSONR
     return JSONResponse(body.model_dump(), status_code=status)
 
 
-def create_app() -> FastAPI:
+def fingerprint(key: str) -> str:
+    """A short, one-way label for a bearer key: enough to tell keys apart, useless as a key."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
+def _configured_keys() -> tuple[str, ...]:
+    raw = os.environ.get("MOCK_ACCEPTED_API_KEYS", "")
+    return tuple(key.strip() for key in raw.split(",") if key.strip())
+
+
+def create_app(accepted_api_keys: Collection[str] | None = None) -> FastAPI:
+    """``accepted_api_keys`` (default: ``MOCK_ACCEPTED_API_KEYS``) turns on bearer checking.
+
+    With no keys the mock accepts anything, as it always has. With keys it behaves
+    like a provider: a request without an accepted key is a 401, so a test that
+    sends the wrong credential, or none, sees a real upstream failure.
+    """
+    accepted = tuple(accepted_api_keys) if accepted_api_keys is not None else _configured_keys()
     app = FastAPI(
         title="Tenax mock-llm",
         version=API_VERSION,
         description="Deterministic OpenAI-style upstream for local development and tests.",
     )
+
+    def refuse_unaccepted_key(authorization: str | None) -> JSONResponse | None:
+        """The provider's answer to a missing or wrong key, or None if the call may go on."""
+        if not accepted:
+            return None
+        presented = _bearer(authorization)
+        if presented is None or not any(
+            hmac.compare_digest(presented.encode(), key.encode()) for key in accepted
+        ):
+            STATS.unauthorized_total += 1
+            return _error("Incorrect API key provided.", code="invalid_api_key", status=401)
+        label = fingerprint(presented)
+        STATS.credentials[label] = STATS.credentials.get(label, 0) + 1
+        return None
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -54,8 +91,14 @@ def create_app() -> FastAPI:
         response_model=ChatCompletionResponse,
         responses={400: {"model": ErrorResponse}},
     )
-    async def chat_completions(request: ChatCompletionRequest) -> Response:
+    async def chat_completions(
+        request: ChatCompletionRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> Response:
         STATS.requests_total += 1
+        refusal = refuse_unaccepted_key(authorization)
+        if refusal is not None:
+            return refusal
         scenario = resolve_scenario(request)
         if scenario is None:
             return _error(
@@ -63,9 +106,28 @@ def create_app() -> FastAPI:
             )
         return await scenario(request)
 
+    @app.get("/v1/models", summary="List the models (what a provider check calls)")
+    async def models(authorization: Annotated[str | None, Header()] = None) -> Response:
+        # Not counted in requests_total: that counts completions, which tests assert on.
+        refusal = refuse_unaccepted_key(authorization)
+        if refusal is not None:
+            return refusal
+        return JSONResponse(
+            {
+                "object": "list",
+                "data": [
+                    {"id": "mock-llm-1", "object": "model", "created": 0, "owned_by": "mock-llm"}
+                ],
+            }
+        )
+
     @app.get("/_mock/stats", summary="What the mock has seen (for tests)")
     async def stats() -> dict[str, int]:
         return STATS.as_dict()
+
+    @app.get("/_mock/credentials", summary="Accepted requests by credential fingerprint")
+    async def credentials() -> dict[str, int]:
+        return dict(STATS.credentials)
 
     @app.post("/_mock/reset", summary="Zero the counters (for tests)")
     async def reset() -> dict[str, int]:
@@ -73,6 +135,15 @@ def create_app() -> FastAPI:
         return STATS.as_dict()
 
     return app
+
+
+def _bearer(header: str | None) -> str | None:
+    if header is None:
+        return None
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return token.strip() or None
 
 
 app = create_app()

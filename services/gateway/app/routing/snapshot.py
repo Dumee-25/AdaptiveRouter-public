@@ -3,18 +3,22 @@
 The snapshot is immutable. The served decision and the shadow decision (observe
 mode, SPEC.md section 7.10) are both computed from the same one, so the two are
 comparable and neither depends on when it happened to be evaluated.
+
+Evidence is keyed by *deployment*, as it is stored: a quality result or an output
+average belongs to the model that produced it, not to whichever alias points at
+it today. ``RoutingService.inputs`` maps it onto the aliases of the snapshot's
+catalog when it builds the engine's inputs.
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
-from adaptive_router import (
-    EvaluationSetInfo,
-    OutputTokenStats,
-    PolicyDocument,
-    QualityResult,
-)
+from adaptive_router import EvaluationSetInfo, PolicyDocument, TokenStat
+
+from app.catalog import Catalog
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,11 +39,34 @@ class LoadedPolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class QualityRecord:
+    """One evaluation result: valid for this set version and this capability version only."""
+
+    evaluation_set: str
+    evaluation_set_version: int
+    deployment_id: UUID
+    capability_version: int
+    sample_count: int
+    pass_rate: Decimal
+    evaluated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class OutputStatsRecord:
+    """Observed output length for one project and task class (SPEC.md section 7.4)."""
+
+    by_deployment: Mapping[UUID, TokenStat] = field(default_factory=dict)
+    task_class: TokenStat | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RoutingSnapshot:
+    # The project's aliases and what is known of each deployment behind them.
+    catalog: Catalog
     # None when the named policy, or the project's default, has no active version.
     served: LoadedPolicy | None
     # The project's shadow policy version, if observe mode is set up.
     shadow: LoadedPolicy | None
     evaluation_sets: Mapping[str, EvaluationSetInfo] = field(default_factory=dict)
-    quality_results: tuple[QualityResult, ...] = ()
-    output_stats: OutputTokenStats = field(default_factory=OutputTokenStats)
+    quality_results: tuple[QualityRecord, ...] = ()
+    output_stats: OutputStatsRecord = field(default_factory=OutputStatsRecord)

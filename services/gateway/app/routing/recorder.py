@@ -6,7 +6,7 @@ failing database can neither delay a response nor grow memory without limit.
 When the queue is full the new item is dropped and counted; that is the right
 trade, because the alternative is blocking or failing a request over telemetry.
 
-Three kinds of item:
+Four kinds of item:
 
 - ``ServedDecision``: why the request went where it did (SPEC.md section 7.7).
 - ``ShadowEvaluation``: compute, then store, what the project's shadow policy
@@ -15,11 +15,15 @@ Three kinds of item:
   upstream call.
 - ``OutputObservation``: one completed request's reported output tokens, which
   feed the rolling average the output-token rule uses (SPEC.md section 7.4).
+- ``KeyUsage``: a virtual key was accepted, for the key list's "last used". It is
+  coalesced to about one write a minute per key, so a busy key costs almost nothing.
 """
 
 import asyncio
 import contextlib
 import logging
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -31,14 +35,25 @@ from adaptive_router import RoutingInputs, decide
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.auth.tables import virtual_api_keys
 from app.routing.snapshot import PolicyRef
-from app.routing.tables import output_token_stats, routing_decisions, shadow_decisions
+from app.routing.tables import (
+    AGGREGATE_DEPLOYMENT_ID,
+    output_token_stats,
+    routing_decisions,
+    shadow_decisions,
+)
 
 logger = logging.getLogger("tenax.gateway.recorder")
 
 # The rolling average weighs roughly the last STATS_WINDOW observations: the
 # count stops growing there, so the average keeps adapting.
 STATS_WINDOW = 1000
+
+# A key's "last used" is written at most this often per key (approximate by design).
+KEY_USAGE_INTERVAL_SECONDS = 60.0
+# Bounds the memory spent remembering when each key was last written.
+KEY_USAGE_MAX_TRACKED = 10_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +66,8 @@ class ServedDecision:
     task_class: str
     strategy: str
     selected_alias: str | None
+    # The deployment the alias resolved to at decision time (a record, not a reference).
+    selected_deployment_id: UUID | None
     reason: str
     schema_version: int
     # Decision.to_dict(): every number the engine computed, as of decision time.
@@ -65,8 +82,11 @@ class ShadowEvaluation:
     org_id: UUID
     project_id: UUID
     served_alias: str | None
+    served_deployment_id: UUID | None
     policy: PolicyRef
     inputs: RoutingInputs
+    # alias -> the deployment each resolved to in the snapshot, to record which was meant.
+    deployment_ids: Mapping[str, UUID]
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +96,9 @@ class ShadowDecisionRecord:
     project_id: UUID
     shadow_policy_version_id: UUID
     would_select_alias: str | None
+    would_select_deployment_id: UUID | None
     served_alias: str | None
+    served_deployment_id: UUID | None
     explanation: dict[str, Any]
     # Estimates for the shadow route, which was never executed.
     estimated_cost_usd: Decimal | None
@@ -89,11 +111,18 @@ class OutputObservation:
     org_id: UUID
     project_id: UUID
     task_class: str
-    alias: str
+    # The deployment that produced the output: evidence follows the model, not its alias.
+    deployment_id: UUID
     output_tokens: int
 
 
-Item = ServedDecision | ShadowEvaluation | OutputObservation
+@dataclass(frozen=True, slots=True)
+class KeyUsage:
+    key_id: UUID
+    at: datetime
+
+
+Item = ServedDecision | ShadowEvaluation | OutputObservation | KeyUsage
 
 
 class DecisionWriter(Protocol):
@@ -103,12 +132,21 @@ class DecisionWriter(Protocol):
 
     async def observe_output(self, observation: OutputObservation) -> None: ...
 
+    async def touch_key(self, usage: KeyUsage) -> None: ...
+
 
 class DecisionRecorder:
     def __init__(
-        self, writer: DecisionWriter, *, queue_size: int = 1000, flush_seconds: float = 5.0
+        self,
+        writer: DecisionWriter,
+        *,
+        queue_size: int = 1000,
+        flush_seconds: float = 5.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._writer = writer
+        self._clock = clock
+        self._last_key_note: dict[UUID, float] = {}
         self._queue: asyncio.Queue[Item] = asyncio.Queue(maxsize=queue_size)
         self._flush_seconds = flush_seconds
         self._worker: asyncio.Task[None] | None = None
@@ -134,6 +172,18 @@ class DecisionRecorder:
                 logger.warning("decision recorder is full; %d items dropped so far", self.dropped)
             return False
         return True
+
+    def note_key_use(self, key_id: UUID) -> None:
+        """A key was just accepted. Queued at most once an interval per key; never blocks."""
+        now = self._clock()
+        last = self._last_key_note.get(key_id)
+        if last is not None and now - last < KEY_USAGE_INTERVAL_SECONDS:
+            return
+        if len(self._last_key_note) >= KEY_USAGE_MAX_TRACKED:
+            self._last_key_note.clear()  # forgetting only means one extra write per key
+        # Remembered only if it was queued, so a full queue is retried by the next request.
+        if self.submit(KeyUsage(key_id=key_id, at=datetime.now(UTC))):
+            self._last_key_note[key_id] = now
 
     async def drain(self) -> None:
         """Wait until everything queued so far has been written (or has failed)."""
@@ -172,6 +222,8 @@ class DecisionRecorder:
             await self._writer.write_served(item)
         elif isinstance(item, OutputObservation):
             await self._writer.observe_output(item)
+        elif isinstance(item, KeyUsage):
+            await self._writer.touch_key(item)
         else:
             decision = decide(item.inputs)
             selected = decision.candidate(decision.selected) if decision.selected else None
@@ -182,7 +234,11 @@ class DecisionRecorder:
                     project_id=item.project_id,
                     shadow_policy_version_id=item.policy.version_id,
                     would_select_alias=decision.selected,
+                    would_select_deployment_id=(
+                        item.deployment_ids.get(decision.selected) if decision.selected else None
+                    ),
                     served_alias=item.served_alias,
+                    served_deployment_id=item.served_deployment_id,
                     explanation=decision.to_dict(policy_version=item.policy.version),
                     estimated_cost_usd=None if selected is None else selected.estimated_cost_usd,
                     predicted_latency_ms=None
@@ -213,6 +269,7 @@ class SqlDecisionWriter:
                     task_class=record.task_class,
                     strategy=record.strategy,
                     selected_alias=record.selected_alias,
+                    selected_deployment_id=record.selected_deployment_id,
                     reason=record.reason,
                     schema_version=record.schema_version,
                     candidate_snapshot=record.explanation,
@@ -232,7 +289,9 @@ class SqlDecisionWriter:
                     project_id=record.project_id,
                     shadow_policy_version_id=record.shadow_policy_version_id,
                     would_select_alias=record.would_select_alias,
+                    would_select_deployment_id=record.would_select_deployment_id,
                     served_alias=record.served_alias,
+                    served_deployment_id=record.served_deployment_id,
                     candidate_snapshot=record.explanation,
                     estimated_cost_usd=record.estimated_cost_usd,
                     predicted_latency_ms=record.predicted_latency_ms,
@@ -241,18 +300,31 @@ class SqlDecisionWriter:
                 )
             )
 
+    async def touch_key(self, usage: KeyUsage) -> None:
+        keys = virtual_api_keys
+        async with self._engine.begin() as connection:
+            # Only ever forwards in time, so a late write cannot move it back.
+            await connection.execute(
+                sa.update(keys)
+                .where(
+                    keys.c.id == usage.key_id,
+                    sa.or_(keys.c.last_used_at.is_(None), keys.c.last_used_at < usage.at),
+                )
+                .values(last_used_at=usage.at)
+            )
+
     async def observe_output(self, observation: OutputObservation) -> None:
         insert = postgresql.insert if self._engine.dialect.name == "postgresql" else sqlite.insert
         table = output_token_stats
         now = datetime.now(UTC)
 
         async with self._engine.begin() as connection:
-            # The task-class aggregate ("") and the deployment's own row.
-            for alias in ("", observation.alias):
+            # The task-class aggregate and the deployment's own row.
+            for deployment_id in (AGGREGATE_DEPLOYMENT_ID, observation.deployment_id):
                 statement = insert(table).values(
                     project_id=observation.project_id,
                     task_class=observation.task_class,
-                    deployment_alias=alias,
+                    deployment_id=deployment_id,
                     org_id=observation.org_id,
                     sample_count=1,
                     rolling_average=Decimal(observation.output_tokens),
@@ -268,7 +340,7 @@ class SqlDecisionWriter:
                     index_elements=[
                         table.c.project_id,
                         table.c.task_class,
-                        table.c.deployment_alias,
+                        table.c.deployment_id,
                     ],
                     set_={
                         "sample_count": count,

@@ -6,6 +6,8 @@ The Compose smoke test runs every query against the real migrated PostgreSQL
 schema, which is what catches this drifting.
 """
 
+import uuid
+
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -51,7 +53,7 @@ quality_gate_results = sa.Table(
     sa.Column("id", sa.Uuid, primary_key=True),
     sa.Column("evaluation_set_id", sa.Uuid),
     sa.Column("evaluation_set_version", sa.Integer),
-    sa.Column("deployment_alias", sa.String),
+    sa.Column("deployment_id", sa.Uuid),
     sa.Column("capability_version", sa.Integer),
     sa.Column("sample_count", sa.Integer),
     sa.Column("pass_rate", sa.Numeric(6, 5)),
@@ -63,8 +65,8 @@ output_token_stats = sa.Table(
     metadata,
     sa.Column("project_id", sa.Uuid, primary_key=True),
     sa.Column("task_class", sa.String, primary_key=True),
-    # "" is the project and task class aggregate; otherwise a deployment alias.
-    sa.Column("deployment_alias", sa.String, primary_key=True),
+    # The nil UUID is the project and task class aggregate; otherwise a deployment.
+    sa.Column("deployment_id", sa.Uuid, primary_key=True),
     sa.Column("org_id", sa.Uuid),
     sa.Column("sample_count", sa.Integer),
     sa.Column("rolling_average", sa.Numeric(12, 3)),
@@ -82,6 +84,7 @@ routing_decisions = sa.Table(
     sa.Column("task_class", sa.String),
     sa.Column("strategy", sa.String),
     sa.Column("selected_alias", sa.String),
+    sa.Column("selected_deployment_id", sa.Uuid),
     sa.Column("reason", sa.String),
     sa.Column("schema_version", sa.Integer),
     sa.Column("candidate_snapshot", JSONType),
@@ -99,10 +102,95 @@ shadow_decisions = sa.Table(
     sa.Column("project_id", sa.Uuid),
     sa.Column("shadow_policy_version_id", sa.Uuid),
     sa.Column("would_select_alias", sa.String),
+    sa.Column("would_select_deployment_id", sa.Uuid),
     sa.Column("served_alias", sa.String),
+    sa.Column("served_deployment_id", sa.Uuid),
     sa.Column("candidate_snapshot", JSONType),
     sa.Column("estimated_cost_usd", sa.Numeric(18, 8)),
     sa.Column("predicted_latency_ms", sa.Integer),
     sa.Column("evaluation_ms", sa.Numeric(10, 3)),
     sa.Column("created_at", sa.DateTime(timezone=True)),
+)
+
+# --- the catalog (Phase 3): provider accounts, deployments, project aliases ---------------
+
+# The aggregate row of output_token_stats uses this deployment id.
+AGGREGATE_DEPLOYMENT_ID = uuid.UUID(int=0)
+
+provider_accounts = sa.Table(
+    "provider_accounts",
+    metadata,
+    sa.Column("id", sa.Uuid, primary_key=True),
+    sa.Column("org_id", sa.Uuid),
+    sa.Column("name", sa.String),
+    sa.Column("provider_type", sa.String),
+    sa.Column("vendor", sa.String),
+    sa.Column("base_url", sa.String),
+    sa.Column("secret_sealed", sa.LargeBinary),
+    sa.Column("status", sa.String),
+)
+
+deployments = sa.Table(
+    "deployments",
+    metadata,
+    sa.Column("id", sa.Uuid, primary_key=True),
+    sa.Column("org_id", sa.Uuid),
+    sa.Column("provider_account_id", sa.Uuid),
+    sa.Column("name", sa.String),
+    sa.Column("model_id", sa.String),
+    sa.Column("region", sa.String),
+    sa.Column("region_verified", sa.Boolean),
+    sa.Column("enabled", sa.Boolean),
+    sa.Column("capability_version", sa.Integer),
+    sa.Column("connect_timeout_seconds", sa.Float),
+    sa.Column("first_byte_timeout_seconds", sa.Float),
+    sa.Column("stream_idle_timeout_seconds", sa.Float),
+    sa.Column("request_deadline_seconds", sa.Float),
+    sa.Column("latency_prior", JSONType),
+    sa.Column("reliability_prior", sa.Float),
+)
+
+capability_profiles = sa.Table(
+    "capability_profiles",
+    metadata,
+    sa.Column("deployment_id", sa.Uuid, primary_key=True),
+    sa.Column("version", sa.Integer, primary_key=True),
+    sa.Column("capabilities", JSONType),
+    sa.Column("context_window", sa.Integer),
+    sa.Column("max_output_tokens", sa.Integer),
+)
+
+rate_cards = sa.Table(
+    "rate_cards",
+    metadata,
+    sa.Column("id", sa.Uuid, primary_key=True),
+    sa.Column("deployment_id", sa.Uuid),
+    sa.Column("currency", sa.String),
+    sa.Column("input_per_million", sa.Numeric(18, 6)),
+    sa.Column("output_per_million", sa.Numeric(18, 6)),
+    sa.Column("source", sa.String),
+    sa.Column("verified", sa.Boolean),
+    sa.Column("valid_from", sa.Date),
+    sa.Column("created_at", sa.DateTime(timezone=True)),
+)
+
+model_aliases = sa.Table(
+    "model_aliases",
+    metadata,
+    sa.Column("id", sa.Uuid, primary_key=True),
+    sa.Column("org_id", sa.Uuid),
+    sa.Column("project_id", sa.Uuid),
+    sa.Column("alias", sa.String),
+    sa.Column("status", sa.String),
+)
+
+alias_deployments = sa.Table(
+    "alias_deployments",
+    metadata,
+    sa.Column("alias_id", sa.Uuid, primary_key=True),
+    sa.Column("deployment_id", sa.Uuid, primary_key=True),
+    sa.Column("org_id", sa.Uuid),
+    sa.Column("project_id", sa.Uuid),
+    sa.Column("priority", sa.Integer),
+    sa.Column("approval_status", sa.String),
 )

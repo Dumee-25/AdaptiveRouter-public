@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal, Protocol
+from uuid import UUID
 
 Role = Literal["system", "developer", "user", "assistant"]
 
@@ -39,8 +40,16 @@ class Deployment:
     stream_idle_timeout_seconds: float
     # Overall budget for a non-streaming request. connect < first byte <= this.
     request_deadline_seconds: float
-    # The resolved credential, never shown in a repr or log line.
+    # The resolved credential, never shown in a repr or log line. It is filled in
+    # for the one deployment a request is sent to, at the moment it is sent.
     api_key: str | None = field(default=None, repr=False)
+    # Which catalog rows this is. The credential is stored sealed (never plaintext)
+    # and opened per call with the gateway's private key; it is bound to
+    # ``credential_context``, so it opens only for its own account.
+    deployment_id: UUID | None = None
+    org_id: UUID | None = None
+    provider_account_id: UUID | None = None
+    sealed_credential: bytes | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +117,20 @@ class StreamChunk:
     usage: Usage | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ProbeOutcome:
+    """The answer to "does this account's credential work, and can it be reached?".
+
+    ``error_code`` is a fixed vocabulary (``UPSTREAM_UNREACHABLE``,
+    ``UPSTREAM_TIMEOUT``, ``UPSTREAM_REJECTED_CREDENTIAL``, ...): never an
+    upstream body, URL or credential.
+    """
+
+    ok: bool
+    latency_ms: int | None = None
+    error_code: str | None = None
+
+
 class ProviderErrorKind(StrEnum):
     TIMEOUT = "timeout"  # no answer in time: connect, first byte, or deadline
     UNAVAILABLE = "unavailable"  # unreachable, 429 or 5xx
@@ -171,6 +194,10 @@ class ProviderAdapter(Protocol):
         Raises ``ProviderError`` if the upstream fails or if the stream ends
         without its terminator; a stream that ends quietly is not a success.
         """
+        ...
+
+    async def probe(self, deployment: Deployment) -> ProbeOutcome:
+        """Check reachability and the credential without spending tokens."""
         ...
 
     def normalize_usage(self, payload: Mapping[str, object]) -> Usage: ...

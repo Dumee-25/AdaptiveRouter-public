@@ -15,6 +15,7 @@ from sqlalchemy import Engine, create_engine, text
 
 from app.main import create_app
 from app.schema_state import expected_head, readiness_checks
+from app.settings import Settings
 
 
 def _sqlite(path: Path) -> Engine:
@@ -39,7 +40,10 @@ def started() -> Iterator[list[TestClient]]:
 
 
 def _client(engine: Engine, started: list[TestClient]) -> TestClient:
-    client = TestClient(create_app(engine=engine), raise_server_exceptions=False)
+    settings = Settings(
+        database_url=str(engine.url), app_env="development", dev_encryption_key="test-placeholder"
+    )
+    client = TestClient(create_app(settings, engine=engine), raise_server_exceptions=False)
     client.__enter__()
     started.append(client)
     return client

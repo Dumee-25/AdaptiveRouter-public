@@ -40,6 +40,17 @@ class AliasKind(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class ParsedModel:
+    """What the model name and header say, before any catalog is consulted."""
+
+    requested: str
+    kind: AliasKind
+    task_class: str
+    # The alias named, for an explicit request.
+    alias: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ResolvedModel:
     requested: str
     kind: AliasKind
@@ -60,13 +71,15 @@ def _unknown_alias() -> GatewayError:
     )
 
 
-def resolve_model(
-    model: str,
-    *,
-    header_task_class: str | None,
-    project_task_classes: Collection[str],
-    catalog: Catalog,
-) -> ResolvedModel:
+def parse_model(
+    model: str, *, header_task_class: str | None, project_task_classes: Collection[str]
+) -> ParsedModel:
+    """Validate the model name and task class header. Needs no catalog.
+
+    The task class is needed to read the routing evidence, and the evidence is read
+    together with the catalog, so the name is checked first and an explicit alias is
+    looked up afterwards (``bind_alias``).
+    """
     allowed = allowed_task_classes(project_task_classes)
 
     header_class: str | None = None
@@ -82,7 +95,7 @@ def resolve_model(
     if model.startswith(TENAX_PREFIX):
         name = model.removeprefix(TENAX_PREFIX)
         if name == AUTO:
-            return ResolvedModel(model, AliasKind.AUTO, header_class or DEFAULT_TASK_CLASS)
+            return ParsedModel(model, AliasKind.AUTO, header_class or DEFAULT_TASK_CLASS)
         if name not in allowed:
             raise _unknown_alias()
         if header_class is not None and header_class != name:
@@ -90,9 +103,33 @@ def resolve_model(
                 ErrorCode.INVALID_REQUEST,
                 f"The {TASK_CLASS_HEADER} header conflicts with the task class in the model name.",
             )
-        return ResolvedModel(model, AliasKind.TASK_CLASS, name)
+        return ParsedModel(model, AliasKind.TASK_CLASS, name)
 
-    deployment = catalog.get(model)
+    return ParsedModel(model, AliasKind.EXPLICIT, header_class or DEFAULT_TASK_CLASS, alias=model)
+
+
+def bind_alias(parsed: ParsedModel, catalog: Catalog) -> ResolvedModel:
+    """Resolve an explicit alias against the project's catalog. Unknown is a 404."""
+    if parsed.kind is not AliasKind.EXPLICIT:
+        return ResolvedModel(parsed.requested, parsed.kind, parsed.task_class)
+    deployment = catalog.get(parsed.alias or "")
     if deployment is None:
         raise _unknown_alias()
-    return ResolvedModel(model, AliasKind.EXPLICIT, header_class or DEFAULT_TASK_CLASS, deployment)
+    return ResolvedModel(parsed.requested, parsed.kind, parsed.task_class, deployment)
+
+
+def resolve_model(
+    model: str,
+    *,
+    header_task_class: str | None,
+    project_task_classes: Collection[str],
+    catalog: Catalog,
+) -> ResolvedModel:
+    return bind_alias(
+        parse_model(
+            model,
+            header_task_class=header_task_class,
+            project_task_classes=project_task_classes,
+        ),
+        catalog,
+    )

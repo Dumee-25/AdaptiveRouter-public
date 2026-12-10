@@ -18,6 +18,7 @@ from tests.conftest import (
     UpstreamLog,
     catalog_of,
     delta_chunk,
+    deployment_id_for,
     event_stream_response,
     make_catalog,
     make_deployment,
@@ -358,7 +359,9 @@ async def test_a_completed_stream_with_reported_usage_feeds_the_average(
     await call.read_all()
     await app.state.recorder.drain()
 
-    assert [(o.alias, o.output_tokens) for o in writer.observations] == [("mock-ok", 4)]
+    assert [(o.deployment_id, o.output_tokens) for o in writer.observations] == [
+        (deployment_id_for("mock-ok"), 4)
+    ]
     await call.close()
 
 

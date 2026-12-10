@@ -27,6 +27,7 @@ PYTHON_PROJECTS = {
     "control_api": ROOT / "services" / "control_api",
     "mock_llm": ROOT / "services" / "mock_llm",
     "adaptive_router": ROOT / "packages" / "adaptive_router",
+    "tenax_security": ROOT / "packages" / "tenax_security",
 }
 # The services that expose an OpenAPI document live in OPENAPI_BASELINES below.
 WEB_DIR = ROOT / "apps" / "web"
@@ -156,7 +157,8 @@ def task_openapi(args: argparse.Namespace) -> bool:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(result.stdout)  # bytes: no newline translation on Windows
         print(f"  wrote {target.relative_to(ROOT)}")
-    return ok
+    # The web app's TypeScript types come from the control API baseline just written.
+    return npm("run", "generate:api") and ok
 
 
 def task_up(_: argparse.Namespace) -> bool:

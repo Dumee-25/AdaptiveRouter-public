@@ -1,8 +1,8 @@
-"""SqlRoutingStore against a real (SQLite) database: pointers, isolation, caching, evidence."""
+"""SqlRoutingStore against a real (SQLite) database: policies, evidence and the catalog."""
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -14,11 +14,19 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.auth.tables import metadata, projects
+from app.routing.catalog_store import CatalogRules
 from app.routing.store import PolicyDocumentError, SqlRoutingStore
 from app.routing.tables import (
+    AGGREGATE_DEPLOYMENT_ID,
+    alias_deployments,
+    capability_profiles,
+    deployments,
     evaluation_sets,
+    model_aliases,
     output_token_stats,
+    provider_accounts,
     quality_gate_results,
+    rate_cards,
     routing_policies,
     routing_policy_versions,
 )
@@ -29,6 +37,19 @@ pytestmark = pytest.mark.anyio
 PROJECT = uuid.UUID(int=0x10)
 OTHER_PROJECT = uuid.UUID(int=0x20)
 ORG = uuid.UUID(int=0x1)
+OTHER_ORG = uuid.UUID(int=0x2)
+
+FAST_ID = uuid.UUID(int=0xFA57)
+CHEAP_ID = uuid.UUID(int=0xC4EA)
+
+RULES = CatalogRules(
+    allowed_hosts=frozenset({"upstream.test", "second.test"}),
+    require_https=False,
+    connect_timeout_seconds=1.0,
+    first_byte_timeout_seconds=2.0,
+    stream_idle_timeout_seconds=2.0,
+    request_deadline_seconds=5.0,
+)
 
 
 @pytest.fixture
@@ -42,7 +63,7 @@ async def engine(tmp_path: Path) -> AsyncIterator[AsyncEngine]:
 
 @pytest.fixture
 def store(engine: AsyncEngine) -> SqlRoutingStore:
-    return SqlRoutingStore(engine)
+    return SqlRoutingStore(engine, RULES)
 
 
 def dump(document: PolicyDocument) -> dict[str, Any]:
@@ -263,7 +284,7 @@ async def test_the_same_version_serving_and_shadowing_is_read_once(
 
 
 async def test_the_cache_is_bounded(seed: Seeder, engine: AsyncEngine) -> None:
-    small = SqlRoutingStore(engine, cache_size=2)
+    small = SqlRoutingStore(engine, RULES, cache_size=2)
     reads = count_document_reads(engine)
     for name in ("a", "b", "c"):
         await seed.policy(name)
@@ -311,7 +332,12 @@ async def add_set(
 
 
 async def add_result(
-    engine: AsyncEngine, set_id: uuid.UUID, alias: str, *, rate: str, set_version: int = 1
+    engine: AsyncEngine,
+    set_id: uuid.UUID,
+    deployment_id: uuid.UUID,
+    *,
+    rate: str,
+    set_version: int = 1,
 ) -> None:
     async with engine.begin() as c:
         await c.execute(
@@ -319,7 +345,7 @@ async def add_result(
                 id=uuid.uuid4(),
                 evaluation_set_id=set_id,
                 evaluation_set_version=set_version,
-                deployment_alias=alias,
+                deployment_id=deployment_id,
                 capability_version=1,
                 sample_count=200,
                 pass_rate=Decimal(rate),
@@ -333,20 +359,20 @@ async def test_evidence_is_the_sets_and_results_of_the_requests_task_class(
 ) -> None:
     tickets = await add_set(engine, "tickets", "classify", version=3)
     notes = await add_set(engine, "notes", "summarize")
-    await add_result(engine, tickets, "fast", rate="0.97", set_version=3)
-    await add_result(engine, tickets, "cheap", rate="0.80", set_version=2)  # stale
-    await add_result(engine, notes, "fast", rate="0.50")
+    await add_result(engine, tickets, FAST_ID, rate="0.97", set_version=3)
+    await add_result(engine, tickets, CHEAP_ID, rate="0.80", set_version=2)  # stale
+    await add_result(engine, notes, FAST_ID, rate="0.50")
 
     snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="classify")
 
     assert set(snapshot.evaluation_sets) == {"tickets"}
     assert snapshot.evaluation_sets["tickets"].version == 3
-    results = {(r.deployment_alias, r.evaluation_set_version): r for r in snapshot.quality_results}
-    assert set(results) == {("fast", 3), ("cheap", 2)}
-    assert results[("fast", 3)].pass_rate == Decimal("0.97")
-    assert results[("fast", 3)].evaluated_at.tzinfo is not None
-    assert results[("fast", 3)].sample_count == 200
-    assert results[("fast", 3)].evaluation_set == "tickets"
+    results = {(r.deployment_id, r.evaluation_set_version): r for r in snapshot.quality_results}
+    assert set(results) == {(FAST_ID, 3), (CHEAP_ID, 2)}
+    assert results[(FAST_ID, 3)].pass_rate == Decimal("0.97")
+    assert results[(FAST_ID, 3)].evaluated_at.tzinfo is not None
+    assert results[(FAST_ID, 3)].sample_count == 200
+    assert results[(FAST_ID, 3)].evaluation_set == "tickets"
 
 
 async def test_other_projects_evidence_is_not_read(
@@ -354,7 +380,7 @@ async def test_other_projects_evidence_is_not_read(
 ) -> None:
     await seed.project(OTHER_PROJECT)
     theirs = await add_set(engine, "tickets", "classify", project_id=OTHER_PROJECT)
-    await add_result(engine, theirs, "fast", rate="1.0")
+    await add_result(engine, theirs, FAST_ID, rate="1.0")
 
     snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="classify")
 
@@ -366,12 +392,16 @@ async def test_output_statistics_split_into_deployments_and_the_task_class(
     seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
 ) -> None:
     async with engine.begin() as c:
-        for alias, count, average in (("", 120, "310.5"), ("fast", 40, "420"), ("cheap", 3, "90")):
+        for deployment_id, count, average in (
+            (AGGREGATE_DEPLOYMENT_ID, 120, "310.5"),
+            (FAST_ID, 40, "420"),
+            (CHEAP_ID, 3, "90"),
+        ):
             await c.execute(
                 sa.insert(output_token_stats).values(
                     project_id=PROJECT,
                     task_class="classify",
-                    deployment_alias=alias,
+                    deployment_id=deployment_id,
                     org_id=ORG,
                     sample_count=count,
                     rolling_average=Decimal(average),
@@ -382,7 +412,7 @@ async def test_output_statistics_split_into_deployments_and_the_task_class(
             sa.insert(output_token_stats).values(
                 project_id=PROJECT,
                 task_class="summarize",
-                deployment_alias="fast",
+                deployment_id=FAST_ID,
                 org_id=ORG,
                 sample_count=9,
                 rolling_average=Decimal("999"),
@@ -394,9 +424,9 @@ async def test_output_statistics_split_into_deployments_and_the_task_class(
 
     assert stats.task_class is not None
     assert (stats.task_class.sample_count, stats.task_class.average) == (120, 310.5)
-    assert {a: (s.sample_count, s.average) for a, s in stats.by_deployment.items()} == {
-        "fast": (40, 420.0),
-        "cheap": (3, 90.0),
+    assert {d: (s.sample_count, s.average) for d, s in stats.by_deployment.items()} == {
+        FAST_ID: (40, 420.0),
+        CHEAP_ID: (3, 90.0),
     }
 
 
@@ -409,6 +439,519 @@ async def test_no_evidence_is_an_empty_snapshot_not_an_error(
     assert snapshot.quality_results == ()
     assert snapshot.output_stats.by_deployment == {}
     assert snapshot.output_stats.task_class is None
+    assert snapshot.catalog.deployments == ()
+
+
+# --- the catalog ---------------------------------------------------------------------------------
+
+TODAY = datetime.now(UTC).date()
+
+
+class Catalogs:
+    """Rows of the control plane's catalog tables, as the Connect API would have written them."""
+
+    def __init__(self, engine: AsyncEngine) -> None:
+        self.engine = engine
+
+    async def account(
+        self,
+        name: str,
+        *,
+        org_id: uuid.UUID = ORG,
+        base_url: str = "http://upstream.test/v1",
+        status: str = "active",
+        vendor: str = "mock",
+        sealed: bytes | None = b"sealed-bytes",
+    ) -> uuid.UUID:
+        account_id = uuid.uuid4()
+        async with self.engine.begin() as c:
+            await c.execute(
+                sa.insert(provider_accounts).values(
+                    id=account_id,
+                    org_id=org_id,
+                    name=name,
+                    provider_type="openai_compatible",
+                    vendor=vendor,
+                    base_url=base_url,
+                    secret_sealed=sealed,
+                    status=status,
+                )
+            )
+        return account_id
+
+    async def deployment(
+        self,
+        name: str,
+        account_id: uuid.UUID,
+        *,
+        org_id: uuid.UUID = ORG,
+        deployment_id: uuid.UUID | None = None,
+        model_id: str = "upstream-model",
+        region: str | None = None,
+        region_verified: bool = False,
+        enabled: bool = True,
+        capability_version: int = 1,
+        capabilities: dict[str, Any] | None = None,
+        context_window: int | None = 8192,
+        max_output_tokens: int | None = 1024,
+        **columns: Any,
+    ) -> uuid.UUID:
+        """``columns`` carries the timeouts, ``latency_prior`` or ``reliability_prior``."""
+        new_id = deployment_id or uuid.uuid4()
+        async with self.engine.begin() as c:
+            await c.execute(
+                sa.insert(deployments).values(
+                    id=new_id,
+                    org_id=org_id,
+                    provider_account_id=account_id,
+                    name=name,
+                    model_id=model_id,
+                    region=region,
+                    region_verified=region_verified,
+                    enabled=enabled,
+                    capability_version=capability_version,
+                    **columns,
+                )
+            )
+            await c.execute(
+                sa.insert(capability_profiles).values(
+                    deployment_id=new_id,
+                    version=capability_version,
+                    capabilities=capabilities
+                    if capabilities is not None
+                    else {
+                        "chat": True,
+                        "streaming": True,
+                        "stream_usage": True,
+                        "system_messages": True,
+                        "developer_role": False,
+                    },
+                    context_window=context_window,
+                    max_output_tokens=max_output_tokens,
+                )
+            )
+        return new_id
+
+    async def rate(
+        self,
+        deployment_id: uuid.UUID,
+        *,
+        input_per_million: str,
+        output_per_million: str,
+        valid_from: date,
+        created_at: datetime | None = None,
+        verified: bool = False,
+    ) -> None:
+        async with self.engine.begin() as c:
+            await c.execute(
+                sa.insert(rate_cards).values(
+                    id=uuid.uuid4(),
+                    deployment_id=deployment_id,
+                    currency="USD",
+                    input_per_million=Decimal(input_per_million),
+                    output_per_million=Decimal(output_per_million),
+                    source="admin_declared",
+                    verified=verified,
+                    valid_from=valid_from,
+                    created_at=created_at or datetime(2026, 1, 1, tzinfo=UTC),
+                )
+            )
+
+    async def alias(
+        self,
+        alias: str,
+        *deployment_ids: uuid.UUID,
+        project_id: uuid.UUID = PROJECT,
+        org_id: uuid.UUID = ORG,
+        status: str = "active",
+        approval: str = "approved",
+    ) -> uuid.UUID:
+        """An alias in a project, pointing at the deployments in priority order."""
+        alias_id = uuid.uuid4()
+        async with self.engine.begin() as c:
+            await c.execute(
+                sa.insert(model_aliases).values(
+                    id=alias_id, org_id=org_id, project_id=project_id, alias=alias, status=status
+                )
+            )
+            for priority, deployment_id in enumerate(deployment_ids):
+                await c.execute(
+                    sa.insert(alias_deployments).values(
+                        alias_id=alias_id,
+                        deployment_id=deployment_id,
+                        org_id=org_id,
+                        project_id=project_id,
+                        priority=priority,
+                        approval_status=approval,
+                    )
+                )
+        return alias_id
+
+
+@pytest.fixture
+def catalogs(engine: AsyncEngine) -> Catalogs:
+    return Catalogs(engine)
+
+
+async def test_a_project_without_aliases_has_an_empty_catalog(
+    seed: Seeder, store: SqlRoutingStore
+) -> None:
+    catalog = await store.catalog(PROJECT)
+
+    assert catalog.deployments == ()
+    assert dict(catalog.candidates) == {}
+
+
+async def test_an_alias_resolves_to_its_deployment_and_account(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    account = await catalogs.account("primary", sealed=b"opaque-credential-bytes")
+    deployment = await catalogs.deployment(
+        "fast-small",
+        account,
+        deployment_id=FAST_ID,
+        model_id="provider-model-1",
+        region="eu-west-1",
+        region_verified=True,
+        connect_timeout_seconds=0.5,
+        first_byte_timeout_seconds=1.5,
+        stream_idle_timeout_seconds=3.0,
+        request_deadline_seconds=9.0,
+        latency_prior={"ttfb_ms": 250, "ms_per_output_token": "12.5", "verified": True},
+        reliability_prior=0.995,
+    )
+    await catalogs.alias("fast", deployment)
+
+    catalog = await store.catalog(PROJECT)
+
+    called = catalog.get("fast")
+    assert called is not None
+    assert called.deployment_id == deployment
+    assert called.org_id == ORG
+    assert called.provider_account_id == account
+    assert called.model == "provider-model-1"
+    assert called.base_url == "http://upstream.test/v1"
+    assert called.sealed_credential == b"opaque-credential-bytes"
+    assert called.capabilities.streaming is True
+    assert called.capabilities.developer_role is False
+    assert (called.connect_timeout_seconds, called.first_byte_timeout_seconds) == (0.5, 1.5)
+    assert (called.stream_idle_timeout_seconds, called.request_deadline_seconds) == (3.0, 9.0)
+
+    candidate = catalog.candidates["fast"]
+    assert candidate.enabled is True
+    assert candidate.provider == "mock"
+    assert (candidate.region, candidate.region_verified) == ("eu-west-1", True)
+    assert candidate.capability_version == 1
+    assert candidate.capabilities.context_window == 8192
+    assert candidate.capabilities.max_output_tokens == 1024
+    assert candidate.reliability == 0.995
+    assert candidate.latency is not None
+    assert (candidate.latency.ttfb_ms, candidate.latency.ms_per_output_token) == (
+        250,
+        Decimal("12.5"),
+    )
+    assert candidate.rate_card is None  # no price recorded: never invented
+
+
+async def test_unset_timeouts_inherit_the_operators_defaults(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    account = await catalogs.account("primary")
+    await catalogs.alias("fast", await catalogs.deployment("fast-small", account))
+
+    called = (await store.catalog(PROJECT)).get("fast")
+
+    assert called is not None
+    assert (called.connect_timeout_seconds, called.first_byte_timeout_seconds) == (1.0, 2.0)
+    assert (called.stream_idle_timeout_seconds, called.request_deadline_seconds) == (2.0, 5.0)
+
+
+async def test_the_rate_card_in_force_today_is_the_latest_valid_one(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    account = await catalogs.account("primary")
+    deployment = await catalogs.deployment("fast-small", account)
+    await catalogs.rate(
+        deployment,
+        input_per_million="1.0",
+        output_per_million="2.0",
+        valid_from=TODAY - timedelta(days=90),
+    )
+    await catalogs.rate(
+        deployment,
+        input_per_million="0.5",
+        output_per_million="1.5",
+        valid_from=TODAY - timedelta(days=3),
+        verified=True,
+    )
+    await catalogs.rate(  # takes effect in the future: not yet a price anyone pays
+        deployment,
+        input_per_million="9.0",
+        output_per_million="9.0",
+        valid_from=TODAY + timedelta(days=30),
+    )
+    await catalogs.alias("fast", deployment)
+
+    candidate = (await store.catalog(PROJECT)).candidates["fast"]
+
+    assert candidate.rate_card is not None
+    assert candidate.rate_card.input_per_million == Decimal("0.5")
+    assert candidate.rate_card.output_per_million == Decimal("1.5")
+    assert candidate.rate_card.verified is True
+    assert candidate.rate_card.effective_from == TODAY - timedelta(days=3)
+
+
+async def test_only_the_rate_card_of_the_aliased_deployment_is_used(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    account = await catalogs.account("primary")
+    fast = await catalogs.deployment("fast-small", account)
+    cheap = await catalogs.deployment("cheap-large", account)
+    await catalogs.rate(fast, input_per_million="3", output_per_million="6", valid_from=TODAY)
+    await catalogs.rate(cheap, input_per_million="0.1", output_per_million="0.2", valid_from=TODAY)
+    await catalogs.alias("cheap", cheap)
+
+    catalog = await store.catalog(PROJECT)
+
+    assert set(catalog.candidates) == {"cheap"}
+    rate = catalog.candidates["cheap"].rate_card
+    assert rate is not None
+    assert rate.input_per_million == Decimal("0.1")
+
+
+async def test_an_alias_uses_the_first_usable_deployment_by_priority(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    account = await catalogs.account("primary")
+    broken_account = await catalogs.account("suspended", status="disabled")
+    primary = await catalogs.deployment("primary-model", broken_account)
+    backup = await catalogs.deployment("backup-model", account)
+    spare = await catalogs.deployment("spare-model", account)
+    await catalogs.alias("fast", primary, backup, spare)
+
+    called = (await store.catalog(PROJECT)).get("fast")
+
+    assert called is not None
+    assert called.deployment_id == backup  # the primary's provider account is disabled
+
+
+async def test_an_alias_with_nothing_usable_stays_visible_but_disabled(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    account = await catalogs.account("primary")
+    off = await catalogs.deployment("fast-small", account, enabled=False)
+    await catalogs.alias("fast", off)
+
+    catalog = await store.catalog(PROJECT)
+
+    assert catalog.get("fast") is not None  # so the refusal can name it
+    assert catalog.candidates["fast"].enabled is False
+
+
+async def test_a_provider_that_is_not_active_is_not_routable(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    for status in ("pending", "failed", "disabled"):
+        account = await catalogs.account(f"acct-{status}", status=status)
+        deployment = await catalogs.deployment(f"model-{status}", account)
+        await catalogs.alias(f"alias-{status}", deployment)
+
+    catalog = await store.catalog(PROJECT)
+
+    assert {a: c.enabled for a, c in catalog.candidates.items()} == {
+        "alias-pending": False,
+        "alias-failed": False,
+        "alias-disabled": False,
+    }
+
+
+async def test_an_endpoint_the_operator_no_longer_allows_is_not_routable(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    allowed = await catalogs.account("ok", base_url="http://second.test/v1")
+    removed = await catalogs.account("removed", base_url="http://gone.test/v1")
+    metadata_host = await catalogs.account("metadata", base_url="http://169.254.169.254/latest")
+    await catalogs.alias("ok", await catalogs.deployment("m1", allowed))
+    await catalogs.alias("removed", await catalogs.deployment("m2", removed))
+    await catalogs.alias("metadata", await catalogs.deployment("m3", metadata_host))
+
+    catalog = await store.catalog(PROJECT)
+
+    assert {a: c.enabled for a, c in catalog.candidates.items()} == {
+        "ok": True,
+        "removed": False,
+        "metadata": False,
+    }
+
+
+async def test_https_is_required_when_the_operator_says_so(
+    seed: Seeder, engine: AsyncEngine, catalogs: Catalogs
+) -> None:
+    strict = SqlRoutingStore(
+        engine,
+        CatalogRules(
+            allowed_hosts=RULES.allowed_hosts,
+            require_https=True,
+            connect_timeout_seconds=1.0,
+            first_byte_timeout_seconds=2.0,
+            stream_idle_timeout_seconds=2.0,
+            request_deadline_seconds=5.0,
+        ),
+    )
+    insecure = await catalogs.account("plain", base_url="http://upstream.test/v1")
+    secure = await catalogs.account("tls", base_url="https://upstream.test/v1")
+    await catalogs.alias("plain", await catalogs.deployment("m1", insecure))
+    await catalogs.alias("tls", await catalogs.deployment("m2", secure))
+
+    catalog = await strict.catalog(PROJECT)
+
+    assert catalog.candidates["plain"].enabled is False
+    assert catalog.candidates["tls"].enabled is True
+
+
+async def test_timeouts_that_cannot_work_make_the_deployment_unroutable(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    account = await catalogs.account("primary")
+    impossible = await catalogs.deployment(
+        "bad-timeouts",
+        account,
+        connect_timeout_seconds=5.0,
+        first_byte_timeout_seconds=2.0,
+        request_deadline_seconds=3.0,
+    )
+    await catalogs.alias("fast", impossible)
+
+    catalog = await store.catalog(PROJECT)
+
+    assert catalog.candidates["fast"].enabled is False
+    called = catalog.get("fast")
+    assert called is not None
+    # whatever else, an adapter is never handed a budget that cannot be met
+    assert called.connect_timeout_seconds < called.first_byte_timeout_seconds
+    assert called.first_byte_timeout_seconds <= called.request_deadline_seconds
+
+
+async def test_aliases_that_are_not_active_or_not_approved_are_not_offered(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    account = await catalogs.account("primary")
+    await catalogs.alias("live", await catalogs.deployment("m1", account))
+    await catalogs.alias("retired", await catalogs.deployment("m2", account), status="retired")
+    await catalogs.alias("pending", await catalogs.deployment("m3", account), approval="pending")
+
+    catalog = await store.catalog(PROJECT)
+
+    assert set(catalog.candidates) == {"live"}
+    assert [d.alias for d in catalog.deployments] == ["live"]
+
+
+async def test_the_capability_profile_of_the_current_version_is_used(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs, engine: AsyncEngine
+) -> None:
+    account = await catalogs.account("primary")
+    deployment = await catalogs.deployment(
+        "fast-small",
+        account,
+        capability_version=2,
+        capabilities={"chat": True, "streaming": False},
+        max_output_tokens=256,
+    )
+    async with engine.begin() as c:  # an earlier version of the profile, no longer current
+        await c.execute(
+            sa.insert(capability_profiles).values(
+                deployment_id=deployment,
+                version=1,
+                capabilities={"chat": True, "streaming": True, "stream_usage": True},
+                context_window=1000,
+                max_output_tokens=4096,
+            )
+        )
+    await catalogs.alias("fast", deployment)
+
+    catalog = await store.catalog(PROJECT)
+
+    called = catalog.get("fast")
+    assert called is not None
+    assert called.capabilities.streaming is False
+    candidate = catalog.candidates["fast"]
+    assert candidate.capability_version == 2
+    assert candidate.capabilities.streaming is False
+    assert candidate.capabilities.max_output_tokens == 256
+
+
+async def test_each_project_sees_only_its_own_aliases(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    await seed.project(OTHER_PROJECT)
+    account = await catalogs.account("primary")
+    deployment = await catalogs.deployment("shared-model", account)
+    await catalogs.alias("mine", deployment, project_id=PROJECT)
+    await catalogs.alias("also-mine", deployment, project_id=PROJECT)
+    await catalogs.alias("sibling", deployment, project_id=OTHER_PROJECT)
+
+    mine = await store.catalog(PROJECT)
+    sibling = await store.catalog(OTHER_PROJECT)
+
+    assert {d.alias for d in mine.deployments} == {"mine", "also-mine"}
+    assert {d.alias for d in sibling.deployments} == {"sibling"}
+
+
+async def test_another_organizations_deployment_is_never_reached(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    """Even if a link row pointed across organizations, the join refuses to follow it."""
+    theirs_account = await catalogs.account("theirs", org_id=OTHER_ORG)
+    theirs = await catalogs.deployment("their-model", theirs_account, org_id=OTHER_ORG)
+    mine_account = await catalogs.account("mine")
+    mine = await catalogs.deployment("my-model", mine_account)
+    await catalogs.alias("mine", mine)
+    # A bad row: this project's alias linked to a deployment owned by another organization.
+    await catalogs.alias("smuggled", theirs, org_id=ORG)
+
+    catalog = await store.catalog(PROJECT)
+
+    assert {d.alias for d in catalog.deployments} == {"mine"}
+    assert all(d.org_id == ORG for d in catalog.deployments)
+
+
+async def test_the_snapshot_carries_the_catalog(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    account = await catalogs.account("primary")
+    await catalogs.alias("fast", await catalogs.deployment("fast-small", account))
+    await seed.policy("balanced", default=True)
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.catalog.get("fast") is not None
+    assert snapshot.served is not None
+
+
+async def test_a_change_to_the_catalog_is_seen_by_the_next_request(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs, engine: AsyncEngine
+) -> None:
+    account = await catalogs.account("primary")
+    deployment = await catalogs.deployment("fast-small", account)
+    await catalogs.alias("fast", deployment)
+
+    before = await store.catalog(PROJECT)
+    async with engine.begin() as c:
+        await c.execute(
+            sa.update(deployments).where(deployments.c.id == deployment).values(enabled=False)
+        )
+        await c.execute(
+            sa.update(provider_accounts)
+            .where(provider_accounts.c.id == account)
+            .values(secret_sealed=b"rotated")
+        )
+    after = await store.catalog(PROJECT)
+
+    assert before.candidates["fast"].enabled is True
+    assert after.candidates["fast"].enabled is False
+    called = after.get("fast")
+    assert called is not None
+    assert called.sealed_credential == b"rotated"
 
 
 # --- readiness ------------------------------------------------------------------------------------
@@ -417,9 +960,9 @@ async def test_no_evidence_is_an_empty_snapshot_not_an_error(
 async def test_ping_needs_the_routing_tables(tmp_path: Path) -> None:
     bare = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'bare.sqlite').as_posix()}")
     try:
-        assert await SqlRoutingStore(bare).ping() is False  # not migrated
+        assert await SqlRoutingStore(bare, RULES).ping() is False  # not migrated
         async with bare.begin() as connection:
             await connection.run_sync(metadata.create_all)
-        assert await SqlRoutingStore(bare).ping() is True
+        assert await SqlRoutingStore(bare, RULES).ping() is True
     finally:
         await bare.dispose()

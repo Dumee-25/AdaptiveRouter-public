@@ -1,15 +1,20 @@
-# Gateway API (Phase 2)
+# Gateway API (Phase 3)
 
 An OpenAI-compatible Chat Completions endpoint for a documented subset. This is
 the contract as built; the machine-readable version is
 [`packages/schemas/openapi/gateway.openapi.json`](../../packages/schemas/openapi/gateway.openapi.json).
 Locally the gateway listens on `http://127.0.0.1:18080`.
 
+> **What a key reaches.** A virtual key belongs to one project of one organization.
+> Everything below (the model aliases, the task classes, the routing policy, the
+> provider credentials used) is **that project's**, configured in the console or the
+> [control API](control-api.md); another organization's models and credentials are
+> not reachable by any request.
+>
 > **What routing means today.** `tenax/auto` and `tenax/<task-class>` are routed
 > by AdaptiveRouter under the project's routing policy: hard constraints first,
 > then the policy's strategy among what remains. There is **one attempt**: when
 > the chosen deployment fails the request fails, because failover is Phase 4.
-> Phase 2 is for one seeded project and is not safe to expose to other tenants.
 > See [Routing](#routing).
 
 ## Authentication
@@ -20,12 +25,17 @@ Every `/v1` request needs a virtual key:
 Authorization: Bearer tx_test_...
 ```
 
-Missing, malformed, unknown, revoked and expired keys all return the same
-`401 UNAUTHORIZED` (with `WWW-Authenticate: Bearer`), so a response never
-confirms a key once existed. A key that may not call inference, or one whose
-organization is suspended, gets `403 FORBIDDEN`. The development seed registers
-the placeholder key in [`.env.example`](../../.env.example). The client's key is
-never forwarded to an upstream.
+Keys are created in the console (*Connect > API keys*) or with
+`POST /api/v1/projects/{id}/keys`, shown once, optionally given an expiry, rotated
+(the old one keeps working for a chosen grace period) and revoked. A revoked or
+expired key stops working on the next request. Missing, malformed, unknown,
+revoked and expired keys all return the same `401 UNAUTHORIZED` (with
+`WWW-Authenticate: Bearer`), so a response never confirms a key once existed. A key
+that may not call inference, or one whose organization is suspended, gets
+`403 FORBIDDEN`. The development seed registers the placeholder key in
+[`.env.example`](../../.env.example). The client's key is never forwarded to an
+upstream: the gateway authenticates to the provider with that organization's own
+stored credential.
 
 ## `POST /v1/chat/completions`
 
@@ -67,7 +77,7 @@ developer role refuses a request that needs it before anything is sent upstream.
 |---|---|
 | `tenax/auto` | Let Tenax choose under the policy in force. Task class `general` unless the header sets one |
 | `tenax/<task-class>` | Same, with the class in the name, e.g. `tenax/classify`. The class must be on the project's whitelist (`GET /v1/models` lists them) |
-| an explicit alias | Restrict the request to that alias' deployment. The policy's hard constraints still apply to it |
+| an explicit alias | An alias mapped in the key's project (`GET /v1/models` lists them). Restricts the request to that alias' deployment. The policy's hard constraints still apply to it |
 
 An unknown task class is `404 UNKNOWN_MODEL_ALIAS`; it never falls back to
 `general` (ADR 0013).
@@ -146,13 +156,13 @@ One envelope everywhere. `request_id` matches the `x-tenax-request-id` header.
 | `INVALID_REQUEST` | 413 | no | The body is larger than `MAX_REQUEST_BODY_BYTES` |
 | `INVALID_REQUEST` | 404 / 405 | no | No such endpoint, or the wrong method |
 | `UNSUPPORTED_FEATURE` | 400 | no | A field, header or value outside the subset, or a capability the deployment lacks |
-| `UNKNOWN_MODEL_ALIAS` | 404 | no | `model` is not `tenax/auto`, a whitelisted `tenax/<class>`, or a catalog alias |
+| `UNKNOWN_MODEL_ALIAS` | 404 | no | `model` is not `tenax/auto`, a whitelisted `tenax/<class>`, or an alias mapped in the key's project. Another project's alias is indistinguishable from one that does not exist |
 | `POLICY_NOT_FOUND` | 404 | no | `x-tenax-policy` names a policy with no active version, or the project has no default policy |
 | `NO_ELIGIBLE_DEPLOYMENT` | 422 | no | The request is valid but no permitted deployment can serve it under the policy in force. The message lists why each candidate was excluded |
 | `UPSTREAM_REJECTED` | 502 | no | The upstream returned a 4xx, or a body that is not a valid completion |
 | `UPSTREAM_UNAVAILABLE` | 503 | yes | The upstream could not be reached, or answered 429 or 5xx (`Retry-After` passed on when given) |
 | `UPSTREAM_TIMEOUT` | 504 | yes | The upstream did not answer within its first-byte timeout or the request deadline |
-| `INTERNAL_ERROR` | 500 | no | An unexpected gateway error, or a stored policy that cannot be read as a policy |
+| `INTERNAL_ERROR` | 500 | no | An unexpected gateway error, a stored policy that cannot be read as a policy, or a provider credential that cannot be opened ("The provider credential could not be used": replace it in the console). Nothing is sent upstream |
 | `INTERNAL_ERROR` | 503 | yes | Keys or routing state could not be read (the database is unreachable); the request fails closed |
 | `STREAM_INTERRUPTED` | n/a | no | In-stream only: the stream failed after it began |
 
@@ -210,7 +220,9 @@ served route; the difference is an **estimate**, not a measured saving.
 
 The aliases this key may use, in the OpenAI list shape, each with its declared
 capabilities. `tenax/auto`, `tenax/general`, one `tenax/<class>` per whitelisted
-class, and every catalog alias. It does not reveal upstream addresses or models.
+class, and every alias of the key's project (including one whose deployment is not
+usable right now: that is reported when it is requested). It does not reveal upstream
+addresses or models.
 
 The capabilities of the routed names (`tenax/auto`, `tenax/<class>`) are what
 *some* routable deployment supports, because the router chooses per request. A
@@ -230,3 +242,12 @@ returns `200`, or `503` when the gateway cannot authenticate or route requests
 Readiness deliberately does **not** depend on provider health: an outage of one
 upstream is handled per request, and taking the whole gateway out of rotation
 for it would make the outage worse.
+
+## Not part of this API
+
+`/internal/v1/*` exists only when `INTERNAL_API_TOKEN` is set. It lets the control API ask
+the gateway, the one service that can open a provider credential, to verify a provider
+account, and it answers in a fixed vocabulary that never includes the provider's reply. It
+is authenticated with that token, is not in the OpenAPI document and is not for
+applications. It shares the gateway's port, so keep that port's `/internal` path off the
+public network ([ADR 0020](../adr/0020-verification-and-multitenancy-in-the-gateway.md)).

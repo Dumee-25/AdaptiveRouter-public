@@ -1,4 +1,9 @@
-"""Operate routing policies from a terminal, until the management API exists (Phase 3).
+"""Operate routing policies from a terminal, with direct access to the database.
+
+This is an operator's tool. People manage policies through the console and the
+role-checked API (``/api/v1/projects/{id}/policies``), which run the same
+functions and write the same audit events; the CLI is for the machine that can
+reach the database, with no sign-in and no role check.
 
     python -m app.policy_cli list
     python -m app.policy_cli validate FILE
@@ -10,8 +15,8 @@
     python -m app.policy_cli shadow --clear
 
 Each command acts on one project (``--project``, or the only one there is).
-Policies are checked against the gateway's catalog when ``DEPLOYMENTS_FILE`` is
-set, and every change is recorded in the audit log under ``--actor``.
+Policies are checked against that project's aliases and quality evidence, and
+every change is recorded in the audit log under ``--actor``.
 
 Publishing never changes what is served: a version only takes effect when it
 is activated, and rolling back is activating an earlier one.
@@ -165,11 +170,9 @@ def _list(session: Session, project: Project) -> int:
     return 0
 
 
-def _validate(
-    session: Session, project: Project, path: str, facts: policies.CatalogFacts | None
-) -> int:
+def _validate(session: Session, project: Project, path: str) -> int:
     document = _load_document(path)
-    context = policies.build_context(session, project=project, document=document, facts=facts)
+    context = policies.build_context(session, project=project, document=document)
     parsed, report = parse_and_validate(document, context)
     _print_issues(report)
     if parsed is None or not report.ok:
@@ -185,10 +188,9 @@ def _publish(
     path: str,
     activate: bool,
     actor: str,
-    facts: policies.CatalogFacts | None,
 ) -> int:
     document = _load_document(path)
-    context = policies.build_context(session, project=project, document=document, facts=facts)
+    context = policies.build_context(session, project=project, document=document)
     try:
         result = policies.publish_policy(
             session, project=project, document=document, published_by=actor, context=context
@@ -231,12 +233,9 @@ def run(
     )
     actor = args.actor or _default_actor()
     try:
-        facts: policies.CatalogFacts | None = None
-        if settings.deployments_file is not None:
-            facts = policies.read_catalog_facts(policies.load_catalog(settings.deployments_file))
         with Session(db_engine) as session, session.begin():
             project = _project(session, args.project)
-            return _dispatch(args, session, project, actor, facts)
+            return _dispatch(args, session, project, actor)
     except (CliError, policies.PolicyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -250,15 +249,14 @@ def _dispatch(
     session: Session,
     project: Project,
     actor: str,
-    facts: policies.CatalogFacts | None,
 ) -> int:
     match args.command:
         case "list":
             return _list(session, project)
         case "validate":
-            return _validate(session, project, args.file, facts)
+            return _validate(session, project, args.file)
         case "publish":
-            return _publish(session, project, args.file, args.activate, actor, facts)
+            return _publish(session, project, args.file, args.activate, actor)
         case "activate":
             version = policies.activate_version(
                 session, project=project, policy_name=args.policy, version=args.version, actor=actor

@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Suspense } from "react";
 import { connection } from "next/server";
 
@@ -33,11 +34,19 @@ export default function Home() {
 
       <p className="lede">
         Tenax sits between an application and its AI model providers and routes
-        each request to an eligible model under policy. In this build the
-        gateway authenticates virtual keys and relays chat requests, streamed or
-        not, to one configured upstream, and the control API owns the database
-        schema. Choosing among models, Insights, Lab and Connect arrive in later
-        phases.
+        each request to an eligible model under policy. In this build, Connect
+        (providers, credentials, models and API keys) and routing policies are
+        managed in the console, and the gateway routes requests among each
+        project&apos;s own models. Insights and Lab arrive in later phases.
+      </p>
+
+      <p className="btn-row">
+        <Link href="/console" className="btn btn-primary">
+          Open the console
+        </Link>
+        <Link href="/signup" className="btn btn-secondary">
+          Create an account
+        </Link>
       </p>
 
       <section aria-labelledby="status-heading">

@@ -14,8 +14,8 @@ from uuid import UUID
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from tenax_security.virtual_keys import hash_key, is_valid_key_format
 
-from app.auth.keys import hash_key, is_valid_key_format
 from app.auth.store import KeyRecord, KeyStore
 from app.errors import ErrorCode, GatewayError
 
@@ -92,4 +92,7 @@ async def authenticate(
             retryable=True,
         ) from exc
 
-    return check_key(record, now=datetime.now(UTC))
+    context = check_key(record, now=datetime.now(UTC))
+    # For the key list's "last used". Never waits, never fails the request.
+    request.app.state.recorder.note_key_use(context.key_id)
+    return context

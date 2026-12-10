@@ -453,7 +453,7 @@
     }
   },
   "info": {
-    "description": "Tenax data plane: an OpenAI-compatible Chat Completions endpoint. **Phase 2 build:** authenticated, non-streaming and SSE. `tenax/auto` and `tenax/<task-class>` are routed by AdaptiveRouter under the project's policy (or the one named in `x-tenax-policy`); there is one attempt and no failover yet (Phase 4).",
+    "description": "Tenax data plane: an OpenAI-compatible Chat Completions endpoint. **Phase 3 build:** authenticated, non-streaming and SSE. `tenax/auto` and `tenax/<task-class>` are routed by AdaptiveRouter under the project's policy (or the one named in `x-tenax-policy`), among the model aliases of the key's own project, which are configured in the control plane; there is one attempt and no failover yet (Phase 4).",
     "title": "Tenax Gateway",
     "version": "0.3.0"
   },
