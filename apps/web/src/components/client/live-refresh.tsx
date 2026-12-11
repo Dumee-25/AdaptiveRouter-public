@@ -28,14 +28,14 @@ export function LiveRefresh({
   }, [router, intervalSeconds, paused]);
 
   return (
-    <div className="live" role="status">
+    // Not a live region: announcing every refresh would talk over the page.
+    <div className="live">
       <span aria-hidden="true">{paused ? "⏸" : "●"}</span>{" "}
       {paused ? "Paused" : `Refreshing every ${intervalSeconds} s`} · read{" "}
       {readAt}
       <button
         type="button"
         className="btn btn-quiet btn-small"
-        aria-pressed={paused}
         onClick={() => setPaused((value) => !value)}
       >
         {paused ? "Resume" : "Pause"}
