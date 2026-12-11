@@ -74,7 +74,8 @@ def _content(events: list[str]) -> str:
     return "".join(parts)
 
 
-def resilience_checks(ctx: Context, register: Register) -> None:
+def resilience_checks(ctx: Context, register: Register) -> World:
+    """Run the Phase 4 checks; return what they recorded (the failover request), for later."""
     world = World()
     expect = ctx.expect
     chat = f"{ctx.gateway}/v1/chat/completions"
@@ -398,3 +399,4 @@ def resilience_checks(ctx: Context, register: Register) -> None:
         "without Redis, governed requests are refused, not served unlimited",
         without_redis_governed_requests_are_refused_not_unlimited,
     )
+    return world
