@@ -18,6 +18,10 @@ two organizations configure and use providers without reaching each other's.
 Phase 4 adds resilience and governed spend (``smoke_resilience.py``): a native
 Anthropic-style provider, fallback before the first byte, circuit breakers, key
 limits, budgets under concurrent requests, metering, and a Redis outage.
+
+Phase 5 adds Insights (``smoke_insights.py``): what the control API and the
+console show about that traffic is read back and compared with the rows in
+PostgreSQL, as each organization and role.
 Standard library only; run it through ``tasks.py smoke``.
 
 Checks use ``expect`` rather than ``assert`` so they still run under
@@ -41,6 +45,8 @@ from typing import Any
 
 from smoke_connect import Context as ConnectContext
 from smoke_connect import connect_checks
+from smoke_insights import Context as InsightsContext
+from smoke_insights import insights_checks
 from smoke_resilience import Context as ResilienceContext
 from smoke_resilience import resilience_checks
 
@@ -820,7 +826,7 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
     # upstream accepts two provider keys so each organization can have a different one.
     accepted = service_environment("mock-llm")["MOCK_ACCEPTED_API_KEYS"].split(",")
     expect(len(accepted) >= 2, "mock-llm should accept a second provider key")
-    connect_checks(
+    people = connect_checks(
         ConnectContext(
             web=web,
             control_api=control_api,
@@ -843,7 +849,7 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
     def service(action: str, name: str) -> bool:
         return compose(action, name, capture=True).returncode == 0
 
-    resilience_checks(
+    traffic = resilience_checks(
         ResilienceContext(
             control_api=control_api,
             gateway=gateway,
@@ -856,6 +862,14 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
             sql=sql,
             service=service,
         ),
+        results.check,
+    )
+
+    # --- Phase 5: Insights, read back against the rows ------------------------------------
+    insights_checks(
+        InsightsContext(web=web, control_api=control_api, expect=expect, sql=sql),
+        people,
+        traffic,
         results.check,
     )
     results.check("the official OpenAI SDK works against the gateway", official_sdk)

@@ -32,11 +32,11 @@ A phase is done only when its listed checks have been **run** and pass.
 | Phase | Scope |
 |---|---|
 | 0 | Repository and contracts. **Done.** |
-| 1 | Gateway hot path: project-bound virtual keys, validation, `tenax/auto` and `tenax/<task-class>`, provider contract, mock + local OpenAI-compatible provider, sync proxy, SSE relay, structured errors, cancellation. **Done** (on branch `phase-1-gateway-hot-path` until merged). |
-| 2 | AdaptiveRouter v1 against one seeded org/project: hard constraints, fixed/priority/cheapest/latency/weighted, policy versions, explanations with decision margin, output-token rule, quality gate (seeded results), observe mode. **Done** (on branch `phase-2-adaptive-router` until merged). |
-| 3 | Connect and multitenancy: orgs/projects/RBAC, sealed credentials, managed deployment catalog and aliases, provider verification, key and policy UI. **Done** (on branch `phase-3-connect-multitenancy` until merged). |
-| 4 | Resilience and governed spend: second native provider, retries, fallback, circuit breakers, rate limits, budgets/reservations. **Done** (on branch `phase-4-resilience-governed-spend` until merged). |
-| 5 | Insights dashboard on real persisted data |
+| 1 | Gateway hot path: project-bound virtual keys, validation, `tenax/auto` and `tenax/<task-class>`, provider contract, mock + local OpenAI-compatible provider, sync proxy, SSE relay, structured errors, cancellation. **Done.** |
+| 2 | AdaptiveRouter v1 against one seeded org/project: hard constraints, fixed/priority/cheapest/latency/weighted, policy versions, explanations with decision margin, output-token rule, quality gate (seeded results), observe mode. **Done.** |
+| 3 | Connect and multitenancy: orgs/projects/RBAC, sealed credentials, managed deployment catalog and aliases, provider verification, key and policy UI. **Done.** |
+| 4 | Resilience and governed spend: second native provider, retries, fallback, circuit breakers, rate limits, budgets/reservations. **Done.** |
+| 5 | Insights dashboard on real persisted data: request history, cost by project and model, latency and error charts, traces with the attempt waterfall, decision explanations, observe-mode comparison, alerts. **Done.** |
 | 6 | Lab: playground, benchmarks, baselines, quality-gate evaluation runs |
 | 7 | Hardening and pilot readiness |
 | 8 | Adaptive quality optimisation (optional) |
@@ -82,8 +82,8 @@ a third party and must not be used for tests; do not make paid API calls.
 
 ```text
 services/gateway/      FastAPI data plane (package `app`)
-services/control_api/  FastAPI control plane: identity, Connect, policies, keys, audit,
-                       Alembic, dev seed (package `app`)
+services/control_api/  FastAPI control plane: identity, Connect, policies, keys, budgets,
+                       audit, Insights, Alembic, dev seed (package `app`)
 services/mock_llm/     deterministic upstream with a scenario registry
 apps/web/              Next.js console (server-rendered; the browser never calls a backend)
 packages/adaptive_router/  pure routing engine + policy schema (package `adaptive_router`)
@@ -188,6 +188,14 @@ is an allowlist). Create directories and files only when something uses them.
 - A new or changed endpoint needs tests for success, the role boundary and the
   cross-tenant case; regenerate the baselines (`tasks.py openapi`) and update
   `docs/api/control-api.md`.
+- Insights (`app/insights/`, ADR 0028) is SQL over the gateway's ledger at read time:
+  no rollup, cache or copy, and no write. Every query starts from the organization (and
+  project) the caller may see, and names are looked up within that organization. Spend
+  is always split into `calculated_usd` and `upper_bound_usd` (uncertain), latency is
+  exact nearest-rank with its sample count, and estimates are labelled `estimated`. A
+  missing decision is reported, never hidden. `insights.read`, `spend.read` and
+  `traces.read` decide what a role sees; omit spend (`null`) rather than refuse a view.
+  The smoke test compares every view with the same query in PostgreSQL; keep it so.
 
 **Database**
 - Schema changes are Alembic revisions in `services/control_api/migrations`.
@@ -229,6 +237,12 @@ is an allowlist). Create directories and files only when something uses them.
 - No fabricated data, sample charts or placeholder numbers. Empty states say
   "no data". No link or button that does not work.
 - State is conveyed by text and symbol, never colour alone.
+- Charts (`components/insights-charts.tsx`) are server-rendered SVG/HTML from the API's
+  answer, with a legend for two or more series, a table of the same numbers, and the
+  `--viz-*` colours in `console.css` (validated against both themes); text never takes a
+  series colour. Spend that includes an upper bound is shown with `≤` and called
+  uncertain; observe-mode differences are called estimates, never savings. Refresh is
+  `router.refresh()` on an interval the reader can pause (`LiveRefresh`).
 
 **Docker and ops**
 - Pin base images to patch versions. Publish ports on `127.0.0.1` only. Every

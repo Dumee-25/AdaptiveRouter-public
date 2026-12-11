@@ -9,7 +9,7 @@ reliability, and records why it chose, so the decision can be inspected later.
 Tenax is **not** a warehouse, ERP or business-operations system. The full
 specification is [`SPEC.md`](SPEC.md) (v2.1).
 
-> **Status: Phase 4, resilience and governed spend.** Organizations sign in to a
+> **Status: Phase 5, Tenax Insights.** Organizations sign in to a
 > console, bring their own provider credentials (stored sealed: only the gateway
 > can open them), declare their models, map their project's aliases, publish
 > versioned routing policies and issue API keys. The gateway routes each key's
@@ -18,8 +18,12 @@ specification is [`SPEC.md`](SPEC.md) (v2.1).
 > byte it retries or falls back, across providers (an OpenAI-compatible and a native
 > Anthropic adapter); circuit breakers, key rate limits and deployment concurrency hold
 > across instances; project budgets are reserved atomically before any call; and every
-> request and attempt is recorded with its cost. See [The console](#the-console),
-> [Routing](#routing), [Resilience and spend](#resilience-and-spend) and
+> request and attempt is recorded with its cost. The console's Insights pages read those
+> records back: traffic, latency and errors, cost by project and model (calculated cost and
+> upper-bound cost kept apart), request history with each request's attempt waterfall and
+> routing explanation, and the observe-mode comparison, every number computed from the
+> stored rows. See [The console](#the-console), [Routing](#routing),
+> [Resilience and spend](#resilience-and-spend), [Insights](#insights) and
 > [Current limitations](#current-limitations).
 
 ## Prerequisites
@@ -51,7 +55,7 @@ or, directly, `docker compose up --build`. All published ports are bound to
 | control-api | http://127.0.0.1:18081 | The management API (`/api/v1`) and health endpoints |
 | mock-llm | http://127.0.0.1:18090 | Deterministic upstream |
 | postgres | 127.0.0.1:15432 | User, password and database `tenax` (see `.env.example`) |
-| redis | 127.0.0.1:16379 | Running, not used yet |
+| redis | 127.0.0.1:16379 | Key limits, concurrency and circuit breakers (no spend, no persistence) |
 
 The host ports are offset from the usual 3000/8080/5432 so they do not collide
 with a local Postgres or dev server; override them in `.env`
@@ -192,6 +196,22 @@ cap, and projects daily and monthly budgets (console: **API keys**, **Deployment
 **Budgets**). Operating them, and the Redis-outage and budget-reconciliation runbooks:
 [`docs/operations/resilience-and-spend.md`](docs/operations/resilience-and-spend.md).
 
+### Insights
+
+After a few requests, the console's **Overview** leads with the last 24 hours. **Insights →
+Traffic and latency** charts requests by outcome and p50/p95 duration per hour, with
+reliability per deployment; **Spend → Usage and cost** breaks spend and tokens down by
+project, deployment, provider, task class, key or day; **Insights → Decision Explorer**
+lists every governed request and opens one as a trace: the attempt waterfall (for the
+request above: `mock-503` failed, `mock-claude-overloaded` failed, `mock-claude`
+succeeded), each attempt's usage and cost with its rate card, the budget hold, and the
+routing decision with its candidates and margin. **Insights → Observe mode** compares
+what each request's policy chose with what the shadow policy would have chosen. Spend charged at an upper bound
+(no usage reported) is marked `≤` and called uncertain; observe-mode cost differences are
+labelled estimates, not savings. Pages refresh themselves (pause with **Pause**), and every
+chart has a table. Reading and checking the numbers:
+[`docs/operations/insights.md`](docs/operations/insights.md).
+
 ### A real local model
 
 If Ollama is running on this machine, the seeded `local` alias reaches it through
@@ -222,7 +242,7 @@ uv run scripts/tasks.py <task>
 | `up` | Build and start the Compose stack, wait until every health check passes |
 | `down` | Stop the stack (`--volumes` deletes the database volume) |
 | `migrate` | Apply Alembic migrations (starts Postgres if it is not running) |
-| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, routing (three workloads, a refusal, a policy change, observe mode, decision records read back from PostgreSQL), credentials sent to the provider, then Phase 3: two people each set up an organization (sign-in, provider verified through the gateway, model, policy, key), routed calls use the right credential, nothing crosses between them, roles are enforced, secrets are stored sealed and never shown; then Phase 4: the native Anthropic adapter, fallback across providers before the first byte (streamed and not), every attempt recorded with its cost, a circuit opening, key rate and concurrency limits, budget settlement and refusal, concurrent requests against a budget in PostgreSQL, and a Redis outage failing closed; and the official SDK (`--down` tears it down afterwards; `--local-llm` also calls a real local model). It reuses a running stack and its data: run `down --volumes` first for a clean run |
+| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, routing (three workloads, a refusal, a policy change, observe mode, decision records read back from PostgreSQL), credentials sent to the provider, then Phase 3: two people each set up an organization (sign-in, provider verified through the gateway, model, policy, key), routed calls use the right credential, nothing crosses between them, roles are enforced, secrets are stored sealed and never shown; then Phase 4: the native Anthropic adapter, fallback across providers before the first byte (streamed and not), every attempt recorded with its cost, a circuit opening, key rate and concurrency limits, budget settlement and refusal, concurrent requests against a budget in PostgreSQL, and a Redis outage failing closed; then Phase 5: every Insights view read back as each organization and role and compared with the same query in PostgreSQL (counts, spend split into calculated and upper bound, exact percentiles, the failover request's attempt waterfall, cost and decision, observe mode), no cross-tenant reads, and the console's Insights pages; and the official SDK (`--down` tears it down afterwards; `--local-llm` also calls a real local model). It reuses a running stack and its data: run `down --volumes` first for a clean run |
 | `lint` | ruff check and ESLint |
 | `format` | ruff format and Prettier; `--check` changes nothing |
 | `typecheck` | mypy (strict) and `tsc` |
@@ -263,7 +283,7 @@ scripts/                 task runner, smoke test, SDK check
 services/
   gateway/               FastAPI data plane: auth, aliases, routing, providers, execution
   control_api/           FastAPI control plane: sign-in and roles, Connect, policies,
-                         keys, audit; SQLAlchemy, Alembic, dev seed
+                         keys, budgets, audit, Insights; SQLAlchemy, Alembic, dev seed
   mock_llm/              deterministic upstream with failure and stream fixtures
 apps/web/                Next.js console (server-rendered; the browser never calls a backend)
 packages/
@@ -285,6 +305,7 @@ docs/                    architecture, ADRs, API and operations notes
 - [`docs/operations/credentials.md`](docs/operations/credentials.md): how provider credentials are protected, key setup and rotation, incidents
 - [`docs/operations/routing-policies.md`](docs/operations/routing-policies.md): policies, evidence, observe mode
 - [`docs/operations/resilience-and-spend.md`](docs/operations/resilience-and-spend.md): retries, fallback, limits, budgets, circuit breakers, runbooks
+- [`docs/operations/insights.md`](docs/operations/insights.md): reading traffic, cost and traces; alerts; checking a number in SQL
 - [`docs/operations/environment.md`](docs/operations/environment.md): environment variables, and what to change outside development
 
 ## Current limitations
@@ -316,10 +337,12 @@ docs/                    architecture, ADRs, API and operations notes
   an existing account, so hosted use needs sign-up on while the first accounts are
   made), password reset, e-mail verification, SSO or MFA. Account lockout is per
   account; there is no per-IP rate limiting of sign-in.
-- **Recorded, not yet shown.** Every request, attempt, usage and cost is stored (never
-  content), but apart from a budget's current period the console shows configuration,
-  not traffic: Insights is Phase 5, so attempts and decisions are read from the
-  database. There are no Prometheus metrics yet.
+- **Insights shows governed requests only, read live.** A request refused before routing
+  (a bad key, a malformed body, a key's own limit) has no record, so it is in the gateway's
+  log but not in Insights. Views are computed from the rows on every read (no rollups),
+  which is exact and fast at pilot volume; a 31-day window of heavy traffic reads every
+  request in it. Alerts are shown, not sent, and there are no exports and no Prometheus
+  metrics (ADR 0029).
 - **`Idempotency-Key` and a client `x-tenax-request-id` are ignored.**
 - **Text only.** No tools, `response_format`, images or other parameters outside
   the documented subset.

@@ -303,6 +303,11 @@ table.data th.num {
   font-variant-numeric: tabular-nums;
 }
 
+/* An amount or a duration is read as one thing: never break "≤ $0.0004" in two. */
+table.data td.num {
+  white-space: nowrap;
+}
+
 .row-sub {
   display: block;
   margin-top: 0.15rem;
@@ -936,4 +941,349 @@ pre.diff {
 
 .page-error {
   max-width: 40rem;
+}
+
+/* --- Insights ---------------------------------------------------------------
+ * Chart marks use a validated two-slot categorical pair (blue, orange) and the
+ * status steps (good, critical) on the console's own surfaces; identity is also
+ * carried by legend text and symbols, and every chart has a table beside it.
+ */
+:root {
+  --viz-series-1: #338ced;
+  --viz-series-2: #e76624;
+  --viz-good: #0aac23;
+  --viz-critical: #dc3c3d;
+  --viz-warning: #fbb315;
+  --viz-neutral: #6b7a88;
+  --viz-grid: #263442;
+  --viz-axis: #475766;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --viz-series-1: #257de0;
+    --viz-series-2: #f47230;
+    --viz-neutral: #a3afb9;
+    --viz-grid: #e5ebf0;
+    --viz-axis: #c2ccd4;
+  }
+}
+
+.insights-filters {
+  margin-bottom: 0.5rem;
+}
+
+.window-note,
+.provenance {
+  margin: 0.25rem 0 1rem;
+  font-size: 0.8125rem;
+}
+
+.provenance {
+  color: var(--text-muted);
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--border);
+}
+
+.live {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.25rem;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
+  gap: 0.75rem;
+  margin: 0 0 0.75rem;
+}
+
+.tile {
+  padding: 0.75rem 0.9rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.tile-label {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+.tile-value {
+  margin: 0.2rem 0 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tile-note {
+  margin: 0.25rem 0 0;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.alerts {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.alerts li {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.alert-message {
+  margin: 0;
+}
+
+.chart {
+  margin: 0 0 1rem;
+}
+
+.chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.chart .axis text {
+  fill: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart .grid {
+  stroke: var(--viz-grid);
+  stroke-width: 1;
+}
+
+.chart .baseline {
+  stroke: var(--viz-axis);
+  stroke-width: 1;
+}
+
+.chart .hit {
+  fill: transparent;
+}
+
+.chart g:hover > .hit,
+.chart .hit:hover {
+  fill: var(--surface-2);
+  fill-opacity: 0.5;
+}
+
+.chart .line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.chart .dot {
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+[data-series="series-1"] {
+  --viz-color: var(--viz-series-1);
+}
+[data-series="series-2"] {
+  --viz-color: var(--viz-series-2);
+}
+[data-series="good"] {
+  --viz-color: var(--viz-good);
+}
+[data-series="critical"] {
+  --viz-color: var(--viz-critical);
+}
+[data-series="neutral"] {
+  --viz-color: var(--viz-neutral);
+}
+
+.chart .mark,
+.chart .dot {
+  fill: var(--viz-color);
+}
+
+.chart .line {
+  stroke: var(--viz-color);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+  margin: 0 0 0.4rem;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  list-style: none;
+}
+
+.legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.legend-key {
+  display: inline-block;
+  background: var(--viz-color);
+}
+
+.legend-key[data-mark="box"] {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 2px;
+}
+
+.legend-key[data-mark="line"] {
+  width: 1rem;
+  height: 2px;
+}
+
+.hbars {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.hbars li {
+  display: grid;
+  grid-template-columns: minmax(8rem, 14rem) 1fr auto;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.hbar-label {
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.hbar-track {
+  display: flex;
+  gap: 2px;
+  height: 14px;
+}
+
+.hbar-seg {
+  display: block;
+  height: 100%;
+  min-width: 1px;
+  background: var(--viz-color);
+}
+
+.hbar-seg[data-end="true"] {
+  border-radius: 0 4px 4px 0;
+}
+
+.hbar-value {
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.table-toggle {
+  margin-top: 0.5rem;
+}
+
+.table-toggle summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+}
+
+.table-toggle .table-wrap {
+  margin-top: 0.5rem;
+}
+
+.subhead {
+  margin: 1.25rem 0 0.25rem;
+  font-size: 0.95rem;
+}
+
+.waterfall {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.waterfall li {
+  display: grid;
+  grid-template-columns: minmax(10rem, 16rem) 1fr 5.5rem;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.waterfall-label {
+  font-size: 0.875rem;
+}
+
+.waterfall-track {
+  position: relative;
+  height: 14px;
+  background: var(--surface-2);
+  border-radius: 2px;
+}
+
+.waterfall-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 0 4px 4px 0;
+  background: var(--viz-neutral);
+}
+
+.waterfall-bar[data-outcome="succeeded"] {
+  background: var(--viz-good);
+}
+
+.waterfall-bar[data-outcome="failed"] {
+  background: var(--viz-critical);
+}
+
+.waterfall-bar[data-outcome="interrupted"] {
+  background: var(--viz-warning);
+}
+
+.waterfall-skip {
+  position: absolute;
+  top: -3px;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  line-height: 1;
+}
+
+.waterfall-time {
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+@media (forced-colors: active) {
+  .chart .mark,
+  .chart .dot,
+  .legend-key,
+  .hbar-seg,
+  .waterfall-bar {
+    forced-color-adjust: none;
+  }
 }

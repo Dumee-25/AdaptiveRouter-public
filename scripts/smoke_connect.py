@@ -146,7 +146,8 @@ def _text_of(html: str) -> str:
     return re.sub(r"\s+", " ", html)
 
 
-def connect_checks(ctx: Context, register: Register) -> None:
+def connect_checks(ctx: Context, register: Register) -> World:
+    """Run the Phase 3 checks; return the people and ids they set up, for later phases."""
     world = World()
     expect = ctx.expect
 
@@ -906,3 +907,4 @@ def connect_checks(ctx: Context, register: Register) -> None:
         "a stored credential copied to another organization's account does not open",
         a_credential_copied_to_another_row_does_not_open,
     )
+    return world

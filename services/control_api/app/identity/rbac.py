@@ -44,6 +44,12 @@ class Permission(StrEnum):
     BUDGETS_READ = "budgets.read"
     BUDGETS_MANAGE = "budgets.manage"
     LIMITS_MANAGE = "limits.manage"
+    # Phase 5: Insights. Traffic, latency and reliability aggregates; spend (cost and
+    # tokens); and per-request traces (decision, attempts, cost). A trace names the
+    # key that made the request only to those who also hold keys.read.
+    INSIGHTS_READ = "insights.read"
+    SPEND_READ = "spend.read"
+    TRACES_READ = "traces.read"
 
 
 _P = Permission
@@ -68,13 +74,28 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
             _P.POLICIES_READ,
             _P.POLICIES_VALIDATE,
             _P.BUDGETS_READ,
+            _P.INSIGHTS_READ,
+            _P.SPEND_READ,
+            _P.TRACES_READ,
         }
     ),
-    # Reads spend, so budgets too; changes nothing.
+    # Reads spend, performance and traces, so budgets too; changes nothing. Without
+    # keys.read a trace does not say which key made the request ("limited sensitive
+    # trace metadata", SPEC.md 13.1).
     Role.ANALYST: frozenset(
-        {_P.ORG_READ, _P.PROJECTS_READ, _P.DEPLOYMENTS_READ, _P.POLICIES_READ, _P.BUDGETS_READ}
+        {
+            _P.ORG_READ,
+            _P.PROJECTS_READ,
+            _P.DEPLOYMENTS_READ,
+            _P.POLICIES_READ,
+            _P.BUDGETS_READ,
+            _P.INSIGHTS_READ,
+            _P.SPEND_READ,
+            _P.TRACES_READ,
+        }
     ),
-    Role.VIEWER: frozenset({_P.ORG_READ, _P.PROJECTS_READ, _P.DEPLOYMENTS_READ}),
+    # Non-sensitive dashboards only: traffic, latency and errors, not spend or traces.
+    Role.VIEWER: frozenset({_P.ORG_READ, _P.PROJECTS_READ, _P.DEPLOYMENTS_READ, _P.INSIGHTS_READ}),
 }
 
 # Roles an administrator (not an owner) may grant, change or remove.

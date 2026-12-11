@@ -22,6 +22,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from app import audit
 from app.api.v1.common import StrictModel
@@ -100,7 +101,8 @@ def _resets_at(period: str, start: date) -> datetime:
     return datetime(following.year, following.month, following.day, tzinfo=UTC)
 
 
-def _status(db: Db, budget: BudgetAccount, now: datetime) -> PeriodStatus:
+def period_status(db: Session, budget: BudgetAccount, now: datetime) -> PeriodStatus:
+    """Where a budget's current period stands (also read by Insights alerts)."""
     start = period_start(budget.period, now.date())
     counters = db.get(BudgetPeriod, (budget.id, start))
     if counters is not None:
@@ -143,7 +145,7 @@ def _out(db: Db, budget: BudgetAccount, now: datetime) -> BudgetOut:
         currency="USD",
         limit_mode=budget.limit_mode,
         alert_threshold_percent=budget.alert_threshold_percent,
-        current=_status(db, budget, now),
+        current=period_status(db, budget, now),
         created_at=budget.created_at,
         updated_at=budget.updated_at,
     )
