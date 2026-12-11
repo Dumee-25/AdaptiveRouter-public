@@ -69,6 +69,10 @@ class ChatRequest:
     stream: bool = False
     # The client asked for a final usage chunk (stream_options.include_usage).
     include_usage: bool = False
+    # The output bound the attempt's budget reservation was computed with (SPEC.md
+    # section 7.4). A protocol that requires max_tokens (Anthropic's) is sent this
+    # when the client gave none, so the reservation really is an upper bound.
+    output_token_bound: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +148,10 @@ class ProviderError(Exception):
 
     ``detail`` is for operators and logs only. It never contains request
     content, upstream response bodies or credentials, and is never sent to a client.
+
+    ``may_have_used_tokens`` is False only when the upstream cannot have run the
+    request (it answered with an error status, or was never connected to). Anything
+    else may have been billed, and is metered as uncertain (SPEC.md section 14.1).
     """
 
     def __init__(
@@ -154,6 +162,7 @@ class ProviderError(Exception):
         retryable: bool,
         upstream_status: int | None = None,
         retry_after_seconds: float | None = None,
+        may_have_used_tokens: bool = True,
     ) -> None:
         super().__init__(f"{kind}: {detail}")
         self.kind = kind
@@ -161,6 +170,7 @@ class ProviderError(Exception):
         self.retryable = retryable
         self.upstream_status = upstream_status
         self.retry_after_seconds = retry_after_seconds
+        self.may_have_used_tokens = may_have_used_tokens
 
 
 class UnsupportedFeatureError(Exception):
