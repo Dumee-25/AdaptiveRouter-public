@@ -13,10 +13,11 @@ import { refresh } from "next/cache";
 
 import { done, failure } from "@/lib/action-helpers";
 import type { ActionState } from "@/lib/action-state";
-import type { KeyCreated } from "@/lib/control-api.types";
+import type { KeyCreated, KeyOut } from "@/lib/control-api.types";
 import { call, requireProjectContext } from "@/lib/dal";
 import { text } from "@/lib/form";
 import { PERMISSIONS } from "@/lib/permissions";
+import { readKeyLimits } from "@/lib/spend-form";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The lifetimes offered, in days. Anything else is refused, not guessed at. */
@@ -140,4 +141,39 @@ export async function revokeKey(
   }
   refresh();
   return done("Revoked. The gateway stops accepting it on the next request.");
+}
+
+export async function setKeyLimits(
+  keyId: string,
+  _previous: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const context = await requireProjectContext();
+  if (!context.can(PERMISSIONS.limitsManage)) {
+    return {
+      status: "error",
+      message: "Your role does not permit changing a key's limits.",
+    };
+  }
+  const read = readKeyLimits(formData);
+  if (!read.ok) {
+    return {
+      status: "error",
+      message: "Some fields need attention.",
+      details: read.errors,
+    };
+  }
+  try {
+    await call<KeyOut>(
+      context.session,
+      `/api/v1/projects/${context.project.id}/keys/${keyId}/limits`,
+      { method: "PUT", body: read.value },
+    );
+  } catch (error) {
+    return failure(error);
+  }
+  refresh();
+  return done(
+    "Saved. The gateway applies the limits from the key's next request.",
+  );
 }

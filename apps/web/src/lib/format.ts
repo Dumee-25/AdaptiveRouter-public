@@ -73,6 +73,19 @@ export function formatPrice(
   return `${symbol}${trimmed}${symbol ? "" : ` ${currency}`}`;
 }
 
+/**
+ * A US dollar amount as the API sends it (a decimal string), with at least two
+ * decimals and every further digit kept: `12.5` is `$12.50`, `0.000123` stays
+ * `$0.000123`. Small amounts are real spend and are never rounded away.
+ */
+export function formatUsd(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === "") return DASH;
+  if (!/^\d+(\.\d+)?$/.test(value)) return value;
+  const [whole, fraction = ""] = value.split(".");
+  const digits = fraction.replace(/0+$/, "").padEnd(2, "0");
+  return `$${whole}.${digits}`;
+}
+
 /** Milliseconds as `250 ms` or `1.5 s`. */
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return DASH;

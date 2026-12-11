@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "name": "failover",
+  "project_scope": "dev",
+  "routing": {
+    "strategy": "priority",
+    "allowed_model_aliases": [
+      "mock-503",
+      "mock-claude-overloaded",
+      "mock-claude"
+    ],
+    "priority_order": [
+      "mock-503",
+      "mock-claude-overloaded",
+      "mock-claude"
+    ],
+    "output_token_estimate": {
+      "source": "rolling_average",
+      "min_samples": 5,
+      "default_output_tokens": 150,
+      "max_output_tokens_bound": 1024
+    }
+  },
+  "constraints": {
+    "max_estimated_request_cost_usd": "0.10",
+    "deadline_ms": 25000,
+    "provider_allowlist": [
+      "mock"
+    ],
+    "unknown_price_behavior": "reject",
+    "quality_gates": []
+  },
+  "reliability": {
+    "max_total_attempts": 3,
+    "retry_transient_statuses": [
+      429,
+      502,
+      503,
+      504,
+      529
+    ],
+    "fallback_before_first_byte": true,
+    "fallback_after_first_byte": false,
+    "timeout_connect_ms": 3000,
+    "timeout_first_byte_ms": 12000
+  }
+}

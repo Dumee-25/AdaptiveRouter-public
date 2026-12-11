@@ -1,9 +1,16 @@
 {
-  "_note": "SYNTHETIC development catalog. The mock-* rows describe fictional models with declared prices and latencies; 'local' carries an administrator's estimate of infrastructure cost. Nothing here is a measurement of any real model.",
+  "_note": "SYNTHETIC development catalog. The mock-* rows describe fictional models with declared prices and latencies; 'local' carries an administrator's estimate of infrastructure cost. mock-anthropic is the mock upstream's Anthropic-style Messages endpoint, not Anthropic. Nothing here is a measurement of any real model.",
   "provider_accounts": [
     {
       "name": "mock-llm",
       "vendor": "mock",
+      "base_url": "http://mock-llm:8090",
+      "credential": "dev_mock_provider_key"
+    },
+    {
+      "name": "mock-anthropic",
+      "vendor": "mock",
+      "provider_type": "anthropic",
       "base_url": "http://mock-llm:8090",
       "credential": "dev_mock_provider_key"
     },
@@ -423,6 +430,66 @@
         "chat": true,
         "streaming": false,
         "stream_usage": false,
+        "system_messages": true,
+        "developer_role": false
+      },
+      "context_window": 8192,
+      "max_output_tokens": 4096,
+      "rate_card": {
+        "source": "admin_declared",
+        "verified": false,
+        "currency": "USD",
+        "input_per_million": "0.10",
+        "output_per_million": "0.40"
+      },
+      "latency_prior": {
+        "source": "admin_declared",
+        "verified": false,
+        "ttfb_ms": 400,
+        "ms_per_output_token": "10"
+      },
+      "reliability_prior": 0.9
+    },
+    {
+      "name": "mock-claude",
+      "provider_account": "mock-anthropic",
+      "model_id": "mock-llm-1",
+      "region": "eu-west",
+      "region_verified": true,
+      "capabilities": {
+        "chat": true,
+        "streaming": true,
+        "stream_usage": true,
+        "system_messages": true,
+        "developer_role": false
+      },
+      "context_window": 8192,
+      "max_output_tokens": 4096,
+      "rate_card": {
+        "source": "admin_declared",
+        "verified": false,
+        "currency": "USD",
+        "input_per_million": "0.10",
+        "output_per_million": "0.40"
+      },
+      "latency_prior": {
+        "source": "admin_declared",
+        "verified": false,
+        "ttfb_ms": 400,
+        "ms_per_output_token": "10"
+      },
+      "reliability_prior": 0.9
+    },
+    {
+      "name": "mock-claude-overloaded",
+      "provider_account": "mock-anthropic",
+      "model_id": "mock-overloaded",
+      "region": "eu-west",
+      "region_verified": true,
+      "capabilities": {
+        "chat": true,
+        "streaming": true,
+        "stream_usage": true,
         "system_messages": true,
         "developer_role": false
       },

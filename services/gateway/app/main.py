@@ -1,12 +1,16 @@
 """Tenax gateway: ASGI entry point (``uvicorn app.main:app``)."""
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx2
 from fastapi import FastAPI
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from tenax_security.egress import parse_allowed_hosts
 from tenax_security.vault import CredentialOpener, opener_from_config
@@ -14,7 +18,11 @@ from tenax_security.vault import CredentialOpener, opener_from_config
 from app.api import health, internal
 from app.api.v1 import chat_completions, models
 from app.auth.store import KeyStore, SqlKeyStore
+from app.coordination.state import CircuitSettings, RedisCoordinator
 from app.errors import register_exception_handlers
+from app.execution.attempts import Services
+from app.metering.ledger import Ledger, SqlLedger
+from app.providers.anthropic import AnthropicAdapter
 from app.providers.openai_compatible import OpenAICompatibleAdapter
 from app.request_id import RequestIdMiddleware
 from app.request_validation.body_limit import BodySizeLimitMiddleware
@@ -25,7 +33,9 @@ from app.routing.service import RoutingService
 from app.routing.store import RoutingStore, SqlRoutingStore
 from app.settings import Settings
 
-API_VERSION = "0.3.0"
+API_VERSION = "0.4.0"
+
+logger = logging.getLogger("tenax.gateway")
 
 
 def _document_error_envelope_only(app: FastAPI) -> None:
@@ -61,6 +71,20 @@ def _required(engine: AsyncEngine | None) -> AsyncEngine:
     return engine
 
 
+async def _reconcile(ledger: Ledger, *, interval_seconds: float) -> None:
+    """Charge budget reservations their holder never settled (a crashed gateway's).
+
+    Every instance runs this; the settlement is conditional, so two instances never
+    charge the same reservation twice.
+    """
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await ledger.expire_reservations(datetime.now(UTC))
+        except Exception as exc:  # the next round tries again
+            logger.warning("reconciling expired reservations failed (%s)", type(exc).__name__)
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -70,12 +94,15 @@ def create_app(
     account_store: AccountStore | None = None,
     opener: CredentialOpener | None = None,
     upstream_transport: httpx2.AsyncBaseTransport | None = None,
+    redis_client: Redis | None = None,
+    ledger: Ledger | None = None,
 ) -> FastAPI:
     """Build the application.
 
     ``key_store``, ``routing_store``, ``decision_writer``, ``account_store``,
-    ``opener`` and ``upstream_transport`` replace the database, the credential
-    keys and the network. They exist so tests can supply their own.
+    ``opener``, ``upstream_transport``, ``redis_client`` and ``ledger`` replace the
+    database, the credential keys, the network and Redis. They exist so tests can
+    supply their own.
     """
     resolved = settings or Settings()
 
@@ -95,7 +122,7 @@ def create_app(
         )
 
         engine: AsyncEngine | None = None
-        if key_store is None or routing_store is None or decision_writer is None:
+        if key_store is None or routing_store is None or decision_writer is None or ledger is None:
             if not resolved.database_url:
                 raise RuntimeError(
                     "DATABASE_URL is required: keys and routing policies are looked up in it."
@@ -112,6 +139,29 @@ def create_app(
         )
         state = routing_store or SqlRoutingStore(_required(engine), rules)
         writer = decision_writer or SqlDecisionWriter(_required(engine))
+        metering = ledger or SqlLedger(_required(engine))
+
+        # Shared admission state (rate limits, concurrency, circuit breakers).
+        if redis_client is None and not resolved.redis_url:
+            raise RuntimeError(
+                "REDIS_URL is required: rate limits, concurrency and circuit breakers live in it."
+            )
+        redis = redis_client or Redis.from_url(
+            resolved.redis_url or "",
+            socket_timeout=resolved.redis_timeout_seconds,
+            socket_connect_timeout=resolved.redis_timeout_seconds,
+        )
+        coordinator = RedisCoordinator(
+            redis,
+            circuit=CircuitSettings(
+                window_seconds=resolved.circuit_window_seconds,
+                min_samples=resolved.circuit_min_samples,
+                failure_ratio=resolved.circuit_failure_ratio,
+                cooldown_seconds=resolved.circuit_cooldown_seconds,
+                half_open_probes=resolved.circuit_half_open_probes,
+            ),
+            lease_ttl_seconds=resolved.lease_ttl_seconds,
+        )
         accounts = account_store or (
             SqlAccountStore(engine) if engine is not None else NoAccounts()
         )
@@ -127,8 +177,11 @@ def create_app(
             follow_redirects=False,  # an upstream must never redirect the gateway elsewhere
             limits=httpx2.Limits(max_connections=100, max_keepalive_connections=20),
         )
-        adapter = OpenAICompatibleAdapter(
-            client, max_response_bytes=resolved.max_upstream_response_bytes
+        adapters = (
+            OpenAICompatibleAdapter(
+                client, max_response_bytes=resolved.max_upstream_response_bytes
+            ),
+            AnthropicAdapter(client, max_response_bytes=resolved.max_upstream_response_bytes),
         )
 
         app.state.settings = resolved
@@ -136,18 +189,39 @@ def create_app(
         app.state.key_store = store
         app.state.routing_store = state
         app.state.routing = RoutingService(
-            state, state_timeout_seconds=resolved.routing_state_timeout_seconds
+            state,
+            state_timeout_seconds=resolved.routing_state_timeout_seconds,
+            coordinator=coordinator,
+            coordination_timeout_seconds=resolved.redis_timeout_seconds,
         )
         app.state.recorder = recorder
         app.state.account_store = accounts
         app.state.catalog_rules = rules
-        app.state.providers = {adapter.provider_type: adapter}
+        app.state.providers = {adapter.provider_type: adapter for adapter in adapters}
+        app.state.coordinator = coordinator
+        app.state.ledger = metering
+        app.state.attempt_services = Services(
+            coordinator=coordinator,
+            ledger=metering,
+            opener=credential_opener,
+            default_max_concurrency=resolved.deployment_default_max_concurrency,
+            lease_ttl_seconds=resolved.lease_ttl_seconds,
+            state_timeout_seconds=resolved.routing_state_timeout_seconds,
+        )
+        reconciler = asyncio.create_task(
+            _reconcile(metering, interval_seconds=resolved.reconcile_interval_seconds)
+        )
         try:
             yield
         finally:
+            reconciler.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reconciler
             await client.aclose()
             # Queued decisions are written before the connections they use go away.
             await recorder.aclose()
+            if redis_client is None:
+                await redis.aclose()
             if engine is not None:
                 await engine.dispose()
 
@@ -156,11 +230,15 @@ def create_app(
         version=API_VERSION,
         description=(
             "Tenax data plane: an OpenAI-compatible Chat Completions endpoint. "
-            "**Phase 3 build:** authenticated, non-streaming and SSE. `tenax/auto` and "
+            "**Phase 4 build:** authenticated, non-streaming and SSE. `tenax/auto` and "
             "`tenax/<task-class>` are routed by AdaptiveRouter under the project's policy "
             "(or the one named in `x-tenax-policy`), among the model aliases of the key's own "
-            "project, which are configured in the control plane; there is one attempt and no "
-            "failover yet (Phase 4)."
+            "project, which are configured in the control plane. Upstreams are OpenAI-style "
+            "or Anthropic Messages. Transient failures are retried within the policy's "
+            "attempt limit and deadline, and fall back to another eligible alias before the "
+            "first streamed byte, never after. Keys may carry request, token and concurrency "
+            "limits; projects may carry daily and monthly budgets with atomic reservations; "
+            "deployments have circuit breakers and concurrency ceilings."
         ),
         lifespan=lifespan,
     )

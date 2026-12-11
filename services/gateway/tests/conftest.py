@@ -1,4 +1,5 @@
-"""Shared fixtures: a fake key store, an in-code catalog, and ways to drive the app."""
+"""Shared fixtures: a fake key store, an in-code catalog, a ledger in memory, Redis in
+memory, and ways to drive the app."""
 
 import asyncio
 import json
@@ -15,10 +16,12 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+import fakeredis
 import httpx2
 import pytest
 from adaptive_router import (
@@ -44,6 +47,13 @@ from tenax_security.virtual_keys import hash_key
 from app.auth.store import KeyRecord
 from app.catalog import Catalog
 from app.main import create_app
+from app.metering.ledger import (
+    AttemptRecord,
+    RequestEnd,
+    RequestStart,
+    Reservation,
+    ReservationStatus,
+)
 from app.providers.base import Capabilities, Deployment
 from app.routing.accounts import AccountRecord, AccountStore
 from app.routing.recorder import (
@@ -298,8 +308,10 @@ class FakeRoutingStore:
         evaluation_sets: Mapping[str, EvaluationSetInfo] | None = None,
         quality_results: Collection[QualityRecord] = (),
         output_stats: OutputStatsRecord | None = None,
+        budget_remaining_usd: Decimal | None = None,
     ) -> None:
         self.default = default
+        self.budget_remaining_usd = budget_remaining_usd
         self.catalog_value = catalog if catalog is not None else Catalog()
         self.named = dict(named or {})
         self.shadow = shadow
@@ -330,6 +342,7 @@ class FakeRoutingStore:
             evaluation_sets=sets,
             quality_results=tuple(r for r in self.quality_results if r.evaluation_set in sets),
             output_stats=self.output_stats,
+            budget_remaining_usd=self.budget_remaining_usd,
         )
 
     async def ping(self) -> bool:
@@ -375,6 +388,83 @@ class RecordingWriter:
         if self.fail:
             raise ConnectionError("database is down")
         self.key_usage.append(usage)
+
+
+@dataclass
+class LedgerRequest:
+    start: RequestStart
+    end: RequestEnd | None = None
+    attempts: list[AttemptRecord] = field(default_factory=list)
+
+
+class RecordingLedger:
+    """The durable ledger, in memory.
+
+    ``budget_usd`` is one hard budget for the project (None: no budget). A
+    reservation is checked and taken without awaiting in between, so it is as
+    atomic here as the database's conditional update is.
+    """
+
+    def __init__(self, *, budget_usd: Decimal | None = None) -> None:
+        self.requests: dict[uuid.UUID, LedgerRequest] = {}
+        self.budget_usd = budget_usd
+        self.spent = Decimal(0)
+        self.reserved = Decimal(0)
+        self.holds: dict[uuid.UUID, Decimal] = {}
+        self.settled: dict[uuid.UUID, Decimal] = {}
+        self.fail_begin = False
+        self.fail_reserve = False
+        self.fail_record = False
+
+    async def begin(self, request: RequestStart) -> None:
+        if self.fail_begin:
+            raise ConnectionError("database is down")
+        self.requests[request.id] = LedgerRequest(start=request)
+
+    async def reserve(
+        self, request: RequestStart, *, ordinal: int, amount_usd: Decimal, expires_at: datetime
+    ) -> Reservation:
+        if self.fail_reserve:
+            raise ConnectionError("database is down")
+        if self.budget_usd is None:
+            return Reservation(ReservationStatus.NOT_NEEDED)
+        if self.spent + self.reserved + amount_usd > self.budget_usd:
+            return Reservation(ReservationStatus.DENIED)
+        reservation_id = uuid.uuid4()
+        self.reserved += amount_usd
+        self.holds[reservation_id] = amount_usd
+        return Reservation(ReservationStatus.RESERVED, id=reservation_id, amount_usd=amount_usd)
+
+    def _settle(self, reservation: Reservation | None, amount: Decimal) -> None:
+        if reservation is None or reservation.id is None:
+            return
+        held = self.holds.pop(reservation.id, None)
+        if held is None:
+            return
+        self.reserved -= held
+        self.spent += amount
+        self.settled[reservation.id] = amount
+
+    async def record_attempt(self, attempt: AttemptRecord, reservation: Reservation | None) -> None:
+        if self.fail_record:
+            raise ConnectionError("database is down")
+        self.requests[attempt.request.id].attempts.append(attempt)
+        self._settle(reservation, attempt.cost.amount_usd if attempt.cost else Decimal(0))
+
+    async def release(self, reservation: Reservation) -> None:
+        self._settle(reservation, Decimal(0))
+
+    async def finish(self, request: RequestStart, end: RequestEnd) -> None:
+        self.requests[request.id].end = end
+
+    async def expire_reservations(self, now: datetime) -> int:
+        return 0
+
+    @property
+    def only(self) -> LedgerRequest:
+        """The one request recorded (tests that make one request)."""
+        assert len(self.requests) == 1, list(self.requests.values())
+        return next(iter(self.requests.values()))
 
 
 def wait_until(condition: Callable[[], bool], *, seconds: float = 3.0) -> None:
@@ -454,6 +544,21 @@ def writer() -> RecordingWriter:
     return RecordingWriter()
 
 
+@pytest.fixture
+def ledger() -> RecordingLedger:
+    return RecordingLedger()
+
+
+@pytest.fixture
+def redis_server() -> fakeredis.FakeServer:
+    """Redis in memory, one per test. ``connected = False`` simulates an outage."""
+    return fakeredis.FakeServer()
+
+
+def fake_redis(server: fakeredis.FakeServer) -> fakeredis.FakeAsyncRedis:
+    return fakeredis.FakeAsyncRedis(server=server)
+
+
 def _routing_for(catalog: Catalog | None, routing: FakeRoutingStore | None) -> FakeRoutingStore:
     """The routing state for a test: the given store, carrying the given catalog."""
     if routing is None:
@@ -474,7 +579,11 @@ def default_routing_store(catalog: Catalog) -> FakeRoutingStore:
 
 @pytest.fixture
 def gateway(
-    key_store: FakeKeyStore, writer: RecordingWriter, opener: CredentialOpener
+    key_store: FakeKeyStore,
+    writer: RecordingWriter,
+    opener: CredentialOpener,
+    ledger: RecordingLedger,
+    redis_server: fakeredis.FakeServer,
 ) -> Iterator[GatewayFactory]:
     """Build a started gateway whose upstream is answered by ``handler``.
 
@@ -490,17 +599,20 @@ def gateway(
         store: FakeKeyStore | None = None,
         routing: FakeRoutingStore | None = None,
         accounts: AccountStore | None = None,
+        metering: Any = None,
         **settings: Any,
     ) -> TestClient:
         routing_store = _routing_for(catalog, routing)
         app = create_app(
-            Settings(**settings),
+            Settings(**{"retry_backoff_seconds": 0, **settings}),
             key_store=store or key_store,
             routing_store=routing_store,
             decision_writer=writer,
             account_store=accounts,
             opener=opener,
             upstream_transport=httpx2.MockTransport(handler),
+            redis_client=fake_redis(redis_server),
+            ledger=metering if metering is not None else ledger,
         )
         client = TestClient(app, raise_server_exceptions=False)
         client.__enter__()
@@ -611,7 +723,11 @@ def sse_events(body: bytes) -> list[str]:
 
 @pytest.fixture
 async def running_app(
-    key_store: FakeKeyStore, writer: RecordingWriter, opener: CredentialOpener
+    key_store: FakeKeyStore,
+    writer: RecordingWriter,
+    opener: CredentialOpener,
+    ledger: RecordingLedger,
+    redis_server: fakeredis.FakeServer,
 ) -> AsyncIterator[Callable[..., FastAPI]]:
     """A factory for apps that are started (lifespan run) inside the test's event loop."""
     stack: list[Any] = []
@@ -622,15 +738,18 @@ async def running_app(
         catalog: Catalog | None = None,
         store: FakeKeyStore | None = None,
         routing: FakeRoutingStore | None = None,
+        metering: Any = None,
         **settings: Any,
     ) -> FastAPI:
         app = create_app(
-            Settings(**settings),
+            Settings(**{"retry_backoff_seconds": 0, **settings}),
             key_store=store or key_store,
             routing_store=_routing_for(catalog, routing),
             decision_writer=writer,
             opener=opener,
             upstream_transport=httpx2.MockTransport(handler),
+            redis_client=fake_redis(redis_server),
+            ledger=metering if metering is not None else ledger,
         )
         context = app.router.lifespan_context(app)
         await context.__aenter__()

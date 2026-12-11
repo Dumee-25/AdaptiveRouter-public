@@ -12,7 +12,9 @@ from typing import Any
 
 from adaptive_router.feature_extraction import TokenEstimate
 
-EXPLANATION_SCHEMA_VERSION = 1
+# 2 (Phase 4): the CIRCUIT_OPEN and BUDGET_INSUFFICIENT reason codes, and the
+# `budget_remaining_usd` field. Version 1 decisions are stored as they were.
+EXPLANATION_SCHEMA_VERSION = 2
 _SCORE_PLACES = 6
 
 
@@ -41,6 +43,11 @@ class Ineligible(StrEnum):
     QUALITY_EVALUATION_MISSING = "QUALITY_EVALUATION_MISSING"
     QUALITY_EVALUATION_STALE = "QUALITY_EVALUATION_STALE"
     QUALITY_EVIDENCE_REQUIRED = "QUALITY_EVIDENCE_REQUIRED"
+    # Schema version 2. The deployment's circuit breaker is open (SPEC.md section 8.3).
+    CIRCUIT_OPEN = "CIRCUIT_OPEN"
+    # Schema version 2. The reservation upper bound is more than the project's hard
+    # budget has left for the current period (SPEC.md section 14.2).
+    BUDGET_INSUFFICIENT = "BUDGET_INSUFFICIENT"
 
 
 class SelectionReason(StrEnum):
@@ -164,13 +171,16 @@ class Decision:
     selection_reason: str
     candidates: tuple[CandidateEvaluation, ...]
     # Eligible aliases, best first. After the selected one these are the backups
-    # a later phase's fallback may use; they already passed every hard constraint.
+    # pre-stream fallback may use; they already passed every hard constraint.
     ranking: tuple[str, ...]
     input_tokens: TokenEstimate
     selected_score: float | None = None
     margin: Margin | None = None
     quality_weight_disabled: bool = False
     evaluation_ms: float = 0.0
+    # What the project's tightest hard budget had left when the decision was made;
+    # None when no hard budget applies.
+    budget_remaining_usd: Decimal | None = None
     schema_version: int = field(default=EXPLANATION_SCHEMA_VERSION)
 
     def candidate(self, alias: str) -> CandidateEvaluation | None:
@@ -201,6 +211,8 @@ class Decision:
             out["margin"] = self.margin.to_dict()
         if self.quality_weight_disabled:
             out["quality_weight_disabled"] = True
+        if self.budget_remaining_usd is not None:
+            out["budget_remaining_usd"] = str(self.budget_remaining_usd)
         return out
 
 

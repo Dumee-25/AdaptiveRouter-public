@@ -9,13 +9,17 @@ reliability, and records why it chose, so the decision can be inspected later.
 Tenax is **not** a warehouse, ERP or business-operations system. The full
 specification is [`SPEC.md`](SPEC.md) (v2.1).
 
-> **Status: Phase 3, Tenax Connect and multitenancy.** Organizations sign in to a
+> **Status: Phase 4, resilience and governed spend.** Organizations sign in to a
 > console, bring their own provider credentials (stored sealed: only the gateway
 > can open them), declare their models, map their project's aliases, publish
 > versioned routing policies and issue API keys. The gateway routes each key's
 > requests under its project's policy with that organization's own credentials,
-> and no organization can reach another's. One attempt per request (failover is
-> Phase 4). See [The console](#the-console), [Routing](#routing) and
+> and no organization can reach another's. When a provider fails before the first
+> byte it retries or falls back, across providers (an OpenAI-compatible and a native
+> Anthropic adapter); circuit breakers, key rate limits and deployment concurrency hold
+> across instances; project budgets are reserved atomically before any call; and every
+> request and attempt is recorded with its cost. See [The console](#the-console),
+> [Routing](#routing), [Resilience and spend](#resilience-and-spend) and
 > [Current limitations](#current-limitations).
 
 ## Prerequisites
@@ -166,6 +170,28 @@ The engine: [`docs/architecture/adaptive-router.md`](docs/architecture/adaptive-
 docker compose run --rm --no-deps control-api python -m app.policy_cli list
 ```
 
+### Resilience and spend
+
+The seeded `failover` policy shows a fallback across providers: its first choice,
+`mock-503`, always fails, the next, `mock-claude-overloaded`, is an Anthropic-style
+deployment that answers 529, and the third, `mock-claude`, serves the request through the
+gateway's native Anthropic adapter. The client sees one ordinary completion:
+
+```bash
+curl -s -D - http://127.0.0.1:18080/v1/chat/completions \
+  -H "Authorization: Bearer tx_test_dev_only_key_for_local_use_0000000000000000000" \
+  -H "x-tenax-policy: failover" -H "Content-Type: application/json" \
+  -d '{"model": "tenax/auto", "messages": [{"role": "user", "content": "Say hello."}]}'
+```
+
+`x-tenax-model: mock-claude` names what served it, and the three attempts are in
+`upstream_attempts`. Retries and fallback happen only before the first byte; a stream
+that has started is never continued by another model. Keys can carry requests-per-minute,
+tokens-per-minute and concurrency limits, deployments a concurrency ceiling and a rate
+cap, and projects daily and monthly budgets (console: **API keys**, **Deployments**,
+**Budgets**). Operating them, and the Redis-outage and budget-reconciliation runbooks:
+[`docs/operations/resilience-and-spend.md`](docs/operations/resilience-and-spend.md).
+
 ### A real local model
 
 If Ollama is running on this machine, the seeded `local` alias reaches it through
@@ -196,7 +222,7 @@ uv run scripts/tasks.py <task>
 | `up` | Build and start the Compose stack, wait until every health check passes |
 | `down` | Stop the stack (`--volumes` deletes the database volume) |
 | `migrate` | Apply Alembic migrations (starts Postgres if it is not running) |
-| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, routing (three workloads, a refusal, a policy change, observe mode, decision records read back from PostgreSQL), credentials sent to the provider, then Phase 3: two people each set up an organization (sign-in, provider verified through the gateway, model, policy, key), routed calls use the right credential, nothing crosses between them, roles are enforced, secrets are stored sealed and never shown, and the official SDK (`--down` tears it down afterwards; `--local-llm` also calls a real local model) |
+| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, routing (three workloads, a refusal, a policy change, observe mode, decision records read back from PostgreSQL), credentials sent to the provider, then Phase 3: two people each set up an organization (sign-in, provider verified through the gateway, model, policy, key), routed calls use the right credential, nothing crosses between them, roles are enforced, secrets are stored sealed and never shown; then Phase 4: the native Anthropic adapter, fallback across providers before the first byte (streamed and not), every attempt recorded with its cost, a circuit opening, key rate and concurrency limits, budget settlement and refusal, concurrent requests against a budget in PostgreSQL, and a Redis outage failing closed; and the official SDK (`--down` tears it down afterwards; `--local-llm` also calls a real local model). It reuses a running stack and its data: run `down --volumes` first for a clean run |
 | `lint` | ruff check and ESLint |
 | `format` | ruff format and Prettier; `--check` changes nothing |
 | `typecheck` | mypy (strict) and `tsc` |
@@ -258,26 +284,29 @@ docs/                    architecture, ADRs, API and operations notes
 - [`docs/operations/connect.md`](docs/operations/connect.md): setting up an organization, day-two operations, troubleshooting
 - [`docs/operations/credentials.md`](docs/operations/credentials.md): how provider credentials are protected, key setup and rotation, incidents
 - [`docs/operations/routing-policies.md`](docs/operations/routing-policies.md): policies, evidence, observe mode
+- [`docs/operations/resilience-and-spend.md`](docs/operations/resilience-and-spend.md): retries, fallback, limits, budgets, circuit breakers, runbooks
 - [`docs/operations/environment.md`](docs/operations/environment.md): environment variables, and what to change outside development
 
 ## Current limitations
 
-- **One attempt, no failover.** The router already ranks the eligible backups,
-  and policies carry the retry and fallback rules, but nothing acts on them
-  before Phase 4: a deployment that fails fails the request. There are no
-  budgets, rate limits or circuit breakers either.
+- **Fallback is before the first byte only, and only for routed names.** That is by
+  design (SPEC.md 8.2): a stream is never continued by another model, and a request
+  that names an alias is only served by it. Budgets are per project (no organization-
+  or key-level budgets), alerts are shown in the console but not sent, and there is no
+  queue: a full deployment is skipped, not waited for.
 - **Declared, not measured.** Prices, capabilities, latency priors, reliability
   priors and the quality results are admin-declared or synthetic fixtures, labelled
   as such in every explanation. Verifying a provider proves the credential is
   accepted, not that a model does what was declared. There is no live latency or
-  error-rate estimate until Phase 4, and real quality evidence arrives with Tenax Lab
-  (Phase 6).
-- **One adapter, no native cloud providers.** Only `openai_compatible` exists
-  (OpenAI-compatible servers, Ollama, llama.cpp, vLLM and the mock). Provider
-  credentials are supported, but the OpenAI and Anthropic adapters, and anything that
-  needs request signing or custom headers, come with Phase 4. Verifying an account
-  needs the server to list its models at `/v1/models`. No paid API is called anywhere
-  in this repository.
+  error-rate estimate: attempts are recorded from Phase 4, but the router's priors are
+  not yet learned from them. Real quality evidence arrives with Tenax Lab (Phase 6).
+- **Two adapters, tested against mocks.** `openai_compatible` (OpenAI-compatible
+  servers, Ollama, llama.cpp, vLLM and the mock) and `anthropic` (the Messages API).
+  The Anthropic adapter has been run only against fixtures and the mock upstream's
+  Anthropic-style endpoint, never against Anthropic, because no paid API is called
+  anywhere in this repository. Providers that need request signing (for example
+  cloud-hosted model platforms) have no adapter. Verifying an account needs the server
+  to list its models at `/v1/models`.
 - **The keys that open credentials are configuration.** Provider credentials are
   stored sealed and only the gateway can open them, but its private key is an
   environment secret: there is no KMS or HSM, and changing the keypair means replacing
@@ -286,15 +315,11 @@ docs/                    architecture, ADRs, API and operations notes
 - **Access is e-mail and password.** There are no invitations (an administrator adds
   an existing account, so hosted use needs sign-up on while the first accounts are
   made), password reset, e-mail verification, SSO or MFA. Account lockout is per
-  account; there is no per-IP rate limiting before Phase 4.
-- **API keys have no rate or spend limits.** They have an expiry, rotation with a grace
-  period, revocation and a last-used time. RPM/TPM limits arrive with Phase 4 and
-  usage attribution with Phase 5.
-- **Only routing is persisted about requests.** Each routed request stores its
-  decision and explanation (never its content), and learned output lengths
-  update a rolling average. There is no stored usage, cost, attempt trace or
-  metrics until Phases 4 and 5, so the console shows configuration, not traffic, and
-  decisions are read from the database.
+  account; there is no per-IP rate limiting of sign-in.
+- **Recorded, not yet shown.** Every request, attempt, usage and cost is stored (never
+  content), but apart from a budget's current period the console shows configuration,
+  not traffic: Insights is Phase 5, so attempts and decisions are read from the
+  database. There are no Prometheus metrics yet.
 - **`Idempotency-Key` and a client `x-tenax-request-id` are ignored.**
 - **Text only.** No tools, `response_format`, images or other parameters outside
   the documented subset.
@@ -305,7 +330,9 @@ docs/                    architecture, ADRs, API and operations notes
   scripts yet. Ports are loopback-only; do not publish them.
   [`docs/operations/environment.md`](docs/operations/environment.md#running-outside-development)
   lists what to change first.
-- **Redis runs but is not used**, and `worker` is not defined.
+- **Redis is a dependency of every governed request.** While it is unreachable the
+  gateway refuses traffic (it fails closed by design). It runs without persistence, and
+  `worker` is not defined.
 - **The real-model check is not in CI.** CI has no Ollama; `smoke --local-llm`
   is a local check.
 - **ESLint 9 and TypeScript 5** are used because the current majors are not

@@ -181,6 +181,18 @@ async function Detail({
               "Timeouts",
               `connect ${timeoutText(deployment.timeouts.connect_seconds)} · first byte ${timeoutText(deployment.timeouts.first_byte_seconds)} · idle ${timeoutText(deployment.timeouts.stream_idle_seconds)} · deadline ${timeoutText(deployment.timeouts.request_deadline_seconds)}`,
             ],
+            [
+              "Capacity",
+              `${
+                deployment.max_concurrency
+                  ? `${deployment.max_concurrency.toLocaleString("en-US")} calls at once`
+                  : "the gateway's default concurrency"
+              } · ${
+                deployment.rate_limit_rpm
+                  ? `${deployment.rate_limit_rpm.toLocaleString("en-US")} requests per minute`
+                  : "no request rate limit declared"
+              }`,
+            ],
             ["Added", formatTimestamp(deployment.created_at)],
             ["Last changed", formatTimestamp(deployment.updated_at)],
           ]}

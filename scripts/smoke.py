@@ -14,6 +14,10 @@ Phase 3 adds Connect: the catalog and the provider credentials live in the
 database, so the checks prove that the credential reaching the provider is the
 one stored sealed (and that nothing else holds it), and that signed-in members of
 two organizations configure and use providers without reaching each other's.
+
+Phase 4 adds resilience and governed spend (``smoke_resilience.py``): a native
+Anthropic-style provider, fallback before the first byte, circuit breakers, key
+limits, budgets under concurrent requests, metering, and a Redis outage.
 Standard library only; run it through ``tasks.py smoke``.
 
 Checks use ``expect`` rather than ``assert`` so they still run under
@@ -37,6 +41,8 @@ from typing import Any
 
 from smoke_connect import Context as ConnectContext
 from smoke_connect import connect_checks
+from smoke_resilience import Context as ResilienceContext
+from smoke_resilience import resilience_checks
 
 ROOT = Path(__file__).resolve().parent.parent
 REQUEST_FILE = ROOT / "docs" / "api" / "chat-completions.request.json"
@@ -339,9 +345,8 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
         status, _, body = http("GET", f"{gateway}/health/live")
         expect((status, body) == (200, {"service": "gateway", "status": "ok"}), (status, body))
         status, _, body = http("GET", f"{gateway}/health/ready")
-        expect(
-            status == 200 and body["checks"] == {"database": "ok", "routing": "ok"}, (status, body)
-        )
+        expected = {"database": "ok", "routing": "ok", "coordination": "ok"}
+        expect(status == 200 and body["checks"] == expected, (status, body))
 
     def control_api_health() -> None:
         status, _, body = http("GET", f"{control_api}/health/ready")
@@ -830,6 +835,26 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
             http=http,
             sql=sql,
             fingerprint=fingerprint,
+        ),
+        results.check,
+    )
+
+    # --- Phase 4: resilience and governed spend -------------------------------------------
+    def service(action: str, name: str) -> bool:
+        return compose(action, name, capture=True).returncode == 0
+
+    resilience_checks(
+        ResilienceContext(
+            control_api=control_api,
+            gateway=gateway,
+            dev_key=key,
+            admin_email=seed_setting("DEV_ADMIN_EMAIL"),
+            admin_password=seed_setting("DEV_ADMIN_PASSWORD"),
+            expect=expect,
+            http=http,
+            post_stream=post_stream,
+            sql=sql,
+            service=service,
         ),
         results.check,
     )

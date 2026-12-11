@@ -80,8 +80,9 @@ services:
 
   redis:
     image: redis:8.8.3-alpine3.23
-    # Redis holds only derived, rebuildable state (policy cache, counters), so
-    # persistence is off.
+    # Redis holds only short-lived coordination state the gateways share: rate
+    # counters, concurrency leases and circuit breakers (ADR 0024). Losing it resets
+    # them, never spend (budgets live in PostgreSQL), so persistence is off.
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
       - "127.0.0.1:${TENAX_REDIS_PORT:-16379}:6379"
@@ -123,6 +124,9 @@ services:
     image: tenax/gateway:dev
     environment:
       <<: [*database-env, *credential-env, *upstream-env, *internal-env]
+      # Rate limits, concurrency and circuit breakers, shared by every gateway. The
+      # gateway refuses governed traffic (503) while it cannot reach Redis.
+      REDIS_URL: redis://redis:6379/0
       # Development only: name the chosen deployment in x-tenax-provider and
       # x-tenax-model so a routing choice is visible to a client (SPEC.md 5.5).
       EXPOSE_ROUTE_DETAILS: "true"
@@ -131,6 +135,8 @@ services:
       - "host.docker.internal:host-gateway"
     depends_on:
       mock-llm:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       seed:
         condition: service_completed_successfully

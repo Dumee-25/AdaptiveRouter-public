@@ -90,6 +90,16 @@ class VirtualApiKey(Base):
             ["projects.org_id", "projects.id"],
             name="fk_virtual_api_keys_org_id_project_id_projects",
         ),
+        sa.CheckConstraint(
+            "rate_limit_rpm IS NULL OR rate_limit_rpm > 0", name="rate_limit_rpm_positive"
+        ),
+        sa.CheckConstraint(
+            "rate_limit_tpm IS NULL OR rate_limit_tpm > 0", name="rate_limit_tpm_positive"
+        ),
+        sa.CheckConstraint(
+            "max_concurrent_requests IS NULL OR max_concurrent_requests > 0",
+            name="max_concurrent_requests_positive",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
@@ -106,6 +116,12 @@ class VirtualApiKey(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # Written by the gateway off the request path, at most about once a minute.
     last_used_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # Optional limits (SPEC.md 13.4), enforced by the gateway with counters in Redis.
+    # None means no per-key limit; budgets and deployment ceilings still apply.
+    rate_limit_rpm: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    rate_limit_tpm: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # Requests in flight at once, an open stream included.
+    max_concurrent_requests: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.func.now()
     )
@@ -317,7 +333,8 @@ class RoutingDecision(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
-    # The gateway's req_... id. A foreign key to inference_requests arrives with that table.
+    # The gateway's req_... id, as in inference_requests.request_id. Not a foreign key:
+    # decisions recorded before that table existed have no request row.
     request_id: Mapped[str] = mapped_column(sa.String(64))
     org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
     project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
@@ -464,7 +481,9 @@ class ProviderAccount(Base):
         sa.CheckConstraint(
             "status IN ('pending', 'active', 'failed', 'disabled')", name="status_valid"
         ),
-        sa.CheckConstraint("provider_type IN ('openai_compatible')", name="provider_type_valid"),
+        sa.CheckConstraint(
+            "provider_type IN ('openai_compatible', 'anthropic')", name="provider_type_valid"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
@@ -507,6 +526,12 @@ class Deployment(Base):
         ),
         sa.UniqueConstraint("org_id", "name", name="uq_deployments_org_id_name"),
         sa.UniqueConstraint("org_id", "id", name="uq_deployments_org_id_id"),
+        sa.CheckConstraint(
+            "max_concurrency IS NULL OR max_concurrency > 0", name="max_concurrency_positive"
+        ),
+        sa.CheckConstraint(
+            "rate_limit_rpm IS NULL OR rate_limit_rpm > 0", name="rate_limit_rpm_positive"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
@@ -528,6 +553,11 @@ class Deployment(Base):
     # Declared priors the router may assume (SPEC.md 7.5): not measurements.
     latency_prior: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
     reliability_prior: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    # Calls in flight at once. None means the gateway's default ceiling, never
+    # unlimited (SPEC.md 6.1: unknown is not unlimited).
+    max_concurrency: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # The provider's own request rate cap for this deployment, if known.
+    rate_limit_rpm: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.func.now()
     )
@@ -670,3 +700,295 @@ class DeploymentHealth(Base):
     latency_ms: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     # A safe code, never a provider response body.
     error_code: Mapped[str | None] = mapped_column(sa.String(60), nullable=True)
+
+
+# --- Phase 4: requests, attempts, usage, cost and budgets (SPEC.md 12.1, 14) ---------------
+
+Money = sa.Numeric(18, 8)
+
+
+def _project_fk(table: str) -> sa.ForeignKeyConstraint:
+    return sa.ForeignKeyConstraint(
+        ["org_id", "project_id"],
+        ["projects.org_id", "projects.id"],
+        name=f"fk_{table}_org_id_project_id_projects",
+    )
+
+
+class InferenceRequest(Base):
+    """One governed request, written by the gateway before its first upstream call.
+
+    Metadata only (SPEC.md 13.3): never the prompt or the response.
+    """
+
+    __tablename__ = "inference_requests"
+    __table_args__ = (
+        _project_fk("inference_requests"),
+        sa.ForeignKeyConstraint(
+            ["policy_version_id"],
+            ["routing_policy_versions.id"],
+            name="fk_inference_requests_policy_version_id_routing_policy_versions",
+        ),
+        sa.UniqueConstraint("request_id", name="uq_inference_requests_request_id"),
+        sa.UniqueConstraint("project_id", "id", name="uq_inference_requests_project_id_id"),
+        sa.CheckConstraint(
+            "status IN ('in_progress', 'succeeded', 'failed', 'rejected', 'interrupted', "
+            "'cancelled')",
+            name="status_valid",
+        ),
+        sa.Index("ix_inference_requests_project_id_started_at", "project_id", "started_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    # The gateway's req_... id, which the client sees.
+    request_id: Mapped[str] = mapped_column(sa.String(64))
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    # Not a foreign key: the record outlives the key.
+    key_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    policy_version_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    requested_model: Mapped[str] = mapped_column(sa.String(100))
+    task_class: Mapped[str] = mapped_column(sa.String(32))
+    streamed: Mapped[bool] = mapped_column(sa.Boolean)
+    status: Mapped[str] = mapped_column(sa.String(20))
+    error_code: Mapped[str | None] = mapped_column(sa.String(40), nullable=True)
+    # Upstream calls made (skipped targets are attempts rows but not counted here).
+    attempt_count: Mapped[int] = mapped_column(sa.Integer)
+    served_alias: Mapped[str | None] = mapped_column(sa.String(63), nullable=True)
+    served_deployment_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    # The sum of the attempts' cost observations; uncertain when any is an upper bound.
+    cost_usd: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    cost_uncertain: Mapped[bool] = mapped_column(sa.Boolean)
+    started_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class UpstreamAttempt(Base):
+    """One step of a request's attempt chain (SPEC.md 8.2): a call, or a target skipped."""
+
+    __tablename__ = "upstream_attempts"
+    __table_args__ = (
+        _project_fk("upstream_attempts"),
+        sa.ForeignKeyConstraint(
+            ["project_id", "request_id"],
+            ["inference_requests.project_id", "inference_requests.id"],
+            name="fk_upstream_attempts_project_id_request_id_inference_requests",
+            ondelete="CASCADE",
+        ),
+        sa.UniqueConstraint(
+            "request_id", "ordinal", name="uq_upstream_attempts_request_id_ordinal"
+        ),
+        sa.UniqueConstraint("project_id", "id", name="uq_upstream_attempts_project_id_id"),
+        sa.CheckConstraint("kind IN ('initial', 'retry', 'fallback')", name="kind_valid"),
+        sa.CheckConstraint(
+            "outcome IN ('succeeded', 'failed', 'interrupted', 'cancelled', 'skipped')",
+            name="outcome_valid",
+        ),
+        sa.CheckConstraint(
+            "usage_status IN ('reported', 'uncertain', 'none')", name="usage_status_valid"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    request_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    ordinal: Mapped[int] = mapped_column(sa.Integer)
+    # initial: the routed choice; retry: the same deployment again; fallback:
+    # another eligible alias from the decision's ranking.
+    kind: Mapped[str] = mapped_column(sa.String(10))
+    outcome: Mapped[str] = mapped_column(sa.String(16))
+    alias: Mapped[str] = mapped_column(sa.String(63))
+    # Not a foreign key: the record outlives the deployment.
+    deployment_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    provider: Mapped[str] = mapped_column(sa.String(32))
+    response_status: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # A fixed vocabulary (timeout, unavailable, CIRCUIT_OPEN, ...), never upstream text.
+    error_type: Mapped[str | None] = mapped_column(sa.String(40), nullable=True)
+    # reported: the provider said; uncertain: tokens may have been used but were not
+    # reported; none: no tokens can have been used.
+    usage_status: Mapped[str] = mapped_column(sa.String(12))
+    started_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    first_byte_ms: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class UsageObservation(Base):
+    """Tokens one attempt used: as reported, or an upper bound when not reported."""
+
+    __tablename__ = "usage_observations"
+    __table_args__ = (
+        _project_fk("usage_observations"),
+        sa.ForeignKeyConstraint(
+            ["project_id", "attempt_id"],
+            ["upstream_attempts.project_id", "upstream_attempts.id"],
+            name="fk_usage_observations_project_id_attempt_id_upstream_attempts",
+            ondelete="CASCADE",
+        ),
+        sa.UniqueConstraint("attempt_id", name="uq_usage_observations_attempt_id"),
+        sa.CheckConstraint(
+            "source IN ('provider_reported', 'gateway_upper_bound')", name="source_valid"
+        ),
+        sa.CheckConstraint("confidence IN ('reported', 'upper_bound')", name="confidence_valid"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    attempt_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    input_tokens: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    total_tokens: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    source: Mapped[str] = mapped_column(sa.String(32))
+    confidence: Mapped[str] = mapped_column(sa.String(12))
+    observed_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class CostObservation(Base):
+    """What one attempt cost (SPEC.md 14.1): calculated, or a conservative upper bound."""
+
+    __tablename__ = "cost_observations"
+    __table_args__ = (
+        _project_fk("cost_observations"),
+        sa.ForeignKeyConstraint(
+            ["project_id", "attempt_id"],
+            ["upstream_attempts.project_id", "upstream_attempts.id"],
+            name="fk_cost_observations_project_id_attempt_id_upstream_attempts",
+            ondelete="CASCADE",
+        ),
+        sa.UniqueConstraint("attempt_id", name="uq_cost_observations_attempt_id"),
+        sa.CheckConstraint("currency = 'USD'", name="currency_usd"),
+        sa.CheckConstraint(
+            "source IN ('calculated_from_reported_usage', 'reservation_upper_bound')",
+            name="source_valid",
+        ),
+        sa.CheckConstraint("amount_usd >= 0", name="amount_usd_valid"),
+        sa.Index("ix_cost_observations_project_id_observed_at", "project_id", "observed_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    attempt_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    # The rate card version the amount was calculated with.
+    rate_card_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    amount_usd: Mapped[Decimal] = mapped_column(Money)
+    currency: Mapped[str] = mapped_column(sa.String(3))
+    source: Mapped[str] = mapped_column(sa.String(40))
+    uncertain: Mapped[bool] = mapped_column(sa.Boolean)
+    observed_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class BudgetAccount(Base):
+    """A project's daily or monthly spend limit, in USD, reset at 00:00 UTC (SPEC.md 14.2)."""
+
+    __tablename__ = "budget_accounts"
+    __table_args__ = (
+        _project_fk("budget_accounts"),
+        sa.ForeignKeyConstraint(
+            ["created_by"], ["users.id"], name="fk_budget_accounts_created_by_users"
+        ),
+        sa.UniqueConstraint("project_id", "period", name="uq_budget_accounts_project_id_period"),
+        sa.UniqueConstraint("project_id", "id", name="uq_budget_accounts_project_id_id"),
+        sa.CheckConstraint("period IN ('daily', 'monthly')", name="period_valid"),
+        sa.CheckConstraint("limit_mode IN ('hard', 'soft')", name="limit_mode_valid"),
+        sa.CheckConstraint("currency = 'USD'", name="currency_usd"),
+        sa.CheckConstraint("limit_usd > 0", name="limit_usd_positive"),
+        sa.CheckConstraint(
+            "alert_threshold_percent BETWEEN 1 AND 100", name="alert_threshold_percent_valid"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    period: Mapped[str] = mapped_column(sa.String(10))
+    limit_usd: Mapped[Decimal] = mapped_column(Money)
+    currency: Mapped[str] = mapped_column(sa.String(3), default="USD")
+    # hard: a request that cannot reserve its upper bound is refused before any
+    # upstream call; soft: never refuses, only reports.
+    limit_mode: Mapped[str] = mapped_column(sa.String(10))
+    alert_threshold_percent: Mapped[int] = mapped_column(sa.Integer, default=80)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class BudgetPeriod(Base):
+    """A budget's counters for one period: the row admission updates atomically."""
+
+    __tablename__ = "budget_periods"
+    __table_args__ = (
+        _project_fk("budget_periods"),
+        sa.ForeignKeyConstraint(
+            ["project_id", "budget_id"],
+            ["budget_accounts.project_id", "budget_accounts.id"],
+            name="fk_budget_periods_project_id_budget_id_budget_accounts",
+            ondelete="CASCADE",
+        ),
+    )
+
+    budget_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True)
+    # 00:00 UTC of the day, or of the first day of the month.
+    period_start: Mapped[date] = mapped_column(sa.Date, primary_key=True)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    # Settled cost, including upper bounds charged when usage was not reported...
+    spent_usd: Mapped[Decimal] = mapped_column(Money)
+    # ...of which this much is such an upper bound rather than a calculation.
+    uncertain_usd: Mapped[Decimal] = mapped_column(Money)
+    # Held by attempts still in flight.
+    reserved_usd: Mapped[Decimal] = mapped_column(Money)
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class BudgetReservation(Base):
+    """One attempt's hold on its project's budgets, until it is settled or expires."""
+
+    __tablename__ = "budget_reservations"
+    __table_args__ = (
+        _project_fk("budget_reservations"),
+        sa.ForeignKeyConstraint(
+            ["project_id", "request_id"],
+            ["inference_requests.project_id", "inference_requests.id"],
+            name="fk_budget_reservations_project_id_request_id_inference_requests",
+            ondelete="CASCADE",
+        ),
+        sa.CheckConstraint("state IN ('reserved', 'settled', 'expired')", name="state_valid"),
+        sa.CheckConstraint("reserved_usd >= 0", name="reserved_usd_valid"),
+        sa.Index("ix_budget_reservations_state_expires_at", "state", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    request_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    attempt_ordinal: Mapped[int] = mapped_column(sa.Integer)
+    reserved_usd: Mapped[Decimal] = mapped_column(Money)
+    settled_usd: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    state: Mapped[str] = mapped_column(sa.String(10))
+    # The budget period rows this hold was added to: [{"budget_id", "period_start"}].
+    allocations: Mapped[list[dict[str, Any]]] = mapped_column(JSONType)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    settled_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)

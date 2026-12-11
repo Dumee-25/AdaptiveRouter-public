@@ -13,6 +13,7 @@ import {
 } from "@/components/ui";
 import { requireConsoleContext } from "@/lib/dal";
 import { PERMISSIONS } from "@/lib/permissions";
+import { PROVIDER_TYPES } from "@/lib/provider-types";
 
 export const metadata: Metadata = { title: "Add a provider" };
 
@@ -56,14 +57,18 @@ async function NewProvider() {
           <Field
             label="API style"
             htmlFor="provider_type"
-            hint="How Tenax talks to it. The OpenAI Chat Completions format covers OpenAI and most compatible servers, local ones included."
+            hint="How Tenax talks to it. The OpenAI Chat Completions format covers OpenAI and most compatible servers, local ones included; Anthropic's own Messages API has its own adapter."
           >
             <select
               id="provider_type"
               name="provider_type"
               defaultValue="openai_compatible"
             >
-              <option value="openai_compatible">OpenAI-compatible</option>
+              {PROVIDER_TYPES.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
             </select>
           </Field>
         </div>

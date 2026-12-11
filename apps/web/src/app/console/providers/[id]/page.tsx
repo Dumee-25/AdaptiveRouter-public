@@ -35,6 +35,7 @@ import {
 } from "@/lib/dal";
 import { formatRelative, formatTimestamp } from "@/lib/format";
 import { PERMISSIONS } from "@/lib/permissions";
+import { providerTypeLabel } from "@/lib/provider-types";
 import {
   deploymentStatus,
   describeFailure,
@@ -105,7 +106,7 @@ async function Detail({
         <Facts
           items={[
             ["Endpoint", <Mono key="u">{provider.base_url}</Mono>],
-            ["API style", provider.provider_type],
+            ["API style", providerTypeLabel(provider.provider_type)],
             [
               "Credential",
               provider.has_credential ? (

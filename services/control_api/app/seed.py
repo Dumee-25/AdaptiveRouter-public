@@ -167,7 +167,7 @@ def _seed_catalog(
                 id=provider_account_id(name),
                 org_id=DEV_ORG_ID,
                 name=name,
-                provider_type="openai_compatible",
+                provider_type=str(entry.get("provider_type", "openai_compatible")),
                 vendor=str(entry["vendor"]),
                 base_url=str(entry["base_url"]).rstrip("/"),
                 status="active",
@@ -211,6 +211,8 @@ def _seed_catalog(
             request_deadline_seconds=timeouts.get("request_deadline_seconds"),
             latency_prior=entry.get("latency_prior"),
             reliability_prior=entry.get("reliability_prior"),
+            max_concurrency=entry.get("max_concurrency"),
+            rate_limit_rpm=entry.get("rate_limit_rpm"),
         )
         session.add(deployment)
         session.flush()

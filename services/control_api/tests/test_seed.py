@@ -233,7 +233,7 @@ def test_seed_registers_accounts_deployments_and_one_alias_each(
 ) -> None:
     summary = seed_dev_data(engine, options(), sealer=sealer, passwords=passwords)
 
-    assert (summary.provider_accounts, summary.deployments) == (2, 14)
+    assert (summary.provider_accounts, summary.deployments) == (3, 16)
     with Session(engine) as session:
         names = set(session.scalars(select(Deployment.name)))
         aliases = set(session.scalars(select(ModelAlias.alias)))
@@ -244,9 +244,15 @@ def test_seed_registers_accounts_deployments_and_one_alias_each(
         assert provider is not None
         assert provider.vendor == "ollama"
         assert local.request_deadline_seconds == 120
+        # the mock upstream's Anthropic-style endpoint, through the native adapter
+        claude = session.scalars(select(Deployment).where(Deployment.name == "mock-claude")).one()
+        claude_account = session.get(ProviderAccount, claude.provider_account_id)
+        assert claude_account is not None
+        assert (claude_account.provider_type, claude_account.vendor) == ("anthropic", "mock")
+        assert provider.provider_type == "openai_compatible"
         # every deployment has a profile and a declared price
-        assert count(engine, CapabilityProfile) == 14
-        assert count(engine, RateCard) == 14
+        assert count(engine, CapabilityProfile) == 16
+        assert count(engine, RateCard) == 16
         rate = session.scalars(select(RateCard).where(RateCard.deployment_id == local.id)).one()
         assert rate.source == "admin_declared"
         assert rate.verified is False
@@ -321,7 +327,13 @@ def test_seed_publishes_activates_and_points_the_project_at_its_policies(
 ) -> None:
     summary = seed_dev_data(engine, options(), sealer=sealer, passwords=passwords)
 
-    assert set(summary.policies) == {"balanced-support", "cheapest", "fastest", "escalation"}
+    assert set(summary.policies) == {
+        "balanced-support",
+        "cheapest",
+        "fastest",
+        "escalation",
+        "failover",
+    }
     with Session(engine) as session:
         project = session.get(Project, DEV_PROJECT_ID)
         assert project is not None
@@ -372,7 +384,7 @@ def test_reseeding_adds_nothing_and_keeps_operator_choices(
     again = seed_dev_data(engine, options(), sealer=sealer, passwords=passwords)
 
     assert again.evaluation_results == 0
-    assert count(engine, RoutingPolicyVersion) == 4  # no new versions
+    assert count(engine, RoutingPolicyVersion) == 5  # no new versions
     with Session(engine) as session:
         project = session.get(Project, DEV_PROJECT_ID)
         assert project is not None

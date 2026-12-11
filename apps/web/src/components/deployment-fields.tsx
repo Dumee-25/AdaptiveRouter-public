@@ -343,6 +343,40 @@ export function DeploymentFields({
           </Field>
         </div>
       </Panel>
+
+      <Panel
+        title="Capacity"
+        description="Optional. The gateway holds every gateway instance together to these limits; a deployment that is full is skipped for the next eligible one, never queued. Empty concurrency uses the gateway's default ceiling; an empty rate limit means none is enforced here."
+      >
+        <div className="form-grid">
+          <Field
+            label="Concurrent calls"
+            htmlFor="max_concurrency"
+            hint="Calls in flight at once, across every gateway."
+          >
+            <input
+              id="max_concurrency"
+              name="max_concurrency"
+              inputMode="numeric"
+              defaultValue={deployment?.max_concurrency ?? ""}
+              autoComplete="off"
+            />
+          </Field>
+          <Field
+            label="Requests per minute"
+            htmlFor="rate_limit_rpm"
+            hint="The provider's limit for this deployment, if you know it."
+          >
+            <input
+              id="rate_limit_rpm"
+              name="rate_limit_rpm"
+              inputMode="numeric"
+              defaultValue={deployment?.rate_limit_rpm ?? ""}
+              autoComplete="off"
+            />
+          </Field>
+        </div>
+      </Panel>
     </>
   );
 }

@@ -40,6 +40,10 @@ class Permission(StrEnum):
     POLICIES_VALIDATE = "policies.validate"
     POLICIES_PUBLISH = "policies.publish"
     AUDIT_READ = "audit.read"
+    # Phase 4: spend and limits.
+    BUDGETS_READ = "budgets.read"
+    BUDGETS_MANAGE = "budgets.manage"
+    LIMITS_MANAGE = "limits.manage"
 
 
 _P = Permission
@@ -50,7 +54,8 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
     # Everything except the organization itself.
     Role.ADMIN: frozenset(Permission) - {_P.ORG_MANAGE},
     # Reads, creates scoped keys and tries policies; cannot change providers,
-    # publish policies or revoke keys ("cannot loosen security policy").
+    # publish policies, revoke keys, or change budgets and limits ("cannot loosen
+    # security policy").
     Role.ENGINEER: frozenset(
         {
             _P.ORG_READ,
@@ -62,9 +67,13 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
             _P.KEYS_CREATE,
             _P.POLICIES_READ,
             _P.POLICIES_VALIDATE,
+            _P.BUDGETS_READ,
         }
     ),
-    Role.ANALYST: frozenset({_P.ORG_READ, _P.PROJECTS_READ, _P.DEPLOYMENTS_READ, _P.POLICIES_READ}),
+    # Reads spend, so budgets too; changes nothing.
+    Role.ANALYST: frozenset(
+        {_P.ORG_READ, _P.PROJECTS_READ, _P.DEPLOYMENTS_READ, _P.POLICIES_READ, _P.BUDGETS_READ}
+    ),
     Role.VIEWER: frozenset({_P.ORG_READ, _P.PROJECTS_READ, _P.DEPLOYMENTS_READ}),
 }
 

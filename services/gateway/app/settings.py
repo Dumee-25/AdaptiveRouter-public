@@ -65,3 +65,44 @@ class Settings(BaseSettings):
     # Resource limits against hostile or broken peers (SPEC.md section 13.4).
     max_request_body_bytes: int = Field(default=1_048_576, ge=1024)
     max_upstream_response_bytes: int = Field(default=4_194_304, ge=1024)
+
+    # --- Phase 4: shared admission state, retries, breakers, budgets -------------------
+
+    # Redis holds the live rate-limit, concurrency and circuit-breaker counters that
+    # every gateway instance shares (redis://...). Required at startup unless a client
+    # is injected (tests). When it cannot be reached, admission fails closed.
+    redis_url: str | None = None
+    # How long one Redis call may take before admission gives up (and fails closed).
+    redis_timeout_seconds: float = Field(default=0.5, gt=0)
+
+    # Calls in flight at once to a deployment that declares no ceiling of its own
+    # (SPEC.md section 6.1: unknown is not unlimited).
+    deployment_default_max_concurrency: int = Field(default=64, ge=1)
+
+    # Circuit breakers (SPEC.md section 8.3), per deployment. Within a window of
+    # this many seconds, once at least `min_samples` calls have finished and the
+    # share that failed reaches `failure_ratio`, the circuit opens for
+    # `cooldown_seconds`; then up to `half_open_probes` calls at a time test it.
+    circuit_window_seconds: float = Field(default=60.0, gt=0)
+    circuit_min_samples: int = Field(default=5, ge=1)
+    circuit_failure_ratio: float = Field(default=0.5, gt=0, le=1)
+    circuit_cooldown_seconds: float = Field(default=30.0, gt=0)
+    circuit_half_open_probes: int = Field(default=1, ge=1)
+
+    # Wait before retrying the same deployment when the upstream gave no
+    # Retry-After: this, doubled each time, capped at 2 seconds. Always within the
+    # request's deadline.
+    retry_backoff_seconds: float = Field(default=0.25, ge=0)
+
+    # A budget reservation, and a concurrency slot, outlive the longest request by
+    # this much before they are reclaimed as abandoned (a crashed gateway's).
+    reservation_grace_seconds: float = Field(default=60.0, gt=0)
+    # How often each instance reconciles expired reservations.
+    reconcile_interval_seconds: float = Field(default=30.0, gt=0)
+
+    @property
+    def lease_ttl_seconds(self) -> float:
+        """How long a request can possibly hold a slot or a reservation."""
+        return (
+            self.request_deadline_seconds + self.stream_max_seconds + self.reservation_grace_seconds
+        )

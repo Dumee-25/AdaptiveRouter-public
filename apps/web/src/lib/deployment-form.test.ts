@@ -203,6 +203,8 @@ function deployment(overrides: Partial<DeploymentOut> = {}): DeploymentOut {
     },
     reliability_prior: 0.97,
     timeouts: {},
+    max_concurrency: null,
+    rate_limit_rpm: null,
     last_health: null,
     created_at: "2026-10-01T00:00:00Z",
     updated_at: "2026-10-01T00:00:00Z",
@@ -280,6 +282,23 @@ describe("updateBody", () => {
 
     expect(body.context_window).toBeNull();
     expect(body.latency_prior).toBeNull();
+  });
+
+  it("sends capacity on its own, without touching the capability profile", () => {
+    const body = updateBody(
+      deployment({ rate_limit_rpm: 600 }),
+      parsed({ ...SAME, max_concurrency: "8" }),
+    );
+
+    expect(body).toEqual({ max_concurrency: 8, rate_limit_rpm: null });
+  });
+
+  it("refuses capacity that is not a whole number", () => {
+    const result = readDeploymentForm(
+      form({ ...SAME, max_concurrency: "2.5" }),
+    );
+
+    expect(result.ok).toBe(false);
   });
 
   it("replaces the timeouts as a set when any of them changed", () => {

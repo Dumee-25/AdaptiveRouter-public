@@ -43,4 +43,8 @@ virtual_api_keys = sa.Table(
     sa.Column("revoked_at", sa.DateTime(timezone=True)),
     # Written off the request path, at most about once a minute per key.
     sa.Column("last_used_at", sa.DateTime(timezone=True)),
+    # Phase 4: optional limits, enforced with counters in Redis.
+    sa.Column("rate_limit_rpm", sa.Integer),
+    sa.Column("rate_limit_tpm", sa.Integer),
+    sa.Column("max_concurrent_requests", sa.Integer),
 )

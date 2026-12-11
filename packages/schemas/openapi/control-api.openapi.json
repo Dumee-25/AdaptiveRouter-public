@@ -228,6 +228,191 @@
         "title": "AuditEventOut",
         "type": "object"
       },
+      "BudgetCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "alert_threshold_percent": {
+            "default": 80,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Alert Threshold Percent",
+            "type": "integer"
+          },
+          "limit_mode": {
+            "default": "hard",
+            "enum": [
+              "hard",
+              "soft"
+            ],
+            "title": "Limit Mode",
+            "type": "string"
+          },
+          "limit_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000000.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Limit Usd"
+          },
+          "period": {
+            "enum": [
+              "daily",
+              "monthly"
+            ],
+            "title": "Period",
+            "type": "string"
+          }
+        },
+        "required": [
+          "period",
+          "limit_usd"
+        ],
+        "title": "BudgetCreate",
+        "type": "object"
+      },
+      "BudgetList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetOut"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "BudgetList",
+        "type": "object"
+      },
+      "BudgetOut": {
+        "properties": {
+          "alert_threshold_percent": {
+            "title": "Alert Threshold Percent",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "currency": {
+            "const": "USD",
+            "title": "Currency",
+            "type": "string"
+          },
+          "current": {
+            "$ref": "#/components/schemas/PeriodStatus"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "limit_mode": {
+            "enum": [
+              "hard",
+              "soft"
+            ],
+            "title": "Limit Mode",
+            "type": "string"
+          },
+          "limit_usd": {
+            "title": "Limit Usd",
+            "type": "string"
+          },
+          "period": {
+            "enum": [
+              "daily",
+              "monthly"
+            ],
+            "title": "Period",
+            "type": "string"
+          },
+          "project_id": {
+            "format": "uuid",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "period",
+          "limit_usd",
+          "currency",
+          "limit_mode",
+          "alert_threshold_percent",
+          "current",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "BudgetOut",
+        "type": "object"
+      },
+      "BudgetUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "alert_threshold_percent": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alert Threshold Percent"
+          },
+          "limit_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "hard",
+                  "soft"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Mode"
+          },
+          "limit_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000000000.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Usd"
+          }
+        },
+        "title": "BudgetUpdate",
+        "type": "object"
+      },
       "CapabilitiesBody": {
         "additionalProperties": false,
         "description": "What the deployment is declared to support. Anything omitted is unsupported.",
@@ -326,6 +511,19 @@
               }
             ]
           },
+          "max_concurrency": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrency"
+          },
           "max_output_tokens": {
             "anyOf": [
               {
@@ -369,6 +567,19 @@
                 "type": "null"
               }
             ]
+          },
+          "rate_limit_rpm": {
+            "anyOf": [
+              {
+                "maximum": 10000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Limit Rpm"
           },
           "region": {
             "anyOf": [
@@ -512,6 +723,17 @@
             ],
             "title": "Latency Prior"
           },
+          "max_concurrency": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrency"
+          },
           "max_output_tokens": {
             "anyOf": [
               {
@@ -554,6 +776,17 @@
                 "type": "null"
               }
             ]
+          },
+          "rate_limit_rpm": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Limit Rpm"
           },
           "region": {
             "anyOf": [
@@ -613,6 +846,8 @@
           "latency_prior",
           "reliability_prior",
           "timeouts",
+          "max_concurrency",
+          "rate_limit_rpm",
           "last_health",
           "created_at",
           "updated_at"
@@ -667,6 +902,19 @@
               }
             ]
           },
+          "max_concurrency": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrency"
+          },
           "max_output_tokens": {
             "anyOf": [
               {
@@ -701,6 +949,19 @@
                 "type": "null"
               }
             ]
+          },
+          "rate_limit_rpm": {
+            "anyOf": [
+              {
+                "maximum": 10000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Limit Rpm"
           },
           "region": {
             "anyOf": [
@@ -978,6 +1239,9 @@
             ],
             "title": "Last Used At"
           },
+          "limits": {
+            "$ref": "#/components/schemas/KeyLimits"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -1025,9 +1289,57 @@
           "expires_at",
           "revoked_at",
           "last_used_at",
+          "limits",
           "secret"
         ],
         "title": "KeyCreated",
+        "type": "object"
+      },
+      "KeyLimits": {
+        "additionalProperties": false,
+        "description": "``null`` means no limit of that kind.",
+        "properties": {
+          "max_concurrent_requests": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Requests"
+          },
+          "rate_limit_rpm": {
+            "anyOf": [
+              {
+                "maximum": 1000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Limit Rpm"
+          },
+          "rate_limit_tpm": {
+            "anyOf": [
+              {
+                "maximum": 1000000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Limit Tpm"
+          }
+        },
+        "title": "KeyLimits",
         "type": "object"
       },
       "KeyList": {
@@ -1101,6 +1413,9 @@
             ],
             "title": "Last Used At"
           },
+          "limits": {
+            "$ref": "#/components/schemas/KeyLimits"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -1143,7 +1458,8 @@
           "created_at",
           "expires_at",
           "revoked_at",
-          "last_used_at"
+          "last_used_at",
+          "limits"
         ],
         "title": "KeyOut",
         "type": "object"
@@ -1490,6 +1806,61 @@
         "title": "OrganizationOut",
         "type": "object"
       },
+      "PeriodStatus": {
+        "properties": {
+          "alert_reached": {
+            "title": "Alert Reached",
+            "type": "boolean"
+          },
+          "exhausted": {
+            "title": "Exhausted",
+            "type": "boolean"
+          },
+          "period_start": {
+            "format": "date",
+            "title": "Period Start",
+            "type": "string"
+          },
+          "remaining_usd": {
+            "title": "Remaining Usd",
+            "type": "string"
+          },
+          "reserved_usd": {
+            "title": "Reserved Usd",
+            "type": "string"
+          },
+          "resets_at": {
+            "format": "date-time",
+            "title": "Resets At",
+            "type": "string"
+          },
+          "spent_usd": {
+            "title": "Spent Usd",
+            "type": "string"
+          },
+          "uncertain_usd": {
+            "title": "Uncertain Usd",
+            "type": "string"
+          },
+          "used_percent": {
+            "title": "Used Percent",
+            "type": "string"
+          }
+        },
+        "required": [
+          "period_start",
+          "resets_at",
+          "spent_usd",
+          "uncertain_usd",
+          "reserved_usd",
+          "remaining_usd",
+          "used_percent",
+          "alert_reached",
+          "exhausted"
+        ],
+        "title": "PeriodStatus",
+        "type": "object"
+      },
       "PolicyBody": {
         "additionalProperties": false,
         "description": "A policy document (SPEC.md section 9.2), exactly as it would be published.",
@@ -1744,8 +2115,11 @@
             "type": "string"
           },
           "provider_type": {
-            "const": "openai_compatible",
             "default": "openai_compatible",
+            "enum": [
+              "openai_compatible",
+              "anthropic"
+            ],
             "title": "Provider Type",
             "type": "string"
           },
@@ -4496,6 +4870,341 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/budgets": {
+      "get": {
+        "description": "At most two (one daily, one monthly), so the list is not paginated.",
+        "operationId": "list_budgets_api_v1_projects__project_id__budgets_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "The project's budgets and their current period",
+        "tags": [
+          "budgets"
+        ]
+      },
+      "post": {
+        "description": "A hard budget applies from the gateway's next request. A budget created part-way through a period counts what the project already spent in it.",
+        "operationId": "create_budget_api_v1_projects__project_id__budgets_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project has a budget for that period"
+          }
+        },
+        "summary": "Create a budget",
+        "tags": [
+          "budgets"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/budgets/{budget_id}": {
+      "delete": {
+        "description": "The project's spend is no longer limited for that period. Requests, attempts and their costs stay recorded.",
+        "operationId": "delete_budget_api_v1_projects__project_id__budgets__budget_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "budget_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Budget Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "Delete a budget",
+        "tags": [
+          "budgets"
+        ]
+      },
+      "patch": {
+        "description": "The period cannot change; delete the budget and create another. A lower limit applies from the gateway's next request; nothing already spent is undone.",
+        "operationId": "update_budget_api_v1_projects__project_id__budgets__budget_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "budget_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Budget Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "Change a budget",
+        "tags": [
+          "budgets"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/default-policy": {
       "put": {
         "description": "The policy must have an active version.",
@@ -4876,6 +5585,100 @@
           }
         },
         "summary": "Revoke a key",
+        "tags": [
+          "keys"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/keys/{key_id}/limits": {
+      "put": {
+        "description": "Replaces all three limits; `null` removes one. Takes effect on the key's next request. Needs the permission to manage limits (owners and administrators).",
+        "operationId": "set_key_limits_api_v1_projects__project_id__keys__key_id__limits_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyLimits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "Set a key's rate and concurrency limits",
         "tags": [
           "keys"
         ]

@@ -67,12 +67,20 @@ recorded.
 | `QUALITY_GATE_FAILED`, `QUALITY_SAMPLES_TOO_FEW` | The current result is below the gate's bar, or has too few samples |
 | `QUALITY_EVALUATION_MISSING`, `QUALITY_EVALUATION_STALE` | No result, or only results for an older evaluation set or deployment capability version (the gate's `missing_evaluation: reject`; `warn` makes it a warning) |
 | `QUALITY_EVIDENCE_REQUIRED` | `weighted` with a quality weight and `missing_quality: reject`, and no evidence |
+| `CIRCUIT_OPEN` | The deployment's circuit breaker is open: it failed often enough recently that it is kept out until its cooldown ends (Phase 4, ADR 0024) |
+| `BUDGET_INSUFFICIENT` | The reservation cost is more than the tightest hard budget of the project has left (Phase 4, ADR 0025) |
 
 A result is valid only for the evaluation-set version and the deployment's
 `capability_version` it was measured on; changing either makes it stale.
 
-If nothing is eligible the decision is `NO_ELIGIBLE_CANDIDATE` and the gateway
-answers `422 NO_ELIGIBLE_DEPLOYMENT`.
+If nothing is eligible the decision is `NO_ELIGIBLE_CANDIDATE`. The gateway answers
+`422 NO_ELIGIBLE_DEPLOYMENT`, except when what held the candidates back is transient or
+spend: if any candidate was held back only by an open circuit, `503
+UPSTREAM_UNAVAILABLE` with `Retry-After` (the cooldown); if every reason of some candidate
+is `BUDGET_INSUFFICIENT` (or that and `CIRCUIT_OPEN`), `429 BUDGET_EXCEEDED`.
+
+The engine itself reads nothing: the gateway puts which circuits are open and how much
+budget is left into the snapshot it passes in, as it does for the catalog and evidence.
 
 ## 4. Strategies
 
@@ -113,11 +121,14 @@ choice flipped on a 0.0005 margin once observed outputs were short.)
 ## 5. The explanation
 
 `Decision.to_dict()` is what is stored and returned, with
-`schema_version: 1`. It holds fields the engine computed, not prose:
+`schema_version: 2` (version 1 lacked the Phase 4 reason codes and
+`budget_remaining_usd`, the tightest hard budget's remaining amount when the project has
+one; stored version 1 decisions are left as they were). It holds fields the engine
+computed, not prose:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "policy": {"name": "balanced-support", "version": 2},
   "strategy": "weighted",
   "task_class": "classify",
@@ -154,8 +165,8 @@ to tie. The score is a weighted sum, so the required gain on objective *i* is
 `margin / w_i`, converted back to the objective's unit through the policy's
 range; if that exceeds the range, or the weight is 0, it is `achievable: false`.
 It is **not** a confidence or a probability, and is not labelled as one. The
-`ranking` after the selected alias lists the eligible backups, which Phase 4's
-fallback will use.
+`ranking` after the selected alias lists the eligible backups, in the order the
+gateway falls back to them before the first byte (ADR 0023).
 
 ## Verification
 
@@ -165,9 +176,10 @@ SPEC.md 7.7 worked example (the runner-up needs a predicted latency of 1740 ms),
 and 400 seeded random scenarios checked against an independently written
 oracle.
 
-## Not in Phase 2
+## Not yet
 
-Rolling latency and reliability from observed traffic, circuit breakers and
-health (Phase 4); budgets and rate limits (Phase 4); contextual or learned
-selection (post-MVP, SPEC.md 7.9); an LLM classifier for task class (the task
-class is the caller's, validated against a whitelist).
+Rolling latency and reliability learned from observed traffic (the attempts are
+recorded from Phase 4; feeding them back into the priors is later work); contextual or
+learned selection (post-MVP, SPEC.md 7.9); an LLM classifier for task class (the task
+class is the caller's, validated against a whitelist). Circuit breakers and budgets act
+as hard constraints from Phase 4; rate limits act at admission, before routing.

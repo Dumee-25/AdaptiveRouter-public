@@ -35,7 +35,7 @@ A phase is done only when its listed checks have been **run** and pass.
 | 1 | Gateway hot path: project-bound virtual keys, validation, `tenax/auto` and `tenax/<task-class>`, provider contract, mock + local OpenAI-compatible provider, sync proxy, SSE relay, structured errors, cancellation. **Done** (on branch `phase-1-gateway-hot-path` until merged). |
 | 2 | AdaptiveRouter v1 against one seeded org/project: hard constraints, fixed/priority/cheapest/latency/weighted, policy versions, explanations with decision margin, output-token rule, quality gate (seeded results), observe mode. **Done** (on branch `phase-2-adaptive-router` until merged). |
 | 3 | Connect and multitenancy: orgs/projects/RBAC, sealed credentials, managed deployment catalog and aliases, provider verification, key and policy UI. **Done** (on branch `phase-3-connect-multitenancy` until merged). |
-| 4 | Resilience and governed spend: second native provider, retries, fallback, circuit breakers, rate limits, budgets/reservations |
+| 4 | Resilience and governed spend: second native provider, retries, fallback, circuit breakers, rate limits, budgets/reservations. **Done** (on branch `phase-4-resilience-governed-spend` until merged). |
 | 5 | Insights dashboard on real persisted data |
 | 6 | Lab: playground, benchmarks, baselines, quality-gate evaluation runs |
 | 7 | Hardening and pilot readiness |
@@ -117,16 +117,29 @@ is an allowlist). Create directories and files only when something uses them.
   are rejected with `UNSUPPORTED_FEATURE`, never dropped.
 
 **Gateway**
-- Request path: `request_validation/body_limit` -> `auth/` -> `request_validation/aliases`
-  -> `routing/` (snapshot, decision) -> `providers/` (capability check, request
-  shaping; the chosen deployment's credential is opened here, for this call only)
-  -> `execution/dispatcher` or `execution/stream`. Keep that layering: adapters
-  never import from `api/`.
+- Request path: `request_validation/body_limit` -> `auth/` -> `coordination/`
+  (key limits) -> `request_validation/aliases` -> `routing/` (snapshot, decision) ->
+  `execution/attempts` (the attempt plan; per attempt: deployment admission, budget
+  reservation, `providers/` request shaping with the deployment's credential opened
+  for that call only, then `execution/dispatcher` or `execution/stream`, then
+  metering). Keep that layering: adapters never import from `api/`.
+- Attempts (ADR 0023): retry only transient failures, fall back before the first
+  byte only, within `max_total_attempts` and one deadline; a named alias is never
+  replaced. Every attempt, skipped ones included, is recorded.
+- Shared state (ADR 0024): key limits, deployment concurrency and rate caps, and
+  circuit breakers live in Redis (`app/coordination/`), through atomic Lua scripts
+  with TTLs on every key. **Fail closed**: Redis unreachable -> retryable 503, never
+  unlimited traffic. Nothing in Redis is spend.
+- Spend (ADR 0025): budget reservations, settlement and metering (`app/metering/`) are
+  written to PostgreSQL **on the request path**, not through the queue. Unable to
+  begin the request record or reserve -> retryable 503 before any upstream call. Money
+  is `Decimal`; an unreported cost is charged at its upper bound and marked
+  uncertain, never zero.
 - Routing (ADR 0014, 0016): the engine is pure and takes one snapshot; everything
   that reads or writes state is in `app/routing/`. A governed request is never
   served ungoverned (routing state unreadable -> retryable 503, no policy ->
-  `POLICY_NOT_FOUND`). Decisions, shadow evaluations and usage observations are
-  recorded **off the response path** through a bounded queue and may be dropped
+  `POLICY_NOT_FOUND`). Decisions, shadow evaluations and output-length observations
+  are recorded **off the response path** through a bounded queue and may be dropped
   under load, never the request. Put no request content in a decision record.
 - A new reason code or selection reason is a change to the explanation schema:
   bump its `schema_version`, update `docs/architecture/adaptive-router.md`, and
@@ -155,11 +168,11 @@ is an allowlist). Create directories and files only when something uses them.
   `STREAM_INTERRUPTED` event and no `[DONE]` (ADR 0012). Never fall back to
   another model after the first chunk.
 - Keys and the project's catalog are looked up on every request and not cached
-  (ADR 0010, 0019). The gateway's table definitions in `app/auth/tables.py` and
-  `app/routing/tables.py` mirror the control API's migrations; change them together
-  and run `smoke` against real PostgreSQL, which reads the decision and catalog
-  tables back.
-- Readiness depends on the gateway's own database only, never provider health.
+  (ADR 0010, 0019). The gateway's table definitions in `app/auth/tables.py`,
+  `app/routing/tables.py` and `app/metering/tables.py` mirror the control API's
+  migrations; change them together and run `smoke` against real PostgreSQL, which
+  reads the decision, catalog, attempt and budget tables back.
+- Readiness depends on the gateway's own database and Redis, never provider health.
 
 **Control API**
 - Every route that touches tenant data derives the organization from the resource it

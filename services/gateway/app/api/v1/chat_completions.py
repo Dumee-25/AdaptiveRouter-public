@@ -1,40 +1,44 @@
-"""POST /v1/chat/completions: the gateway hot path (SPEC.md sections 5.2 to 5.6, 7).
+"""POST /v1/chat/completions: the gateway hot path (SPEC.md sections 5.2 to 5.6, 7, 8, 14).
 
-authenticate -> validate -> resolve the alias -> take the routing snapshot ->
-decide -> call the provider -> return JSON, or relay SSE.
+authenticate -> the key's limits -> validate -> resolve the alias -> take the
+routing snapshot -> decide -> open the request record -> attempts (admission,
+budget reservation, call, metering; retry or fall back before the first byte)
+-> return JSON, or relay SSE -> close the request record.
 
-There is one attempt: AdaptiveRouter chooses the deployment, and failover among
-the other eligible ones arrives in Phase 4. The decision is recorded off the
-response path, and when the project names a shadow policy its decision is
-recorded too, without any upstream call (observe mode, SPEC.md section 7.10).
+The decision is recorded off the response path, and when the project names a
+shadow policy its decision is recorded too, without any upstream call (observe
+mode, SPEC.md section 7.10). The request, its attempts, their usage and cost and
+the budget reservations are not best effort: they are written on the request
+path (``app/metering/ledger.py``), and a request that cannot be recorded is not
+served.
 """
 
+import asyncio
 import logging
 import time
-from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
-from adaptive_router import Decision, PolicyConfigurationError, decide
+import anyio
+from adaptive_router import Decision, PolicyConfigurationError, decide, estimate_input_tokens
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from starlette.responses import Response
-from tenax_security.vault import CredentialOpener
 
 from app.auth.dependency import AuthContext, authenticate
+from app.coordination.admission import KeyHold, admit_key
+from app.coordination.state import Coordinator
 from app.errors import ErrorCode, ErrorResponse, GatewayError
-from app.execution import dispatcher, stream
+from app.execution import attempts, stream
+from app.metering.ledger import Ledger, RequestEnd, RequestStart, RequestStatus
 from app.providers.base import (
     ChatRequest,
-    Deployment,
     Message,
-    ProviderAdapter,
-    ProviderError,
     UnsupportedFeatureError,
     Usage,
     UsageSource,
 )
-from app.providers.credentials import CredentialUnusable, open_credential
 from app.request_id import get_request_id
 from app.request_validation.aliases import (
     TASK_CLASS_HEADER,
@@ -55,7 +59,7 @@ from app.routing.service import (
     explain_ineligible,
     policy_name_from_header,
     routing_request,
-    with_policy_timeouts,
+    unavailable,
 )
 from app.routing.snapshot import PolicyRef
 from app.settings import Settings
@@ -66,6 +70,15 @@ logger = logging.getLogger("tenax.gateway.access")
 router = APIRouter(prefix="/v1", tags=["chat"])
 
 _SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+# Errors that refuse a request before any upstream call, by rule rather than failure.
+_REJECTIONS = frozenset(
+    {
+        ErrorCode.NO_ELIGIBLE_DEPLOYMENT,
+        ErrorCode.BUDGET_EXCEEDED,
+        ErrorCode.UNSUPPORTED_FEATURE,
+    }
+)
 
 
 def _to_chat_request(body: ChatCompletionRequest) -> ChatRequest:
@@ -90,6 +103,7 @@ def _log(
     streamed: bool,
     started: float,
     outcome: str,
+    attempt_count: int | None = None,
     detail: str | None = None,
     chunks: int | None = None,
     usage: str | None = None,
@@ -97,7 +111,7 @@ def _log(
     """One metadata-only line per request. Never content, never credentials."""
     logger.info(
         "request_id=%s project_id=%s key=%s alias=%s kind=%s task_class=%s policy=%s "
-        "reason=%s deployment=%s stream=%s outcome=%s duration_ms=%d%s%s%s",
+        "reason=%s deployment=%s stream=%s outcome=%s attempts=%s duration_ms=%d%s%s%s",
         request_id,
         auth.project_id,
         auth.key_prefix,
@@ -109,6 +123,7 @@ def _log(
         deployment or "-",
         str(streamed).lower(),
         outcome,
+        attempt_count if attempt_count is not None else "-",
         round((time.monotonic() - started) * 1000),
         f" chunks={chunks}" if chunks is not None else "",
         f" usage={usage}" if usage is not None else "",
@@ -119,7 +134,11 @@ def _log(
 def _route_headers(
     *, route_id: str, policy: PolicyRef, provider: str, alias: str, expose_details: bool
 ) -> dict[str, str]:
-    """SPEC.md section 5.5. Naming the upstream is opt-in; the route is always opaque."""
+    """SPEC.md section 5.5. Naming the upstream is opt-in; the route is always opaque.
+
+    ``x-tenax-model`` names the alias that *served* the request, which after a
+    fallback is not the one the router chose first.
+    """
     headers = {
         "x-tenax-route-id": route_id,
         "x-tenax-policy-version": f"{policy.name}@{policy.version}",
@@ -128,32 +147,6 @@ def _route_headers(
         headers["x-tenax-provider"] = provider
         headers["x-tenax-model"] = alias
     return headers
-
-
-def _with_credential(opener: CredentialOpener, deployment: Deployment) -> Deployment:
-    """The deployment with its credential opened, for this call only.
-
-    Opened at the moment of use and never cached on the catalog or logged. A
-    credential that cannot be opened (a key was rotated out, or the row was
-    tampered with) is a configuration fault, not the caller's, and is reported
-    without any detail.
-    """
-    if deployment.sealed_credential is None:
-        return deployment
-    if deployment.org_id is None or deployment.provider_account_id is None:
-        raise GatewayError(ErrorCode.INTERNAL_ERROR, "The provider credential could not be used.")
-    try:
-        secret = open_credential(
-            opener,
-            org_id=deployment.org_id,
-            provider_account_id=deployment.provider_account_id,
-            sealed=deployment.sealed_credential,
-        )
-    except CredentialUnusable:
-        raise GatewayError(
-            ErrorCode.INTERNAL_ERROR, "The provider credential could not be used."
-        ) from None
-    return replace(deployment, api_key=secret)
 
 
 def _observe_output(
@@ -212,6 +205,54 @@ def _served_record(
     )
 
 
+async def _begin(ledger: Ledger, start: RequestStart, *, timeout_seconds: float) -> None:
+    """Open the request's record. Without it the request is not served (fail closed)."""
+    try:
+        async with asyncio.timeout(timeout_seconds):
+            await ledger.begin(start)
+    except Exception as exc:
+        logger.error("request record unavailable (%s)", type(exc).__name__)
+        raise unavailable("Metering is temporarily unavailable.") from exc
+
+
+async def _finish(
+    ledger: Ledger, start: RequestStart, end: RequestEnd, *, timeout_seconds: float
+) -> None:
+    """Close the request's record. A failure here is logged; the response stands."""
+    try:
+        with anyio.CancelScope(shield=True):
+            async with asyncio.timeout(timeout_seconds):
+                await ledger.finish(start, end)
+    except Exception as exc:
+        logger.error(
+            "request_id=%s could not be closed in the ledger (%s)",
+            start.request_id,
+            type(exc).__name__,
+        )
+
+
+def _end(
+    status: RequestStatus,
+    start: RequestStart,
+    totals: attempts.Totals | None,
+    *,
+    error_code: str | None = None,
+) -> RequestEnd:
+    now = datetime.now(UTC)
+    served = totals.served if totals is not None else None
+    return RequestEnd(
+        status=status,
+        ended_at=now,
+        duration_ms=max(0, int((now - start.started_at).total_seconds() * 1000)),
+        attempt_count=totals.dispatched if totals is not None else 0,
+        error_code=error_code,
+        served_alias=served.alias if served is not None else None,
+        served_deployment_id=served.deployment.deployment_id if served is not None else None,
+        cost_usd=totals.cost_usd if totals is not None and totals.dispatched else None,
+        cost_uncertain=totals.cost_uncertain if totals is not None else False,
+    )
+
+
 @router.post(
     "/chat/completions",
     response_model=ChatCompletionResponse,
@@ -243,10 +284,11 @@ def _served_record(
             "description": "A chat completion, or with `stream: true` a `text/event-stream` "
             "of `chat.completion.chunk` events ending in `data: [DONE]`. A stream that "
             'fails after it began ends with a `data: {"error": ...}` event (code '
-            "`STREAM_INTERRUPTED`) and no `[DONE]`. Headers: `x-tenax-request-id`, "
-            "`x-tenax-route-id` (opaque), `x-tenax-policy-version` (`name@version`) and, "
-            "when the gateway is configured to expose it, `x-tenax-provider` and "
-            "`x-tenax-model`.",
+            "`STREAM_INTERRUPTED`) and no `[DONE]`; it is never continued by another model. "
+            "Headers: `x-tenax-request-id`, `x-tenax-route-id` (opaque), "
+            "`x-tenax-policy-version` (`name@version`) and, when the gateway is configured "
+            "to expose it, `x-tenax-provider` and `x-tenax-model` (the alias that served the "
+            "request, after any fallback).",
             "content": {"text/event-stream": {"schema": {"type": "string"}}},
         },
         400: {"model": ErrorResponse, "description": "Invalid or unsupported request"},
@@ -263,8 +305,19 @@ def _served_record(
             "description": "`NO_ELIGIBLE_DEPLOYMENT`: no permitted deployment can serve the "
             "request under the policy in force. The message lists why each was excluded.",
         },
+        429: {
+            "model": ErrorResponse,
+            "description": "`RATE_LIMITED`: the key's request, token or concurrency limit "
+            "(retryable; see `Retry-After`). `BUDGET_EXCEEDED`: a hard budget of the "
+            "project cannot cover the request (not retryable until the period resets).",
+        },
         502: {"model": ErrorResponse, "description": "The upstream rejected the request"},
-        503: {"model": ErrorResponse, "description": "The upstream or routing is unavailable"},
+        503: {
+            "model": ErrorResponse,
+            "description": "The upstream is unavailable (after any retries and fallback), or "
+            "the gateway cannot govern the request right now (routing, rate-limit or "
+            "metering state unavailable). Retryable.",
+        },
         504: {"model": ErrorResponse, "description": "The upstream timed out"},
     },
 )
@@ -280,27 +333,62 @@ async def create_chat_completion(
     project's default policy applies. Parameters outside the documented subset
     are rejected, not ignored.
     """
-    started = time.monotonic()
-    request_id = get_request_id(request)
     settings: Settings = request.app.state.settings
-    routing: RoutingService = request.app.state.routing
-    opener: CredentialOpener = request.app.state.opener
-    recorder: DecisionRecorder = request.app.state.recorder
+    coordinator: Coordinator = request.app.state.coordinator
 
     if body.stream_options is not None and not body.stream:
         raise GatewayError(
             ErrorCode.INVALID_REQUEST, "stream_options is only allowed when stream is true."
         )
-    policy_name = policy_name_from_header(request.headers.get(POLICY_HEADER))
+    chat = _to_chat_request(body)
 
+    # The key's own limits come first, so a key over its limit costs almost nothing.
+    input_chars = sum(len(message.content) for message in chat.messages)
+    hold = await admit_key(
+        coordinator,
+        key_id=auth.key_id,
+        limits=auth.limits,
+        tokens=estimate_input_tokens(input_chars).tokens + (chat.max_tokens or 0),
+        timeout_seconds=settings.redis_timeout_seconds,
+    )
+    handed_off = False
+    try:
+        response = await _serve(request, body, chat, auth, hold)
+        # A stream releases the key's hold when it ends, not when its headers are sent.
+        handed_off = isinstance(response, stream.RelayResponse)
+        return response
+    finally:
+        if not handed_off:
+            with anyio.CancelScope(shield=True):
+                await hold.release(tokens_used=0, timeout_seconds=settings.redis_timeout_seconds)
+
+
+async def _serve(
+    request: Request,
+    body: ChatCompletionRequest,
+    chat: ChatRequest,
+    auth: AuthContext,
+    hold: KeyHold,
+) -> Response:
+    started = time.monotonic()
+    started_at = datetime.now(UTC)
+    request_id = get_request_id(request)
+    settings: Settings = request.app.state.settings
+    routing: RoutingService = request.app.state.routing
+    recorder: DecisionRecorder = request.app.state.recorder
+    ledger: Ledger = request.app.state.ledger
+    services: attempts.Services = request.app.state.attempt_services
+    state_timeout = settings.routing_state_timeout_seconds
+
+    policy_name = policy_name_from_header(request.headers.get(POLICY_HEADER))
     parsed = parse_model(
         body.model,
         header_task_class=request.headers.get(TASK_CLASS_HEADER),
         project_task_classes=auth.task_classes,
     )
-    chat = _to_chat_request(body)
 
-    # The project's catalog, the policy in force and the evidence, read together.
+    # The project's catalog, the policy in force, the evidence, which circuits are
+    # open and what the budgets have left, read together.
     snapshot = await routing.snapshot(
         auth.project_id, policy_name=policy_name, task_class=parsed.task_class
     )
@@ -370,52 +458,26 @@ async def create_chat_completion(
             )
         )
 
-    if decision.selected is None:
-        _log(
-            request_id=request_id,
-            auth=auth,
-            resolved=resolved,
-            deployment=None,
-            policy=policy,
-            reason=decision.selection_reason,
-            streamed=chat.stream,
-            started=started,
-            outcome="no_eligible_deployment",
-        )
-        raise explain_ineligible(decision, policy_name=policy.name, version=policy.version)
-
-    configured = catalog.get(decision.selected)
-    if configured is None:  # candidates and deployments are built together
-        raise GatewayError(ErrorCode.INTERNAL_ERROR, "The selected deployment is not available.")
-    # The policy in force caps the call's timeouts; the same version is kept for the
-    # whole request, whatever is activated meanwhile.
-    deployment = with_policy_timeouts(configured, served_policy.document)
-    adapter: ProviderAdapter = request.app.state.providers[deployment.provider_type]
-    try:
-        adapter.validate_capabilities(chat, deployment)
-    except UnsupportedFeatureError as exc:
-        # The router filters on the same capabilities, so this is a defence, not a path.
-        raise GatewayError(
-            ErrorCode.UNSUPPORTED_FEATURE,
-            f"The model alias {deployment.alias!r} does not support {exc.feature}.",
-        ) from exc
-    # Opened only now, for this one call (SPEC.md section 13.2).
-    callable_deployment = _with_credential(opener, deployment)
-    prepared = adapter.prepare_request(chat, callable_deployment)
-
-    candidate = catalog.candidates.get(deployment.alias)
-    headers = _route_headers(
-        route_id=f"rt_{route_id.hex}",
-        policy=policy,
-        provider=candidate.provider if candidate else "",
-        alias=deployment.alias,
-        expose_details=settings.expose_route_details,
+    # The request's durable record shares its id with the routing decision.
+    start = RequestStart(
+        id=route_id,
+        request_id=request_id,
+        org_id=auth.org_id,
+        project_id=auth.project_id,
+        key_id=auth.key_id,
+        policy_version_id=policy.version_id,
+        requested_model=body.model,
+        task_class=resolved.task_class,
+        streamed=chat.stream,
+        started_at=started_at,
     )
+    await _begin(ledger, start, timeout_seconds=state_timeout)
 
     def log(
         *,
-        streamed: bool,
         outcome: str,
+        deployment: str | None = None,
+        attempt_count: int | None = None,
         detail: str | None = None,
         chunks: int | None = None,
         usage: str | None = None,
@@ -424,72 +486,200 @@ async def create_chat_completion(
             request_id=request_id,
             auth=auth,
             resolved=resolved,
-            deployment=deployment.alias,
+            deployment=deployment,
             policy=policy,
             reason=decision.selection_reason,
-            streamed=streamed,
+            streamed=chat.stream,
             started=started,
             outcome=outcome,
+            attempt_count=attempt_count,
             detail=detail,
             chunks=chunks,
             usage=usage,
         )
 
+    if decision.selected is None:
+        error = explain_ineligible(
+            decision,
+            policy_name=policy.name,
+            version=policy.version,
+            circuit_cooldown_seconds=settings.circuit_cooldown_seconds,
+        )
+        await _finish(
+            ledger,
+            start,
+            _end(RequestStatus.REJECTED, start, None, error_code=error.code.value),
+            timeout_seconds=state_timeout,
+        )
+        log(outcome=error.code.value.lower())
+        raise error
+
+    runner: attempts.AttemptRunner | None = None
+    try:
+        # The routed choice and, when the policy allows, its eligible backups, under
+        # the one policy version this request was decided with.
+        targets = attempts.plan_targets(
+            decision,
+            catalog,
+            served_policy.document,
+            chat,
+            request.app.state.providers,
+            explicit=named is not None,
+        )
+        runner = attempts.AttemptRunner(
+            services,
+            request=start,
+            chat=chat,
+            targets=targets,
+            policy=attempts.RetryPolicy.of(
+                served_policy.document, backoff_seconds=settings.retry_backoff_seconds
+            ),
+        )
+        if not chat.stream:
+            target, result = await runner.complete()
+        else:
+            opened = await runner.open_stream()
+    except GatewayError as error:
+        totals = runner.totals if runner is not None else None
+        rejected = error.code in _REJECTIONS and (totals is None or totals.dispatched == 0)
+        await _finish(
+            ledger,
+            start,
+            _end(
+                RequestStatus.REJECTED if rejected else RequestStatus.FAILED,
+                start,
+                totals,
+                error_code=error.code.value,
+            ),
+            timeout_seconds=state_timeout,
+        )
+        await hold.release(
+            tokens_used=totals.tokens if totals is not None else 0,
+            timeout_seconds=settings.redis_timeout_seconds,
+        )
+        log(
+            outcome=error.code.value.lower(),
+            attempt_count=totals.dispatched if totals is not None else 0,
+        )
+        raise
+    except BaseException:
+        # The client went away (or the server is stopping) before a response began.
+        totals = runner.totals if runner is not None else None
+        await _finish(
+            ledger,
+            start,
+            _end(RequestStatus.CANCELLED, start, totals, error_code=None),
+            timeout_seconds=state_timeout,
+        )
+        with anyio.CancelScope(shield=True):
+            await hold.release(
+                tokens_used=totals.tokens if totals is not None else 0,
+                timeout_seconds=settings.redis_timeout_seconds,
+            )
+        raise
+
     if not chat.stream:
-        try:
-            result = await dispatcher.complete(adapter, callable_deployment, prepared)
-        except ProviderError as exc:
-            log(streamed=False, outcome=str(exc.kind), detail=exc.detail)
-            raise dispatcher.to_gateway_error(exc) from exc
+        totals = runner.totals
+        await _finish(
+            ledger,
+            start,
+            _end(RequestStatus.SUCCEEDED, start, totals),
+            timeout_seconds=state_timeout,
+        )
         _observe_output(
             recorder,
             auth=auth,
             task_class=resolved.task_class,
-            deployment_id=deployment.deployment_id,
+            deployment_id=target.deployment.deployment_id,
             usage=result.usage,
         )
-        log(streamed=False, outcome="ok", usage=result.usage.source.value)
-        return JSONResponse(result.payload, headers=headers)
+        await hold.release(
+            tokens_used=totals.tokens, timeout_seconds=settings.redis_timeout_seconds
+        )
+        log(
+            outcome="ok",
+            deployment=target.alias,
+            attempt_count=totals.dispatched,
+            usage=result.usage.source.value,
+        )
+        return JSONResponse(
+            result.payload,
+            headers=_route_headers(
+                route_id=f"rt_{route_id.hex}",
+                policy=policy,
+                provider=target.provider,
+                alias=target.alias,
+                expose_details=settings.expose_route_details,
+            ),
+        )
 
-    try:
-        first, events = await stream.open_stream(adapter, callable_deployment, prepared)
-    except ProviderError as exc:
-        log(streamed=True, outcome=str(exc.kind), detail=exc.detail)
-        raise dispatcher.to_gateway_error(exc) from exc
+    served = opened.target
+    committed_runner = runner
 
-    def finish(outcome: stream.StreamOutcome) -> None:
+    async def finish(outcome: stream.StreamOutcome) -> None:
+        label = await committed_runner.finish_stream(opened, outcome)
+        totals = committed_runner.totals
+        status = {
+            "succeeded": RequestStatus.SUCCEEDED,
+            "cancelled": RequestStatus.CANCELLED,
+        }.get(label, RequestStatus.INTERRUPTED)
+        await _finish(
+            ledger,
+            start,
+            _end(
+                status,
+                start,
+                totals,
+                error_code=None if outcome.completed else ErrorCode.STREAM_INTERRUPTED.value,
+            ),
+            timeout_seconds=state_timeout,
+        )
         if outcome.completed:
-            label = "ok"
             # Only a stream that ran to its end has usage worth learning from.
             _observe_output(
                 recorder,
                 auth=auth,
                 task_class=resolved.task_class,
-                deployment_id=deployment.deployment_id,
+                deployment_id=served.deployment.deployment_id,
                 usage=outcome.usage,
             )
-        elif outcome.client_disconnected:
-            label = "client_disconnected"
-        else:
-            label = "interrupted"
+        await hold.release(
+            tokens_used=totals.tokens, timeout_seconds=settings.redis_timeout_seconds
+        )
         usage = outcome.usage.source if outcome.usage else UsageSource.UNAVAILABLE
         log(
-            streamed=True,
-            outcome=label,
+            outcome="ok"
+            if outcome.completed
+            else "client_disconnected"
+            if outcome.client_disconnected
+            else "interrupted",
+            deployment=served.alias,
+            attempt_count=totals.dispatched,
             detail=outcome.failure,
             chunks=outcome.chunks,
             usage=usage.value,
         )
 
+    finisher = stream.Finish(finish)
     body_iterator = stream.relay(
-        first,
-        events,
+        opened.first,
+        opened.events,
         request_id=request_id,
         include_usage=chat.include_usage,
         max_seconds=settings.stream_max_seconds,
         outcome=stream.StreamOutcome(),
-        on_finish=finish,
+        on_finish=finisher,
     )
-    return StreamingResponse(
-        body_iterator, media_type="text/event-stream", headers={**_SSE_HEADERS, **headers}
+    headers = _route_headers(
+        route_id=f"rt_{route_id.hex}",
+        policy=policy,
+        provider=served.provider,
+        alias=served.alias,
+        expose_details=settings.expose_route_details,
+    )
+    return stream.RelayResponse(
+        body_iterator,
+        events=opened.events,
+        finish=finisher,
+        headers={**_SSE_HEADERS, **headers},
     )

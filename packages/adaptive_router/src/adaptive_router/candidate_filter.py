@@ -135,6 +135,7 @@ def constraint_reasons(
     facts: Facts,
     quality: QualityEvidence,
     quality_evidence_required: bool,
+    budget_remaining_usd: Decimal | None = None,
 ) -> list[Ineligible]:
     constraints = policy.constraints
     capabilities = candidate.capabilities
@@ -142,6 +143,8 @@ def constraint_reasons(
 
     if not candidate.enabled:
         reasons.append(Ineligible.DEPLOYMENT_DISABLED)
+    if candidate.circuit_open:
+        reasons.append(Ineligible.CIRCUIT_OPEN)
 
     if constraints.provider_allowlist and candidate.provider not in constraints.provider_allowlist:
         reasons.append(Ineligible.PROVIDER_NOT_ALLOWED)
@@ -182,6 +185,13 @@ def constraint_reasons(
         # answer cannot breach it (SPEC.md sections 7.2 and 14.2).
         if cap is not None and facts.reservation_cost is not None and facts.reservation_cost > cap:
             reasons.append(Ineligible.COST_ABOVE_LIMIT)
+        # The same upper bound is what a hard budget must be able to reserve.
+        if (
+            budget_remaining_usd is not None
+            and facts.reservation_cost is not None
+            and facts.reservation_cost > budget_remaining_usd
+        ):
+            reasons.append(Ineligible.BUDGET_INSUFFICIENT)
 
     if candidate.latency is None or facts.ttfb_ms is None or facts.duration_ms is None:
         reasons.append(Ineligible.LATENCY_UNKNOWN)

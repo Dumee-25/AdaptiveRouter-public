@@ -16,6 +16,7 @@ import type { ProviderOut, VerificationOut } from "@/lib/control-api.types";
 import { call, requireConsoleContext } from "@/lib/dal";
 import { optionalText, raw, text } from "@/lib/form";
 import { PERMISSIONS } from "@/lib/permissions";
+import { isProviderType } from "@/lib/provider-types";
 import { describeFailure } from "@/lib/status";
 
 const NOT_PERMITTED: ActionState = {
@@ -30,6 +31,13 @@ export async function createProvider(
   const context = await requireConsoleContext();
   if (!context.can(PERMISSIONS.providersManage)) return NOT_PERMITTED;
 
+  const providerType = text(formData, "provider_type") || "openai_compatible";
+  if (!isProviderType(providerType)) {
+    return {
+      status: "error",
+      message: "Choose one of the API styles offered.",
+    };
+  }
   const secret = raw(formData, "secret");
   let created: ProviderOut;
   try {
@@ -39,7 +47,7 @@ export async function createProvider(
         organization_id: context.membership.organization_id,
         name: text(formData, "name"),
         vendor: text(formData, "vendor"),
-        provider_type: "openai_compatible",
+        provider_type: providerType,
         base_url: text(formData, "base_url"),
         secret: secret === "" ? null : secret,
       },

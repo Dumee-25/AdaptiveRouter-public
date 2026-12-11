@@ -275,9 +275,12 @@ class StuckWriter(RecordingWriter):
         await asyncio.sleep(3600)
 
 
-def test_a_stuck_database_neither_delays_nor_fails_responses(key_store: Any, opener: Any) -> None:
+def test_a_stuck_database_neither_delays_nor_fails_responses(
+    key_store: Any, opener: Any, ledger: Any, redis_server: Any
+) -> None:
     from app.main import create_app
     from app.settings import Settings
+    from tests.conftest import fake_redis
 
     app = create_app(
         Settings(decision_queue_size=2, decision_flush_seconds=0.05),
@@ -286,6 +289,8 @@ def test_a_stuck_database_neither_delays_nor_fails_responses(key_store: Any, ope
         decision_writer=StuckWriter(),
         opener=opener,
         upstream_transport=httpx2.MockTransport(upstream_ok),
+        redis_client=fake_redis(redis_server),
+        ledger=ledger,
     )
     with TestClient(app) as client:
         statuses = [post(client).status_code for _ in range(6)]

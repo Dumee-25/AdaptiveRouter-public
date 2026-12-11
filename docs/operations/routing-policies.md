@@ -69,7 +69,7 @@ abridged:
 | `routing.missing_quality` | What a missing quality estimate means: `conservative_prior`, `disable_weight`, `reject`. Required when the quality weight is above 0 |
 | `routing.output_token_estimate` | The two output-token numbers (scoring and reservation) |
 | `constraints` | Hard constraints: cost cap, deadline, provider and region allowlists, streaming compatibility, quality gates |
-| `reliability` | The timeout budget (`connect < first byte <= deadline`), which also caps the upstream call. `max_total_attempts`, retry and fallback rules are validated and stored; **they are acted on from Phase 4** |
+| `reliability` | The timeout budget (`connect < first byte <= deadline`), which also caps the upstream call. `max_total_attempts` bounds the upstream calls of one request; `retry_transient_statuses` lists the statuses worth another try; `fallback_before_first_byte` lets `tenax/auto` fall back through the ranking ([resilience and spend](resilience-and-spend.md)) |
 
 Validation rejects a document with weights that do not sum to 1, an
 inconsistent timeout budget, a pool alias the catalog does not have, a provider
@@ -209,7 +209,7 @@ chat -d @long.json
 
 # 3. cost-sensitive: the cheapest policy, which prefers the local model
 chat -H "x-tenax-policy: cheapest" -d '{"model":"tenax/summarize","max_tokens":40,"messages":[{"role":"user","content":"Summarise: the printer is out of toner."}]}'
-# x-tenax-model: local   (a 503 if Ollama is not running: failover is Phase 4)
+# x-tenax-model: local   (if Ollama is not running, the next eligible deployment serves)
 ```
 
 ## Reading decisions
@@ -244,8 +244,8 @@ observed policy the default.
 
 ## Limits
 
-- One attempt per request. A deployment that fails fails the request; the
-  ranking already holds the eligible backups for Phase 4's failover.
+- Fallback follows the ranking of one decision, before the first byte only, and
+  only for `tenax/auto` and `tenax/<task-class>`; a named alias is never replaced.
 - Latency and reliability are declared priors, not live measurements.
 - Output lengths are learned only from provider-reported usage on completed
   requests; a new deployment starts from the policy default.

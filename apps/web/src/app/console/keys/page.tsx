@@ -3,7 +3,12 @@ import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
 
-import { createKey, revokeKey, rotateKey } from "@/app/console/actions/keys";
+import {
+  createKey,
+  revokeKey,
+  rotateKey,
+  setKeyLimits,
+} from "@/app/console/actions/keys";
 import { ActionForm, SubmitButton } from "@/components/client/action-form";
 import { ConfirmAction } from "@/components/client/confirm-action";
 import {
@@ -34,13 +39,64 @@ const FILTERS = [
   ["revoked", "Revoked"],
 ] as const;
 
+/** A key's limits in words; "none" when it has none. */
+function describeLimits(limits: KeyOut["limits"]): string {
+  const parts = [
+    limits.rate_limit_rpm
+      ? `${limits.rate_limit_rpm.toLocaleString("en-US")} requests per minute`
+      : null,
+    limits.rate_limit_tpm
+      ? `${limits.rate_limit_tpm.toLocaleString("en-US")} tokens per minute`
+      : null,
+    limits.max_concurrent_requests
+      ? `${limits.max_concurrent_requests.toLocaleString("en-US")} at once`
+      : null,
+  ].filter((part) => part !== null);
+  return parts.length > 0 ? parts.join(" · ") : "none";
+}
+
+function LimitsForm({ apiKey }: { apiKey: KeyOut }) {
+  const fields = [
+    ["rate_limit_rpm", "Requests per minute"],
+    ["rate_limit_tpm", "Tokens per minute"],
+    ["max_concurrent_requests", "Requests at once"],
+  ] as const;
+  return (
+    <ActionForm
+      action={setKeyLimits.bind(null, apiKey.id)}
+      className="form-inline-compact"
+      resetOnSuccess={false}
+    >
+      {fields.map(([name, label]) => (
+        <Field key={name} label={label} htmlFor={`${name}-${apiKey.id}`}>
+          <input
+            id={`${name}-${apiKey.id}`}
+            name={name}
+            inputMode="numeric"
+            defaultValue={apiKey.limits[name] ?? ""}
+            placeholder="no limit"
+            autoComplete="off"
+          />
+        </Field>
+      ))}
+      <div className="btn-row">
+        <SubmitButton variant="secondary" pendingLabel="Saving…">
+          Save limits
+        </SubmitButton>
+      </div>
+    </ActionForm>
+  );
+}
+
 function KeyItem({
   apiKey,
   canRevoke,
+  canLimit,
   now,
 }: {
   apiKey: KeyOut;
   canRevoke: boolean;
+  canLimit: boolean;
   now: Date;
 }) {
   const status = keyStatus(apiKey.status);
@@ -76,8 +132,14 @@ function KeyItem({
               ? "call the gateway"
               : apiKey.scopes.join(", "),
           ],
+          ["Limits", describeLimits(apiKey.limits)],
         ]}
       />
+      {canLimit && apiKey.status !== "revoked" ? (
+        <div className="item-actions">
+          <LimitsForm apiKey={apiKey} />
+        </div>
+      ) : null}
       {canRevoke && apiKey.status === "active" ? (
         <div className="item-actions">
           <ActionForm
@@ -133,6 +195,7 @@ async function Keys({
     return <Denied what="see this project's API keys" />;
   const canCreate = context.can(PERMISSIONS.keysCreate);
   const canRevoke = context.can(PERMISSIONS.keysRevoke);
+  const canLimit = context.can(PERMISSIONS.limitsManage);
 
   const wanted = typeof query.status === "string" ? query.status : "";
   const filter = FILTERS.some(([value]) => value === wanted) ? wanted : "";
@@ -231,6 +294,7 @@ async function Keys({
                 key={apiKey.id}
                 apiKey={apiKey}
                 canRevoke={canRevoke}
+                canLimit={canLimit}
                 now={now}
               />
             ))}
