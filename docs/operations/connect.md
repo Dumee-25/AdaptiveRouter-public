@@ -58,7 +58,8 @@ The console's **Overview** lists the steps and ticks each from what actually exi
 
 4. **Alias.** *Connect > Model aliases*. Map a name your application will use (for example
    `support-chat`) to one or more deployments in priority order. The first usable one
-   (enabled, on a verified account) serves; the others are the failover order for Phase 4.
+   (enabled, on a verified account) serves. Fallback across deployments happens between
+   the aliases of a policy's pool (`tenax/auto`), not yet within one alias's list.
    An alias can only use deployments of the project's own organization.
 5. **Policy.** *Routing > Policies*. Start from a template, **Check** it (the same
    validator the API uses, naming the exact problem), publish, activate, and make it the
@@ -121,8 +122,8 @@ is made by hand ([API reference](../api/control-api.md#roles-and-permissions)).
 
 - Declared, not measured: prices, speeds, reliability and capabilities are what an
   administrator typed, labelled as such. Nothing is probed to fill them in.
-- One adapter, `openai_compatible` (OpenAI-compatible servers, Ollama, vLLM, llama.cpp). No
-  provider-native OpenAI or Anthropic adapter, no failover and no budgets or rate limits
-  before Phase 4.
+- Two adapters: `openai_compatible` (OpenAI-compatible servers, Ollama, vLLM, llama.cpp)
+  and `anthropic` (the native Messages API). Retries, fallback, budgets and rate limits
+  are in [resilience and spend](resilience-and-spend.md).
 - No usage, spend or traces in the console (Phase 5) and no benchmarks (Phase 6).
 - No e-mail invitations, password reset or SSO.

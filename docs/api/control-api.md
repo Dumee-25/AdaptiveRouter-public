@@ -1,4 +1,4 @@
-# Control API (Phase 3)
+# Control API (Phase 4)
 
 The management plane: sign-in, organizations and their members, projects, provider
 accounts, deployments, model aliases, virtual keys, routing policies and the audit log.
@@ -84,10 +84,10 @@ Roles are per organization ([ADR 0018](../adr/0018-identity-sessions-and-roles.m
 | Permission | owner | admin | engineer | analyst | viewer |
 |---|:-:|:-:|:-:|:-:|:-:|
 | `org.read`, `projects.read`, `deployments.read` | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `policies.read` | ✓ | ✓ | ✓ | ✓ | |
+| `policies.read`, `budgets.read` | ✓ | ✓ | ✓ | ✓ | |
 | `members.read`, `providers.read`, `keys.read` | ✓ | ✓ | ✓ | | |
 | `keys.create`, `policies.validate` | ✓ | ✓ | ✓ | | |
-| `projects.create`, `providers.manage`, `deployments.manage`, `aliases.manage`, `keys.revoke`, `policies.publish`, `members.manage`, `audit.read` | ✓ | ✓ | | | |
+| `projects.create`, `providers.manage`, `deployments.manage`, `aliases.manage`, `keys.revoke`, `policies.publish`, `members.manage`, `audit.read`, `budgets.manage`, `limits.manage` | ✓ | ✓ | | | |
 | `org.manage` | ✓ | | | | |
 
 An administrator may add, change or remove only engineers, analysts and viewers, so an
@@ -123,7 +123,7 @@ Paths are under `/api/v1`. "Needs" is the permission checked on the owning organ
 | | | Needs |
 |---|---|---|
 | `GET /providers`, `GET /providers/{id}` | Accounts: name, vendor, address, status, last verified, last four of the key | `providers.read` |
-| `POST /providers` | `{organization_id, name, vendor, base_url, secret?}`. The address must be on the operator's allowlist. Starts `pending` | `providers.manage` |
+| `POST /providers` | `{organization_id, name, vendor, base_url, provider_type?, secret?}`. `provider_type` is `openai_compatible` (the default) or `anthropic` (the native Messages API). The address must be on the operator's allowlist. Starts `pending` | `providers.manage` |
 | `PATCH /providers/{id}` | Rename, disable (`disabled`) or ask to be verified again (`pending`) | `providers.manage` |
 | `POST /providers/{id}/rotate-credential` | `{secret}`: replace the credential; used from the next request | `providers.manage` |
 | `POST /providers/{id}/test` | Verify through the gateway. `{ok, status, latency_ms, error_code, checked_at}`; `503` if the gateway cannot be asked; `409` for a disabled account | `providers.manage` |
@@ -135,7 +135,7 @@ Paths are under `/api/v1`. "Needs" is the permission checked on the owning organ
 |---|---|---|
 | `GET /deployments`, `GET /deployments/{id}` | Model, capabilities (declared), limits, region, current price, priors, last health | `deployments.read` |
 | `POST /deployments` | Register a model on one of the organization's accounts | `deployments.manage` |
-| `PATCH /deployments/{id}` | Changing the model, capabilities or limits makes a new capability version (earlier quality results go stale). A new rate card applies from today and the history is kept | `deployments.manage` |
+| `PATCH /deployments/{id}` | Changing the model, capabilities or limits makes a new capability version (earlier quality results go stale). A new rate card applies from today and the history is kept. `max_concurrency` (calls in flight at once across every gateway; `null` is the gateway's default ceiling) and `rate_limit_rpm` (the provider's limit, if known) are operational and make no new version | `deployments.manage` |
 | `DELETE /deployments/{id}` | `409` while an alias uses it. Removes its prices, capability history, health samples and quality results | `deployments.manage` |
 | `GET /deployments/{id}/health` | Recent verification samples, newest first | `deployments.read` |
 
@@ -155,6 +155,18 @@ Paths are under `/api/v1`. "Needs" is the permission checked on the owning organ
 | `POST /projects/{project_id}/keys` | `{name, scopes?, expires_at?}`. The key is in the response **once** | `keys.create` |
 | `POST /projects/{project_id}/keys/{key_id}/rotate` | A new key; the old one works for `grace_seconds` (default 3600, `0` revokes it now) | `keys.revoke` |
 | `DELETE /projects/{project_id}/keys/{key_id}` | Revoke (effective on the next request) | `keys.revoke` |
+| `PUT /projects/{project_id}/keys/{key_id}/limits` | `{rate_limit_rpm, rate_limit_tpm, max_concurrent_requests}`, each a positive integer or `null` for none; replaces all three, from the key's next request. A rotation keeps them; `409` for a revoked key | `limits.manage` |
+
+Every key in a list carries its `limits`.
+
+**Budgets** ([ADR 0025](../adr/0025-budgets-and-metering-in-postgresql.md))
+
+| | | Needs |
+|---|---|---|
+| `GET /projects/{project_id}/budgets` | The project's budgets (at most one `daily`, one `monthly`) with the current period: `spent_usd` (of which `uncertain_usd` was charged at an upper bound because no usage was reported), `reserved_usd` (held by requests in progress), `remaining_usd`, `used_percent`, `alert_reached`, `exhausted`, `resets_at` (00:00 UTC) | `budgets.read` |
+| `POST /projects/{project_id}/budgets` | `{period, limit_usd, limit_mode?, alert_threshold_percent?}`; `limit_mode` is `hard` (the default: refuse what would not fit) or `soft` (report only). USD only. `409` if the project has a budget for that period. Counts what was already spent in the current period | `budgets.manage` |
+| `PATCH /projects/{project_id}/budgets/{budget_id}` | `{limit_usd?, limit_mode?, alert_threshold_percent?}`; the period cannot change | `budgets.manage` |
+| `DELETE /projects/{project_id}/budgets/{budget_id}` | The spend stays recorded; it is no longer limited | `budgets.manage` |
 
 **Routing policies** ([routing policies](../operations/routing-policies.md))
 
@@ -181,11 +193,13 @@ holding identifiers and versions and never secrets or content. Events:
 `deployment.created`, `deployment.updated`, `deployment.deleted`, `alias.created`,
 `alias.updated`, `alias.deleted`, `key.created`, `key.rotated`, `key.revoked`,
 `policy.published`, `policy.activated`, `policy.default_set`, `policy.shadow_set`,
-`policy.shadow_cleared` and `auth.locked`.
+`policy.shadow_cleared`, `key.limits_updated`, `budget.created`, `budget.updated`,
+`budget.deleted` and `auth.locked`.
 
 ## Not in this phase
 
-Usage, spend, traces and analytics endpoints (Insights, Phase 5), evaluation and benchmark
-endpoints (Lab, Phase 6), budgets and rate limits (Phase 4), e-mail invitations, password
-reset, SSO and API tokens for automation. A script can sign in as an ordinary account and
+Usage, spend, traces and analytics endpoints (Insights, Phase 5: the gateway records every
+request, attempt, usage and cost from Phase 4, and the budget list shows the current
+period, but there is no usage-metering endpoint yet), organization- and key-level budgets,
+evaluation and benchmark endpoints (Lab, Phase 6), e-mail invitations, password reset, SSO and API tokens for automation. A script can sign in as an ordinary account and
 send the CSRF token, as above; there is no machine credential for this API yet.

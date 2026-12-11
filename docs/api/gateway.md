@@ -1,4 +1,4 @@
-# Gateway API (Phase 3)
+# Gateway API (Phase 4)
 
 An OpenAI-compatible Chat Completions endpoint for a documented subset. This is
 the contract as built; the machine-readable version is
@@ -13,9 +13,14 @@ Locally the gateway listens on `http://127.0.0.1:18080`.
 >
 > **What routing means today.** `tenax/auto` and `tenax/<task-class>` are routed
 > by AdaptiveRouter under the project's routing policy: hard constraints first,
-> then the policy's strategy among what remains. There is **one attempt**: when
-> the chosen deployment fails the request fails, because failover is Phase 4.
-> See [Routing](#routing).
+> then the policy's strategy among what remains. If the chosen deployment fails
+> before the first byte, the gateway retries or falls back to the next eligible
+> deployment, within the policy's attempt limit and deadline; never after a stream
+> has started. See [Routing](#routing) and [Retries and fallback](#retries-and-fallback).
+>
+> **What it costs.** Every request and every upstream attempt is recorded with its
+> usage and cost. A project's hard budget is enforced before any provider is called,
+> and a key may carry rate and concurrency limits. See [Limits and budgets](#limits-and-budgets).
 
 ## Authentication
 
@@ -101,7 +106,7 @@ kept), and these headers:
 | `x-tenax-request-id` | `req_...`, the gateway's own id. Also on every error |
 | `x-tenax-route-id` | `rt_...`, an opaque id for this routing decision |
 | `x-tenax-policy-version` | `<policy name>@<version>`, the immutable version this request was routed under |
-| `x-tenax-provider`, `x-tenax-model` | The chosen provider and deployment alias. **Sent only when the gateway is configured to** (`EXPOSE_ROUTE_DETAILS`; the development stack does), because naming the upstream is a privacy decision (SPEC.md section 5.5) |
+| `x-tenax-provider`, `x-tenax-model` | The provider and deployment alias that served the request (after any fallback). **Sent only when the gateway is configured to** (`EXPOSE_ROUTE_DETAILS`; the development stack does), because naming the upstream is a privacy decision (SPEC.md section 5.5) |
 
 ### Streaming (`stream: true`)
 
@@ -159,11 +164,13 @@ One envelope everywhere. `request_id` matches the `x-tenax-request-id` header.
 | `UNKNOWN_MODEL_ALIAS` | 404 | no | `model` is not `tenax/auto`, a whitelisted `tenax/<class>`, or an alias mapped in the key's project. Another project's alias is indistinguishable from one that does not exist |
 | `POLICY_NOT_FOUND` | 404 | no | `x-tenax-policy` names a policy with no active version, or the project has no default policy |
 | `NO_ELIGIBLE_DEPLOYMENT` | 422 | no | The request is valid but no permitted deployment can serve it under the policy in force. The message lists why each candidate was excluded |
+| `RATE_LIMITED` | 429 | yes | The key's requests-per-minute, tokens-per-minute or requests-in-progress limit was reached. `Retry-After` says when to try again |
+| `BUDGET_EXCEEDED` | 429 | no | A hard budget of the project has not enough left for the request's worst-case cost (or the policy's per-request cost cap would be passed by another attempt). Nothing was sent upstream for the refused attempt |
 | `UPSTREAM_REJECTED` | 502 | no | The upstream returned a 4xx, or a body that is not a valid completion |
-| `UPSTREAM_UNAVAILABLE` | 503 | yes | The upstream could not be reached, or answered 429 or 5xx (`Retry-After` passed on when given) |
+| `UPSTREAM_UNAVAILABLE` | 503 | yes | The upstream could not be reached, or answered 429, 529 or 5xx, after every retry and fallback the policy allows; or every eligible deployment's circuit is open or its capacity full (`Retry-After` passed on, or the circuit's cooldown) |
 | `UPSTREAM_TIMEOUT` | 504 | yes | The upstream did not answer within its first-byte timeout or the request deadline |
 | `INTERNAL_ERROR` | 500 | no | An unexpected gateway error, a stored policy that cannot be read as a policy, or a provider credential that cannot be opened ("The provider credential could not be used": replace it in the console). Nothing is sent upstream |
-| `INTERNAL_ERROR` | 503 | yes | Keys or routing state could not be read (the database is unreachable); the request fails closed |
+| `INTERNAL_ERROR` | 503 | yes | Keys, routing state, metering, budgets or rate limiting could not be read or written (the database or Redis is unreachable); the request fails closed and nothing is sent upstream |
 | `STREAM_INTERRUPTED` | n/a | no | In-stream only: the stream failed after it began |
 
 Messages never contain request content, upstream response bodies, upstream
@@ -211,10 +218,56 @@ governance: the same constraints are checked for that one alias, and a project
 with no policy in force is refused. A capability the deployment lacks is still
 reported as `UNSUPPORTED_FEATURE`, as before.
 
+Two Phase 4 constraints come from shared state: a deployment whose circuit breaker
+is open (`CIRCUIT_OPEN`) and one whose cost upper bound is more than the project's
+tightest hard budget has left (`BUDGET_INSUFFICIENT`). When they are what left
+nothing eligible, the answer is `503 UPSTREAM_UNAVAILABLE` (with `Retry-After`) or
+`429 BUDGET_EXCEEDED` rather than `422`.
+
 **Observe mode.** A project may name a *shadow policy*. For each routed request
 the gateway also records what that policy would have chosen, from the same
 snapshot, off the response path. It makes no upstream call and never changes the
 served route; the difference is an **estimate**, not a measured saving.
+
+## Retries and fallback
+
+The policy's `reliability` section bounds what the gateway does when an attempt fails
+([ADR 0023](../adr/0023-attempts-retries-and-fallback.md)):
+
+- **Only transient failures are retried**: a timeout, a connection failure, or a status
+  in `retry_transient_statuses` (typically 429, 502, 503, 504; 529 for Anthropic). A
+  4xx rejection or a malformed body ends the request: there is no blind fallback.
+- **Fallback first.** For `tenax/auto` and `tenax/<task-class>`, with
+  `fallback_before_first_byte: true`, the next eligible deployment in the decision's
+  ranking is tried (possibly another provider: the adapters map the same request); the
+  same deployment is retried only when no other is left, after `Retry-After` or a short
+  backoff, and only if that wait fits the deadline. A request that names an alias is
+  only ever served by that alias.
+- **At most `max_total_attempts` calls**, within one deadline (`deadline_ms`); each
+  attempt reserves its own worst-case cost first.
+- **Streams**: everything up to the first chunk (including a slow first byte) can fall
+  back. After the first chunk nothing is retried and no other model continues the
+  stream: a failure is `STREAM_INTERRUPTED` and there is no `[DONE]`.
+
+A deployment that is full (its `max_concurrency`), over its declared rate cap, or whose
+circuit is open is skipped for the next eligible one without using up an attempt. Each
+attempt, skipped ones included, is recorded with its outcome.
+
+## Limits and budgets
+
+**Key limits** (set per key by an owner or administrator): requests per minute, tokens
+per minute (counted at the input estimate plus `max_tokens` when the request starts,
+corrected by the reported usage when it ends) and requests in progress at once. They
+hold across every gateway instance. Over a limit: `429 RATE_LIMITED`, with
+`Retry-After`.
+
+**Budgets** (per project, daily and/or monthly, UTC, `hard` or `soft`): before each
+attempt the gateway reserves its worst-case cost against every hard budget, atomically,
+so concurrent requests cannot together overspend; when the attempt ends the reservation
+is settled at the real cost. Cost is calculated from the usage the provider reported;
+when tokens may have been used but none were reported (a timeout, an interrupted or
+cancelled stream), the worst case is charged and marked uncertain. A soft budget never
+refuses. See [ADR 0025](../adr/0025-budgets-and-metering-in-postgresql.md).
 
 ## `GET /v1/models`
 
@@ -232,11 +285,12 @@ request that needs more than any one deployment offers is refused with
 ## `GET /health/live` and `GET /health/ready`
 
 `/health/live` returns `200` whenever the process is running. `/health/ready`
-returns `200`, or `503` when the gateway cannot authenticate or route requests
-(the database is unreachable, or not migrated to this version's schema):
+returns `200`, or `503` when the gateway cannot authenticate, route, meter or limit
+requests (the database is unreachable or not migrated to this version's schema, or Redis
+is unreachable):
 
 ```json
-{ "service": "gateway", "status": "ok", "checks": { "database": "ok", "routing": "ok" } }
+{ "service": "gateway", "status": "ok", "checks": { "database": "ok", "routing": "ok", "coordination": "ok" } }
 ```
 
 Readiness deliberately does **not** depend on provider health: an outage of one

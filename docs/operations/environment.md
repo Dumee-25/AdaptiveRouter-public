@@ -54,6 +54,17 @@ Compose sets the ones marked "set by Compose"; the rest take their defaults.
 | `EXPOSE_ROUTE_DETAILS` | `false` | `true`, `false` | Send `x-tenax-provider` and `x-tenax-model` naming the chosen deployment. Compose turns it on for development; leave it off where the upstream must not be revealed. Stands in for a per-project privacy setting that does not exist yet |
 | `MAX_REQUEST_BODY_BYTES` | `1048576` | integer >= 1024 | Larger bodies are refused with 413 |
 | `MAX_UPSTREAM_RESPONSE_BYTES` | `4194304` | integer >= 1024 | Larger upstream bodies are rejected, not buffered |
+| `REDIS_URL` | none (required) | `redis://host:port/db` (or `rediss://`) | Set by Compose. Rate counters, concurrency leases and circuit breakers shared by every gateway instance ([ADR 0024](../adr/0024-coordination-in-redis.md)). While Redis cannot be reached, governed requests are refused with a retryable 503 and readiness fails. Holds no spend: budgets are in PostgreSQL. A URL with a password is a **secret** |
+| `REDIS_TIMEOUT_SECONDS` | `0.5` | number > 0 | How long one coordination call may take before the request is refused (fail closed) |
+| `DEPLOYMENT_DEFAULT_MAX_CONCURRENCY` | `64` | integer >= 1 | Calls in flight at once to a deployment that declares no ceiling of its own. Unknown is not unlimited (SPEC.md 6.1) |
+| `CIRCUIT_WINDOW_SECONDS` | `60` | number > 0 | Length of the window in which a deployment's failures are counted |
+| `CIRCUIT_MIN_SAMPLES` | `5` | integer >= 1 | Finished calls needed in a window before the circuit can open |
+| `CIRCUIT_FAILURE_RATIO` | `0.5` | 0 < x <= 1 | Share of failures (timeouts, 5xx, 429, malformed or interrupted responses) that opens the circuit |
+| `CIRCUIT_COOLDOWN_SECONDS` | `30` | number > 0 | How long an open circuit keeps the deployment out of routing before probe calls test it |
+| `CIRCUIT_HALF_OPEN_PROBES` | `1` | integer >= 1 | Calls allowed at once to test a recovering deployment |
+| `RETRY_BACKOFF_SECONDS` | `0.25` | number >= 0 | Wait before retrying the same deployment when the upstream sent no `Retry-After`; doubled each time, capped at 2 s, and never past the request's deadline |
+| `RESERVATION_GRACE_SECONDS` | `60` | number > 0 | How long a budget reservation or concurrency lease outlives the longest request before it is reclaimed as abandoned |
+| `RECONCILE_INTERVAL_SECONDS` | `30` | number > 0 | How often each instance settles expired budget reservations (charging their reserved amount as uncertain) |
 
 A deployment's timeouts and deadline can be overridden for that deployment in the console or
 API. The effective values must satisfy `connect < first byte <= request deadline`; a
@@ -124,6 +135,7 @@ The defaults are placeholders. Before a shared or hosted environment:
 | `SIGNUP_ENABLED` | `false`, except while the first accounts are created |
 | `SECURE_COOKIES` / `TENAX_COOKIE_SECURE` | Leave unset (on) and serve the web app over HTTPS |
 | `EXPOSE_ROUTE_DETAILS` | `false` unless clients may learn which upstream served them |
+| `REDIS_URL` | A Redis reachable only by the gateways, with a password (`redis://:<password>@host:6379/0`) or TLS (`rediss://`) |
 | `POSTGRES_PASSWORD` / `DATABASE_URL` | Strong and secret. The gateway still connects with the same role as the control API; a least-privilege role is Phase 7 |
 
 TLS is not terminated by anything in this repository: put a TLS-terminating proxy in front,
@@ -132,7 +144,7 @@ publish only the web app and the gateway, and keep the control API and the gatew
 
 ## Not defined yet
 
-SPEC.md section 17.2 lists `REDIS_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT` and
-`PROMPT_LOGGING_ENABLED`. Nothing reads them yet, so they are not defined. Each is added,
+SPEC.md section 17.2 lists `OTEL_EXPORTER_OTLP_ENDPOINT` and `PROMPT_LOGGING_ENABLED`.
+Nothing reads them yet, so they are not defined. Each is added,
 with its default and secrecy, by the phase that uses it. (Prompts are never logged: there is
 no switch to turn that on.)

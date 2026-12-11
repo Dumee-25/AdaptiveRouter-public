@@ -52,7 +52,11 @@ policies and issue API keys. The gateway authenticates a key to one organization
 project, reads *that project's* catalog, policy and evidence as one snapshot, routes
 under the policy in force, opens the chosen deployment's credential for that single
 call, and returns or relays the response. The decision is stored with its explanation,
-off the response path. There is still one attempt per request: failover is Phase 4.
+off the response path. Before each upstream call the gateway checks the key's limits and
+the deployment's capacity and circuit in Redis, and reserves the attempt's worst-case cost
+against the project's budgets in PostgreSQL; if the call fails before the first byte it
+retries or falls back to the next eligible deployment (ADRs 0023 to 0025). Every request
+and attempt is recorded with its usage and cost, on the request path.
 
 ```mermaid
 flowchart LR
@@ -78,16 +82,16 @@ flowchart LR
 
 | Component | State | Target (SPEC.md) |
 |---|---|---|
-| `gateway` | Bearer auth to a project, per-project aliases and task classes, routing under a versioned policy, observe mode, capability checks, non-streaming and SSE, structured errors, deadlines and cancellation, `GET /v1/models`, credential opened just in time, internal verification route, metadata-only access log | Fallback and retries, budgets, rate limits, telemetry (Phases 4 and 5) |
-| `adaptive_router` | The pure engine: hard constraints, five strategies, scoring, explanation with decision margin, the quality gate, output-token rule | Rolling latency and reliability, health inputs (Phase 4) |
+| `gateway` | Bearer auth to a project, per-project aliases and task classes, routing under a versioned policy, observe mode, capability checks, non-streaming and SSE, structured errors, deadlines and cancellation, `GET /v1/models`, credential opened just in time, internal verification route, metadata-only access log | Telemetry and metrics (Phase 5). Retries, fallback, budgets, rate limits and circuit breakers are built (Phase 4) |
+| `adaptive_router` | The pure engine: hard constraints, five strategies, scoring, explanation with decision margin, the quality gate, output-token rule | Rolling latency and reliability learned from recorded attempts. Open circuits and the budget left are inputs from Phase 4 |
 | `tenax_security` | Shared by the gateway and control API: egress rules, virtual-key format and hashing, the credential vault (seal with a public key, open with a private one) | A KMS-backed opener (Phase 7) |
-| `providers/` | The typed adapter contract and one adapter, `openai_compatible`, with a free `probe` for verification | OpenAI and Anthropic adapters (Phase 4) |
-| catalog | In PostgreSQL, per organization and project: provider accounts, deployments, capability profiles, rate cards, aliases, verification samples | Live health and circuit state (Phase 4) |
-| `mock-llm` | Deterministic upstream with success, streaming, 429, 503, 400, slow, malformed and truncated-stream fixtures; can require a bearer key | Unchanged |
+| `providers/` | The typed adapter contract and two adapters, `openai_compatible` and `anthropic` (the native Messages API), each with a free `probe` for verification | Adapters for providers that need request signing |
+| catalog | In PostgreSQL, per organization and project: provider accounts, deployments, capability profiles, rate cards, aliases, verification samples | Live health (circuit state is in Redis from Phase 4) |
+| `mock-llm` | Deterministic upstream with success, streaming, 429, 503, 400, slow, malformed and truncated-stream fixtures, and an Anthropic-style Messages endpoint (including 529 and in-stream errors); can require a key | Unchanged |
 | `control-api` | Management API under `/api/v1`: sign-in and sessions, roles, organizations and members, projects, providers, deployments, aliases, keys, policies, audit log; Alembic; `policy_cli`; dev seed | Insights and Lab endpoints (Phases 5, 6) |
 | `web` | The console: Connect (providers, deployments, aliases, API keys), policies, projects, team, audit log, an overview and live health. Server-rendered; the browser never calls a backend | Insights and Lab (Phases 5, 6) |
-| `postgres` | Tenancy (`organizations`, `projects`, `users`, `organization_memberships`, `sessions`), `virtual_api_keys`, the catalog tables, `routing_policies`, `routing_policy_versions` (immutable), `audit_events`, evidence (`evaluation_sets`, `quality_gate_results`, `output_token_stats`), `routing_decisions`, `shadow_decisions` | The remaining tables from SPEC.md section 12, added by the phase that uses each |
-| `redis` | Running and health-checked, **not used yet** | Rate limits and circuit state (Phase 4). Immutable policy versions are cached in the gateway's process, so Redis is not needed for that |
+| `postgres` | Tenancy (`organizations`, `projects`, `users`, `organization_memberships`, `sessions`), `virtual_api_keys`, the catalog tables, `routing_policies`, `routing_policy_versions` (immutable), `audit_events`, evidence (`evaluation_sets`, `quality_gate_results`, `output_token_stats`), `routing_decisions`, `shadow_decisions`; from Phase 4 `inference_requests`, `upstream_attempts`, `usage_observations`, `cost_observations`, `budget_accounts`, `budget_periods`, `budget_reservations` | The remaining tables from SPEC.md section 12, added by the phase that uses each |
+| `redis` | Key rate limits, concurrency leases, deployment rate caps and circuit breakers, shared by every gateway; no persistence, no spend. The gateway fails closed without it | Immutable policy versions are cached in the gateway's process, so Redis is not needed for that |
 | `worker` | Not present | Added when a phase gives it work |
 
 Inside the gateway, in request order: `request_validation/body_limit` (size
