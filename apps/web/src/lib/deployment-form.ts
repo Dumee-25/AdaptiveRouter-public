@@ -55,6 +55,10 @@ export interface DeploymentFields {
   latency: { ttfbMs: number; msPerToken: string; verified: boolean } | null;
   reliability: number | null;
   timeouts: TimeoutsBody;
+  /** Calls in flight at once across every gateway; null leaves the gateway's default. */
+  maxConcurrency: number | null;
+  /** The provider's request rate limit for this deployment, per minute; null if not known. */
+  rateLimitRpm: number | null;
 }
 
 export type Parsed =
@@ -149,6 +153,8 @@ export function readDeploymentForm(form: FormData): Parsed {
     latency,
     reliability: decimalNumber("reliability", "Reliability"),
     timeouts,
+    maxConcurrency: wholeNumber("max_concurrency", "Concurrent calls"),
+    rateLimitRpm: wholeNumber("rate_limit_rpm", "Requests per minute"),
   };
 
   return errors.length > 0 ? { ok: false, errors } : { ok: true, fields };
@@ -195,6 +201,8 @@ export function createBody(
     latency_prior: fields.latency ? latencyBody(fields.latency) : null,
     reliability_prior: fields.reliability,
     timeouts: fields.timeouts,
+    max_concurrency: fields.maxConcurrency,
+    rate_limit_rpm: fields.rateLimitRpm,
   };
 }
 
@@ -240,6 +248,13 @@ export function updateBody(
   }
   if (fields.reliability !== current.reliability_prior) {
     body.reliability_prior = fields.reliability;
+  }
+  // Capacity is operational: changing it never starts a new capability version.
+  if (fields.maxConcurrency !== (current.max_concurrency ?? null)) {
+    body.max_concurrency = fields.maxConcurrency;
+  }
+  if (fields.rateLimitRpm !== (current.rate_limit_rpm ?? null)) {
+    body.rate_limit_rpm = fields.rateLimitRpm;
   }
 
   const oldLatency = current.latency_prior;

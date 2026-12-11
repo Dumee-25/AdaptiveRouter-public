@@ -54,6 +54,17 @@ const GROUPS: ReadonlyArray<{ title: string; items: readonly NavItem[] }> = [
     ],
   },
   {
+    title: "Spend",
+    items: [
+      {
+        href: "/console/budgets",
+        label: "Budgets",
+        needs: PERMISSIONS.budgetsRead,
+        project: true,
+      },
+    ],
+  },
+  {
     title: "Admin",
     items: [
       {

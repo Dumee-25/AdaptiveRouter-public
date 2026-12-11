@@ -58,6 +58,22 @@ export function healthStatus(
     : { tone: "bad", symbol: "×", text: "Check failed" };
 }
 
+/** Where a budget's current period stands. A soft budget is reported, never enforced. */
+export function budgetStatus(
+  mode: string,
+  current: { exhausted: boolean; alert_reached: boolean },
+): Presentation {
+  if (current.exhausted) {
+    return mode === "hard"
+      ? { tone: "bad", symbol: "×", text: "Exhausted: requests are refused" }
+      : { tone: "warn", symbol: "!", text: "Over the limit (not enforced)" };
+  }
+  if (current.alert_reached) {
+    return { tone: "warn", symbol: "!", text: "Alert threshold reached" };
+  }
+  return { tone: "ok", symbol: "✓", text: "Within budget" };
+}
+
 /** Why a verification failed, in words (the codes are the gateway's fixed vocabulary). */
 const FAILURES: Record<string, string> = {
   UPSTREAM_REJECTED_CREDENTIAL: "The provider rejected the credential.",
