@@ -12,6 +12,7 @@ assume about it). Credentials are never here in the clear.
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from uuid import UUID
 
 from adaptive_router import Candidate
 
@@ -19,10 +20,27 @@ from app.providers.base import Deployment
 
 
 @dataclass(frozen=True, slots=True)
+class Governance:
+    """What admission and metering need to know of an alias's deployment (Phase 4)."""
+
+    # Calls in flight at once; None means the gateway's default ceiling.
+    max_concurrency: int | None = None
+    # The provider's request rate cap for this deployment, if known.
+    rate_limit_rpm: int | None = None
+    # The rate card version cost is calculated with.
+    rate_card_id: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Catalog:
     deployments: tuple[Deployment, ...] = ()
     # What the router sees of each alias. Built from the same rows as ``deployments``.
     candidates: Mapping[str, Candidate] = field(default_factory=dict)
+    # Capacity and pricing references per alias. An alias missing here has defaults.
+    governance: Mapping[str, Governance] = field(default_factory=dict)
+
+    def governance_of(self, alias: str) -> Governance:
+        return self.governance.get(alias, Governance())
 
     def get(self, alias: str) -> Deployment | None:
         for deployment in self.deployments:

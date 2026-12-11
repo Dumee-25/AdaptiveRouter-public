@@ -26,7 +26,7 @@ from uuid import UUID
 from adaptive_router import Candidate, CapabilityProfile, LatencyPrior, RateCard
 from tenax_security.egress import EgressError, validate_upstream_url
 
-from app.catalog import Catalog
+from app.catalog import Catalog, Governance
 from app.providers.base import Capabilities, Deployment
 
 logger = logging.getLogger("tenax.gateway.catalog")
@@ -81,6 +81,9 @@ class CatalogRow:
     rate_source: str | None = None
     rate_verified: bool = False
     rate_valid_from: date | None = None
+    rate_card_id: UUID | None = None
+    max_concurrency: int | None = None
+    rate_limit_rpm: int | None = None
 
 
 def _problem(row: CatalogRow, rules: CatalogRules) -> str | None:
@@ -198,10 +201,16 @@ def build_catalog(rows: Sequence[CatalogRow], rules: CatalogRules) -> Catalog:
 
     deployments: list[Deployment] = []
     candidates: dict[str, Candidate] = {}
+    governance: dict[str, Governance] = {}
     for alias in sorted(by_alias):
         ordered = sorted(by_alias[alias], key=lambda r: (r.priority, r.deployment_name))
         chosen = next((r for r in ordered if _problem(r, rules) is None), ordered[0])
         deployment, candidate = _assemble(alias, chosen, rules)
         deployments.append(deployment)
         candidates[alias] = candidate
-    return Catalog(deployments=tuple(deployments), candidates=candidates)
+        governance[alias] = Governance(
+            max_concurrency=chosen.max_concurrency,
+            rate_limit_rpm=chosen.rate_limit_rpm,
+            rate_card_id=chosen.rate_card_id,
+        )
+    return Catalog(deployments=tuple(deployments), candidates=candidates, governance=governance)

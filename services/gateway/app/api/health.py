@@ -2,10 +2,10 @@
 
 Responses name checks but never expose URLs, credentials or configuration.
 
-Readiness is about the gateway's own dependencies, not provider health. A
-provider outage is handled per request (and, from Phase 4, by circuit
-breakers); taking the whole gateway out of rotation for it would make an outage
-worse.
+Readiness is about the gateway's own dependencies (its database and the Redis
+that holds rate limits, concurrency and circuit state), not provider health. A
+provider outage is handled per request and by circuit breakers; taking the whole
+gateway out of rotation for it would make an outage worse.
 """
 
 import asyncio
@@ -16,6 +16,7 @@ from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel
 
 from app.auth.store import KeyStore
+from app.coordination.state import Coordinator
 from app.routing.store import RoutingStore
 
 router = APIRouter(prefix="/health", tags=["health"])
@@ -49,6 +50,7 @@ async def live() -> LiveResponse:
 async def ready(request: Request, response: Response) -> ReadyResponse:
     keys: KeyStore = request.app.state.key_store
     routing: RoutingStore = request.app.state.routing_store
+    coordinator: Coordinator = request.app.state.coordinator
 
     async def probe(ping: Callable[[], Awaitable[bool]]) -> bool:
         try:
@@ -61,12 +63,16 @@ async def ready(request: Request, response: Response) -> ReadyResponse:
     # a database that is up but not migrated to this code's schema fails the second.
     database_ok = await probe(keys.ping)
     routing_ok = await probe(routing.ping)
+    # Without Redis every governed request is refused (fail closed), so the
+    # instance is not ready to serve.
+    coordination_ok = await probe(coordinator.ping)
 
     checks: dict[str, Literal["ok", "failed"]] = {
         "database": "ok" if database_ok else "failed",
         "routing": "ok" if routing_ok else "failed",
+        "coordination": "ok" if coordination_ok else "failed",
     }
-    ready = database_ok and routing_ok
+    ready = database_ok and routing_ok and coordination_ok
     if not ready:
         response.status_code = 503
     return ReadyResponse(

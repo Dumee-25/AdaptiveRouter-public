@@ -29,6 +29,9 @@ class KeyRecord:
     scopes: frozenset[str]
     expires_at: datetime | None
     revoked_at: datetime | None
+    rate_limit_rpm: int | None = None
+    rate_limit_tpm: int | None = None
+    max_concurrent_requests: int | None = None
 
 
 class KeyStore(Protocol):
@@ -68,6 +71,9 @@ class SqlKeyStore:
                 virtual_api_keys.c.scopes,
                 virtual_api_keys.c.expires_at,
                 virtual_api_keys.c.revoked_at,
+                virtual_api_keys.c.rate_limit_rpm,
+                virtual_api_keys.c.rate_limit_tpm,
+                virtual_api_keys.c.max_concurrent_requests,
                 projects.c.environment,
                 projects.c.task_classes,
                 organizations.c.status.label("org_status"),
@@ -98,6 +104,9 @@ class SqlKeyStore:
             scopes=frozenset(_strings(row.scopes)),
             expires_at=_utc(row.expires_at),
             revoked_at=_utc(row.revoked_at),
+            rate_limit_rpm=row.rate_limit_rpm,
+            rate_limit_tpm=row.rate_limit_tpm,
+            max_concurrent_requests=row.max_concurrent_requests,
         )
 
     async def ping(self) -> bool:

@@ -4,8 +4,7 @@ Every non-streaming failure is returned as::
 
     {"error": {"code": ..., "message": ..., "request_id": ..., "retryable": ...}}
 
-Only the codes this build can produce are defined; later phases add the rest of
-the section 5.8 list (BUDGET_EXCEEDED, RATE_LIMITED, ...).
+Every code in the section 5.8 list is defined.
 Messages must never contain request content, upstream error bodies, upstream
 URLs or credentials.
 
@@ -39,6 +38,8 @@ class ErrorCode(StrEnum):
     UNKNOWN_MODEL_ALIAS = "UNKNOWN_MODEL_ALIAS"
     POLICY_NOT_FOUND = "POLICY_NOT_FOUND"
     NO_ELIGIBLE_DEPLOYMENT = "NO_ELIGIBLE_DEPLOYMENT"
+    BUDGET_EXCEEDED = "BUDGET_EXCEEDED"
+    RATE_LIMITED = "RATE_LIMITED"
     UPSTREAM_TIMEOUT = "UPSTREAM_TIMEOUT"
     UPSTREAM_UNAVAILABLE = "UPSTREAM_UNAVAILABLE"
     UPSTREAM_REJECTED = "UPSTREAM_REJECTED"
@@ -53,8 +54,8 @@ class _Spec:
 
 
 # HTTP status mapping, following section 5.8: 400 validation, 401 auth, 403
-# access, 404 unknown alias or policy, 422 no eligible deployment, 502 upstream
-# rejected or invalid, 503 unavailable, 504 timeout. STREAM_INTERRUPTED never
+# access, 404 unknown alias or policy, 422 no eligible deployment, 429 limits and
+# budgets, 502 upstream rejected or invalid, 503 unavailable, 504 timeout. STREAM_INTERRUPTED never
 # becomes an HTTP status (the response has already started); 502 is nominal.
 _SPECS: dict[ErrorCode, _Spec] = {
     ErrorCode.UNAUTHORIZED: _Spec(401, retryable=False),
@@ -67,6 +68,11 @@ _SPECS: dict[ErrorCode, _Spec] = {
     # 422 rather than 503: retrying the same request changes nothing, and SDKs
     # retry 5xx automatically.
     ErrorCode.NO_ELIGIBLE_DEPLOYMENT: _Spec(422, retryable=False),
+    # A hard budget cannot cover the request. Retrying changes nothing until the
+    # period resets or the limit is raised, so it is not retryable.
+    ErrorCode.BUDGET_EXCEEDED: _Spec(429, retryable=False),
+    # The key's own rate or concurrency limit; Retry-After says when to try again.
+    ErrorCode.RATE_LIMITED: _Spec(429, retryable=True),
     ErrorCode.UPSTREAM_TIMEOUT: _Spec(504, retryable=True),
     ErrorCode.UPSTREAM_UNAVAILABLE: _Spec(503, retryable=True),
     ErrorCode.UPSTREAM_REJECTED: _Spec(502, retryable=False),

@@ -148,6 +148,9 @@ deployments = sa.Table(
     sa.Column("request_deadline_seconds", sa.Float),
     sa.Column("latency_prior", JSONType),
     sa.Column("reliability_prior", sa.Float),
+    # Phase 4: capacity. None means the gateway's default ceiling, never unlimited.
+    sa.Column("max_concurrency", sa.Integer),
+    sa.Column("rate_limit_rpm", sa.Integer),
 )
 
 capability_profiles = sa.Table(

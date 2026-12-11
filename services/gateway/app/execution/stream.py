@@ -6,7 +6,8 @@ The contract with the client:
   finishes normally ends with ``data: [DONE]``.
 - The upstream is connected and its first chunk read *before* any response byte
   is sent, so a failure up to that point is an ordinary JSON error with a real
-  HTTP status. (This is also the point where Phase 4's pre-stream fallback fits.)
+  HTTP status, and another eligible deployment may still be tried (pre-stream
+  fallback, ``app/execution/attempts.py``).
 - After the first chunk the status is committed. A failure then ends the stream
   with one ``data: {"error": {...}}`` event (code ``STREAM_INTERRUPTED``) and **no**
   ``[DONE]``, so a truncated stream is never mistaken for a complete one. The
@@ -15,16 +16,22 @@ The contract with the client:
 - Nothing is buffered: a chunk is written as soon as it arrives, and a slow
   client slows the upstream read (backpressure) rather than growing a queue.
 - If the client goes away the upstream connection is closed immediately.
+- The completion callback runs exactly once, whatever happened: after the last
+  chunk, after a failure, after a disconnect, and even when the client went away
+  before the body was ever read (``RelayResponse``). It releases what the request
+  holds (a concurrency slot, a budget reservation) and meters the attempt.
 """
 
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 import anyio
+from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from app.errors import ErrorCode, error_body
 from app.providers.base import (
@@ -42,6 +49,7 @@ logger = logging.getLogger("tenax.gateway.stream")
 DONE_EVENT = b"data: [DONE]\n\n"
 INTERRUPTED_MESSAGE = "The stream was interrupted before it completed."
 TOO_LONG_MESSAGE = "The stream exceeded the maximum duration."
+TOO_LONG_FAILURE = "exceeded the maximum stream duration"
 
 
 class _StreamTooLong(Exception):
@@ -57,6 +65,23 @@ class StreamOutcome:
     client_disconnected: bool = False
     failure: str | None = None
     usage: Usage | None = None
+
+
+class Finish:
+    """Runs a stream's completion callback once, however many paths reach it."""
+
+    def __init__(self, callback: Callable[[StreamOutcome], Awaitable[None]]) -> None:
+        self._callback = callback
+        self.done = False
+
+    async def __call__(self, outcome: StreamOutcome) -> None:
+        if self.done:
+            return
+        self.done = True
+        try:
+            await self._callback(outcome)
+        except Exception:  # cleanup must never mask the real outcome
+            logger.exception("finishing a stream failed")
 
 
 def encode_event(payload: Mapping[str, Any]) -> bytes:
@@ -102,7 +127,7 @@ async def relay(
     include_usage: bool,
     max_seconds: float,
     outcome: StreamOutcome,
-    on_finish: Callable[[StreamOutcome], None],
+    on_finish: Callable[[StreamOutcome], Awaitable[None]],
 ) -> AsyncIterator[bytes]:
     """Yield the response body for an already-opened upstream stream."""
     loop = asyncio.get_running_loop()
@@ -137,7 +162,7 @@ async def relay(
         outcome.failure = exc.detail
         yield _error_event(request_id, INTERRUPTED_MESSAGE)
     except _StreamTooLong:
-        outcome.failure = "exceeded the maximum stream duration"
+        outcome.failure = TOO_LONG_FAILURE
         yield _error_event(request_id, TOO_LONG_MESSAGE)
     except (asyncio.CancelledError, GeneratorExit):
         # The client went away. Re-raise so the response task ends.
@@ -147,7 +172,38 @@ async def relay(
         # Close the upstream connection even when this task is being cancelled.
         with anyio.CancelScope(shield=True):
             await _close(events)
-        on_finish(outcome)
+            await on_finish(outcome)
+
+
+class RelayResponse(StreamingResponse):
+    """The SSE response, with a cleanup that runs even if its body was never read.
+
+    A client that disconnects before the first body byte is written cancels the
+    response before the relay generator starts, and a generator that never started
+    runs no ``finally``. This closes the upstream stream and finishes the request
+    in that case too, so nothing it holds is left to expire.
+    """
+
+    def __init__(
+        self,
+        content: AsyncIterator[bytes],
+        *,
+        events: AsyncIterator[StreamChunk],
+        finish: Finish,
+        headers: Mapping[str, str],
+    ) -> None:
+        super().__init__(content, media_type="text/event-stream", headers=headers)
+        self._events = events
+        self._finish = finish
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if not self._finish.done:
+                with anyio.CancelScope(shield=True):
+                    await _close(self._events)
+                    await self._finish(StreamOutcome(client_disconnected=True))
 
 
 def _error_event(request_id: str, message: str) -> bytes:

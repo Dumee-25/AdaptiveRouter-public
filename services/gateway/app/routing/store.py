@@ -23,6 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.auth.tables import projects
 from app.catalog import Catalog
+from app.metering.ledger import budget_view
+from app.metering.tables import budget_accounts, budget_periods
 from app.routing.catalog_store import CatalogRow, CatalogRules, build_catalog
 from app.routing.snapshot import (
     LoadedPolicy,
@@ -118,6 +120,8 @@ class SqlRoutingStore:
                     rate_cards,
                     model_aliases,
                     alias_deployments,
+                    budget_accounts,
+                    budget_periods,
                 ):
                     await connection.execute(sa.select(table).limit(1))
         except sa.exc.SQLAlchemyError:
@@ -135,6 +139,9 @@ class SqlRoutingStore:
             shadow = await self._load(connection, project_id, shadow_ref)
             sets, results = await self._evidence(connection, project_id, task_class)
             stats = await self._output_stats(connection, project_id, task_class)
+            budgets = await budget_view(
+                connection, org_id=None, project_id=project_id, today=datetime.now(UTC).date()
+            )
         return RoutingSnapshot(
             catalog=catalog,
             served=served,
@@ -142,6 +149,7 @@ class SqlRoutingStore:
             evaluation_sets=sets,
             quality_results=results,
             output_stats=stats,
+            budget_remaining_usd=budgets.remaining_usd,
         )
 
     async def catalog(self, project_id: UUID) -> Catalog:
@@ -184,6 +192,8 @@ class SqlRoutingStore:
                 deployments.c.request_deadline_seconds,
                 deployments.c.latency_prior,
                 deployments.c.reliability_prior,
+                deployments.c.max_concurrency,
+                deployments.c.rate_limit_rpm,
                 provider_accounts.c.id.label("provider_account_id"),
                 provider_accounts.c.provider_type,
                 provider_accounts.c.vendor,
@@ -193,6 +203,7 @@ class SqlRoutingStore:
                 capability_profiles.c.capabilities,
                 capability_profiles.c.context_window,
                 capability_profiles.c.max_output_tokens,
+                rate_cards.c.id.label("rate_card_id"),
                 rate_cards.c.currency,
                 rate_cards.c.input_per_million,
                 rate_cards.c.output_per_million,
@@ -440,4 +451,7 @@ def _catalog_row(row: Any) -> CatalogRow:
         rate_source=row.rate_source,
         rate_verified=bool(row.rate_verified),
         rate_valid_from=row.valid_from,
+        rate_card_id=row.rate_card_id,
+        max_concurrency=row.max_concurrency,
+        rate_limit_rpm=row.rate_limit_rpm,
     )

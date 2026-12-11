@@ -70,3 +70,5 @@ class RoutingSnapshot:
     evaluation_sets: Mapping[str, EvaluationSetInfo] = field(default_factory=dict)
     quality_results: tuple[QualityRecord, ...] = ()
     output_stats: OutputStatsRecord = field(default_factory=OutputStatsRecord)
+    # What the tightest hard budget has left this period; None when there is none.
+    budget_remaining_usd: Decimal | None = None

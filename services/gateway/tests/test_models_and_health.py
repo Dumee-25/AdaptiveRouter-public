@@ -1,3 +1,4 @@
+import fakeredis
 import httpx2
 
 from app.providers.base import Capabilities
@@ -90,7 +91,7 @@ def test_ready_when_the_key_store_is_reachable(gateway: GatewayFactory) -> None:
     assert response.json() == {
         "service": "gateway",
         "status": "ok",
-        "checks": {"database": "ok", "routing": "ok"},
+        "checks": {"database": "ok", "routing": "ok", "coordination": "ok"},
     }
 
 
@@ -106,7 +107,7 @@ def test_not_ready_when_the_key_store_is_down(
     assert response.json() == {
         "service": "gateway",
         "status": "unavailable",
-        "checks": {"database": "failed", "routing": "ok"},
+        "checks": {"database": "failed", "routing": "ok", "coordination": "ok"},
     }
 
 
@@ -119,7 +120,28 @@ def test_not_ready_when_the_routing_tables_are_not_usable(gateway: GatewayFactor
     response = client.get("/health/ready")
 
     assert response.status_code == 503
-    assert response.json()["checks"] == {"database": "ok", "routing": "failed"}
+    assert response.json()["checks"] == {
+        "database": "ok",
+        "routing": "failed",
+        "coordination": "ok",
+    }
+
+
+def test_not_ready_when_redis_is_down(
+    gateway: GatewayFactory, redis_server: fakeredis.FakeServer
+) -> None:
+    # Every governed request would be refused (fail closed), so the instance is not ready.
+    client = gateway()
+    redis_server.connected = False
+
+    response = client.get("/health/ready")
+
+    assert response.status_code == 503
+    assert response.json()["checks"] == {
+        "database": "ok",
+        "routing": "ok",
+        "coordination": "failed",
+    }
 
 
 def test_provider_trouble_does_not_make_the_gateway_unready(gateway: GatewayFactory) -> None:

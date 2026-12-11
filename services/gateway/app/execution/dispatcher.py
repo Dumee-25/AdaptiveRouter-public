@@ -1,7 +1,7 @@
-"""Running one request against one provider and mapping what goes wrong.
+"""Running one attempt against one provider and mapping what goes wrong.
 
-There is no retry or fallback here yet: Phase 4 adds them on top of this
-function (SPEC.md section 8). One attempt, one deadline, one classified error.
+One attempt, one deadline, one classified error. Retries and fallback are built
+on top of this in ``app/execution/attempts.py`` (SPEC.md section 8).
 """
 
 import asyncio

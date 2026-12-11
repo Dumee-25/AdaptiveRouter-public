@@ -9,11 +9,18 @@ than *choosing*:
   never served ungoverned.
 - A request that cannot be satisfied is explained. When nothing is eligible the
   client gets ``NO_ELIGIBLE_DEPLOYMENT`` with the reason codes (they are policy
-  vocabulary and the client's own aliases, never upstream detail).
+  vocabulary and the client's own aliases, never upstream detail), unless what
+  stands in the way is the budget (``BUDGET_EXCEEDED``) or open circuits
+  (``UPSTREAM_UNAVAILABLE``, which is temporary).
+
+Phase 4 adds live state to the snapshot: which deployments' circuit breakers are
+open (from Redis) and what the project's hard budgets have left (from the
+database). Both are hard constraints the engine applies like any other.
 """
 
 import asyncio
 import logging
+import math
 import re
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -30,6 +37,7 @@ from adaptive_router import (
 from adaptive_router.policies import NAME_PATTERN
 
 from app.catalog import Catalog
+from app.coordination.state import CoordinationUnavailable, Coordinator
 from app.errors import ErrorCode, GatewayError
 from app.providers.base import ChatRequest, Deployment
 from app.routing.snapshot import LoadedPolicy, RoutingSnapshot
@@ -94,10 +102,24 @@ def with_policy_timeouts(deployment: Deployment, policy: PolicyDocument) -> Depl
     )
 
 
+def unavailable(message: str) -> GatewayError:
+    """A fail-closed refusal: the gateway cannot govern this request right now."""
+    return GatewayError(ErrorCode.INTERNAL_ERROR, message, http_status=503, retryable=True)
+
+
 class RoutingService:
-    def __init__(self, store: RoutingStore, *, state_timeout_seconds: float) -> None:
+    def __init__(
+        self,
+        store: RoutingStore,
+        *,
+        state_timeout_seconds: float,
+        coordinator: Coordinator | None = None,
+        coordination_timeout_seconds: float = 0.5,
+    ) -> None:
         self._store = store
         self._timeout = state_timeout_seconds
+        self._coordinator = coordinator
+        self._coordination_timeout = coordination_timeout_seconds
 
     async def snapshot(
         self, project_id: UUID, *, policy_name: str | None, task_class: str
@@ -116,12 +138,7 @@ class RoutingService:
         except Exception as exc:
             # Fail closed: without the policy, nothing is let through.
             logger.error("routing state unavailable (%s)", type(exc).__name__)
-            raise GatewayError(
-                ErrorCode.INTERNAL_ERROR,
-                "Routing is temporarily unavailable.",
-                http_status=503,
-                retryable=True,
-            ) from exc
+            raise unavailable("Routing is temporarily unavailable.") from exc
 
         if snapshot.served is None:
             if policy_name is not None:
@@ -129,7 +146,29 @@ class RoutingService:
             else:
                 message = "This project has no default routing policy."
             raise GatewayError(ErrorCode.POLICY_NOT_FOUND, message)
-        return snapshot
+        return await self._with_circuits(snapshot)
+
+    async def _with_circuits(self, snapshot: RoutingSnapshot) -> RoutingSnapshot:
+        """Mark the candidates whose deployment's circuit is open (SPEC.md section 8.3)."""
+        if self._coordinator is None:
+            return snapshot
+        catalog = snapshot.catalog
+        by_id = {d.deployment_id: d.alias for d in catalog.deployments if d.deployment_id}
+        try:
+            async with asyncio.timeout(self._coordination_timeout):
+                open_ids = await self._coordinator.open_circuits(by_id)
+        except (CoordinationUnavailable, TimeoutError) as exc:
+            # Fail closed: health is a hard constraint, and it cannot be checked.
+            logger.error("circuit state unavailable (%s)", type(exc).__name__)
+            raise unavailable("Routing is temporarily unavailable.") from exc
+        if not open_ids:
+            return snapshot
+        open_aliases = {by_id[deployment_id] for deployment_id in open_ids}
+        candidates = {
+            alias: replace(candidate, circuit_open=True) if alias in open_aliases else candidate
+            for alias, candidate in catalog.candidates.items()
+        }
+        return replace(snapshot, catalog=replace(catalog, candidates=candidates))
 
     async def catalog(self, project_id: UUID) -> Catalog:
         """The project's catalog alone, with the same fail-closed behaviour."""
@@ -138,12 +177,7 @@ class RoutingService:
                 return await self._store.catalog(project_id)
         except Exception as exc:
             logger.error("catalog unavailable (%s)", type(exc).__name__)
-            raise GatewayError(
-                ErrorCode.INTERNAL_ERROR,
-                "Routing is temporarily unavailable.",
-                http_status=503,
-                retryable=True,
-            ) from exc
+            raise unavailable("Routing is temporarily unavailable.") from exc
 
     @staticmethod
     def inputs(
@@ -188,11 +222,37 @@ class RoutingService:
             evaluation_sets=snapshot.evaluation_sets,
             quality_results=results,
             output_stats=stats,
+            budget_remaining_usd=snapshot.budget_remaining_usd,
         )
 
 
-def explain_ineligible(decision: Decision, *, policy_name: str, version: int) -> GatewayError:
-    """``NO_ELIGIBLE_DEPLOYMENT`` with the reason each candidate was removed."""
+def explain_ineligible(
+    decision: Decision,
+    *,
+    policy_name: str,
+    version: int,
+    circuit_cooldown_seconds: float = 30.0,
+) -> GatewayError:
+    """Why nothing can serve the request, as the error that fits it best.
+
+    - Some candidate is held back only by open circuits: ``UPSTREAM_UNAVAILABLE``
+      (503, retryable), because waiting is the remedy.
+    - Some candidate is held back only by the budget: ``BUDGET_EXCEEDED`` (429, not
+      retryable until the period resets or the limit is raised).
+    - Otherwise ``NO_ELIGIBLE_DEPLOYMENT`` with the reason each candidate was removed.
+    """
+    only = [frozenset(candidate.reasons) for candidate in decision.candidates]
+    if any(reasons == {"CIRCUIT_OPEN"} for reasons in only):
+        return GatewayError(
+            ErrorCode.UPSTREAM_UNAVAILABLE,
+            "The upstream is unavailable.",
+            headers={"Retry-After": str(max(1, math.ceil(circuit_cooldown_seconds)))},
+        )
+    if any(reasons and reasons <= {"BUDGET_INSUFFICIENT", "CIRCUIT_OPEN"} for reasons in only):
+        return GatewayError(
+            ErrorCode.BUDGET_EXCEEDED,
+            "The project's budget has not enough left for this request.",
+        )
     parts: list[str] = []
     for candidate in decision.candidates:
         codes = ", ".join(candidate.reasons) or "ineligible"

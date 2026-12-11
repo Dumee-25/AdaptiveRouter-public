@@ -7,7 +7,7 @@ once existed.
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
@@ -17,6 +17,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from tenax_security.virtual_keys import hash_key, is_valid_key_format
 
 from app.auth.store import KeyRecord, KeyStore
+from app.coordination.state import KeyLimits
 from app.errors import ErrorCode, GatewayError
 
 logger = logging.getLogger("tenax.gateway.auth")
@@ -40,6 +41,8 @@ class AuthContext:
     project_id: UUID
     environment: str
     task_classes: tuple[str, ...]
+    # The key's own limits (Phase 4); enforced in the request handler.
+    limits: KeyLimits = field(default_factory=KeyLimits)
 
 
 def _unauthorized(message: str = "Invalid API key.") -> GatewayError:
@@ -63,6 +66,11 @@ def check_key(record: KeyRecord | None, *, now: datetime) -> AuthContext:
         project_id=record.project_id,
         environment=record.environment,
         task_classes=record.task_classes,
+        limits=KeyLimits(
+            rpm=record.rate_limit_rpm,
+            tpm=record.rate_limit_tpm,
+            max_concurrent=record.max_concurrent_requests,
+        ),
     )
 
 
