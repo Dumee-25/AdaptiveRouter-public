@@ -359,9 +359,10 @@ docs/                    architecture, ADRs, API and operations notes
 - **The real-model check is not in CI.** CI has no Ollama; `smoke --local-llm`
   is a local check.
 - **ESLint 9 and TypeScript 5** are used because the current majors are not
-  yet supported by `eslint-config-next` (ADR 0005). `npm audit` reports five
-  high advisories in the web app's dev tooling, all one issue: `braces`
-  (stack exhaustion on deeply nested glob patterns, no fixed version listed),
-  reached through `eslint-config-next`. It only runs on this repository's own files
-  and is not in the runtime image; production dependencies audit clean (0
-  vulnerabilities).
+  yet supported by `eslint-config-next` (ADR 0005). The web app audits clean, dev
+  tooling included: `npm audit` and `npm audit --omit=dev` both report 0
+  vulnerabilities (Next.js 16.5.1, `eslint` 9.39.5, `typescript-eslint` 8.75.0). The
+  two dev-only issues left after the Next.js upgrade, `cross-spawn` 7.0.6 (critical,
+  through `eslint`) and `minimatch` 10.2.6 (moderate, through `typescript-eslint` in
+  `eslint-config-next`), were cleared with `npm audit fix` inside the declared
+  ranges; only the lockfile changed (`cross-spawn` 7.1.2, `minimatch` 11.0.12).
