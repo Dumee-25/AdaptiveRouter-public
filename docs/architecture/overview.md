@@ -43,9 +43,9 @@ flowchart TB
 block the inference data plane. The gateway works from cached policy snapshots
 and records telemetry asynchronously; the control plane is allowed to be slow.
 
-## What exists now (Phase 3)
+## What exists now (Phase 5)
 
-Phase 3 makes the platform multi-tenant. Organizations sign in to a console, register
+Phase 3 made the platform multi-tenant. Organizations sign in to a console, register
 provider accounts whose credentials are sealed so that only the gateway can open them,
 declare deployments, map their project's model aliases onto them, publish routing
 policies and issue API keys. The gateway authenticates a key to one organization and
@@ -57,6 +57,12 @@ the deployment's capacity and circuit in Redis, and reserves the attempt's worst
 against the project's budgets in PostgreSQL; if the call fails before the first byte it
 retries or falls back to the next eligible deployment (ADRs 0023 to 0025). Every request
 and attempt is recorded with its usage and cost, on the request path.
+
+Phase 5 reads those records back. The control API's Insights views (overview, usage, latency,
+request history, one request's trace, observe mode) are SQL over the gateway's own rows,
+computed when asked, with no copy or rollup in between, so every number on a console page
+is the rows ([ADR 0028](../adr/0028-insights-read-model.md)). The gateway is not involved:
+a slow dashboard query reads PostgreSQL, never the data plane.
 
 ```mermaid
 flowchart LR
@@ -70,7 +76,7 @@ flowchart LR
     person[Person] --> browser[Browser]
     browser -- "pages and Server Actions, HttpOnly session cookie" --> web
     web -- "server-side, as the signed-in person" --> control[control-api]
-    control --> pg
+    control -- "management; Insights reads the gateway's records" --> pg
     control -- "seals credentials (public key only)" --> vault
     control -- "POST /internal/v1/probe (bearer token)" --> gateway
     control -. "validates policies with" .-> router
@@ -82,14 +88,14 @@ flowchart LR
 
 | Component | State | Target (SPEC.md) |
 |---|---|---|
-| `gateway` | Bearer auth to a project, per-project aliases and task classes, routing under a versioned policy, observe mode, capability checks, non-streaming and SSE, structured errors, deadlines and cancellation, `GET /v1/models`, credential opened just in time, internal verification route, metadata-only access log | Telemetry and metrics (Phase 5). Retries, fallback, budgets, rate limits and circuit breakers are built (Phase 4) |
+| `gateway` | Bearer auth to a project, per-project aliases and task classes, routing under a versioned policy, observe mode, capability checks, non-streaming and SSE, structured errors, deadlines and cancellation, `GET /v1/models`, credential opened just in time, internal verification route, metadata-only access log; retries, fallback, budgets, rate limits and circuit breakers (Phase 4) | Prometheus metrics and OpenTelemetry traces (SPEC.md 16; not yet placed in a phase, ADR 0029) |
 | `adaptive_router` | The pure engine: hard constraints, five strategies, scoring, explanation with decision margin, the quality gate, output-token rule | Rolling latency and reliability learned from recorded attempts. Open circuits and the budget left are inputs from Phase 4 |
 | `tenax_security` | Shared by the gateway and control API: egress rules, virtual-key format and hashing, the credential vault (seal with a public key, open with a private one) | A KMS-backed opener (Phase 7) |
 | `providers/` | The typed adapter contract and two adapters, `openai_compatible` and `anthropic` (the native Messages API), each with a free `probe` for verification | Adapters for providers that need request signing |
 | catalog | In PostgreSQL, per organization and project: provider accounts, deployments, capability profiles, rate cards, aliases, verification samples | Live health (circuit state is in Redis from Phase 4) |
 | `mock-llm` | Deterministic upstream with success, streaming, 429, 503, 400, slow, malformed and truncated-stream fixtures, and an Anthropic-style Messages endpoint (including 529 and in-stream errors); can require a key | Unchanged |
-| `control-api` | Management API under `/api/v1`: sign-in and sessions, roles, organizations and members, projects, providers, deployments, aliases, keys, policies, audit log; Alembic; `policy_cli`; dev seed | Insights and Lab endpoints (Phases 5, 6) |
-| `web` | The console: Connect (providers, deployments, aliases, API keys), policies, projects, team, audit log, an overview and live health. Server-rendered; the browser never calls a backend | Insights and Lab (Phases 5, 6) |
+| `control-api` | Management API under `/api/v1`: sign-in and sessions, roles, organizations and members, projects, providers, deployments, aliases, keys, policies, budgets, audit log, Insights (Phase 5); Alembic; `policy_cli`; dev seed | Lab endpoints (Phase 6) |
+| `web` | The console: Connect (providers, deployments, aliases, API keys), policies, budgets, projects, team, audit log; Insights (traffic and latency, usage and cost, the Decision Explorer with each request's trace, observe mode) and an overview that leads with the last 24 hours. Server-rendered, charts included; the browser never calls a backend | Lab (Phase 6) |
 | `postgres` | Tenancy (`organizations`, `projects`, `users`, `organization_memberships`, `sessions`), `virtual_api_keys`, the catalog tables, `routing_policies`, `routing_policy_versions` (immutable), `audit_events`, evidence (`evaluation_sets`, `quality_gate_results`, `output_token_stats`), `routing_decisions`, `shadow_decisions`; from Phase 4 `inference_requests`, `upstream_attempts`, `usage_observations`, `cost_observations`, `budget_accounts`, `budget_periods`, `budget_reservations` | The remaining tables from SPEC.md section 12, added by the phase that uses each |
 | `redis` | Key rate limits, concurrency leases, deployment rate caps and circuit breakers, shared by every gateway; no persistence, no spend. The gateway fails closed without it | Immutable policy versions are cached in the gateway's process, so Redis is not needed for that |
 | `worker` | Not present | Added when a phase gives it work |
@@ -115,6 +121,7 @@ How a decision is made: [`adaptive-router.md`](adaptive-router.md). How policies
 are operated: [`docs/operations/routing-policies.md`](../operations/routing-policies.md).
 How an organization is set up: [`docs/operations/connect.md`](../operations/connect.md).
 How credentials are protected: [`docs/operations/credentials.md`](../operations/credentials.md).
+How to read what the gateway did: [`docs/operations/insights.md`](../operations/insights.md).
 
 ## Where decisions are recorded
 
@@ -132,4 +139,8 @@ Significant choices, and the reasoning behind them, are in
 gateway for many organizations),
 [0021](../adr/0021-web-console-server-side-only.md) (the console) and
 [0022](../adr/0022-management-api-routes-versus-the-spec.md) (where the management routes
-differ from SPEC.md 11.1).
+differ from SPEC.md 11.1). Phase 4's are
+[0023](../adr/0023-attempts-retries-and-fallback.md) to
+[0027](../adr/0027-budgets-and-limits-routes-versus-the-spec.md), and Phase 5's are
+[0028](../adr/0028-insights-read-model.md) (Insights reads the ledger) and
+[0029](../adr/0029-insights-routes-versus-the-spec.md) (its routes and what is left).

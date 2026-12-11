@@ -1,7 +1,8 @@
-# Control API (Phase 4)
+# Control API (Phase 5)
 
 The management plane: sign-in, organizations and their members, projects, provider
-accounts, deployments, model aliases, virtual keys, routing policies and the audit log.
+accounts, deployments, model aliases, virtual keys, routing policies, budgets, the audit
+log, and Insights (what the gateway recorded about each request).
 This is the contract as built; the machine-readable version is
 [`packages/schemas/openapi/control-api.openapi.json`](../../packages/schemas/openapi/control-api.openapi.json).
 Locally it listens on `http://127.0.0.1:18081`.
@@ -11,7 +12,9 @@ accepted here at all: applications call the [gateway](gateway.md). The browser d
 call it either; the console's web server does ([ADR 0021](../adr/0021-web-console-server-side-only.md)).
 Where its routes differ from the list in SPEC.md 11.1 (policies are project-scoped, a key
 is revoked with `DELETE`, the audit log is per organization), see
-[ADR 0022](../adr/0022-management-api-routes-versus-the-spec.md).
+[ADR 0022](../adr/0022-management-api-routes-versus-the-spec.md); for budgets,
+[ADR 0027](../adr/0027-budgets-and-limits-routes-versus-the-spec.md); for Insights,
+[ADR 0029](../adr/0029-insights-routes-versus-the-spec.md).
 
 ## Signing in
 
@@ -83,8 +86,8 @@ Roles are per organization ([ADR 0018](../adr/0018-identity-sessions-and-roles.m
 
 | Permission | owner | admin | engineer | analyst | viewer |
 |---|:-:|:-:|:-:|:-:|:-:|
-| `org.read`, `projects.read`, `deployments.read` | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `policies.read`, `budgets.read` | ✓ | ✓ | ✓ | ✓ | |
+| `org.read`, `projects.read`, `deployments.read`, `insights.read` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `policies.read`, `budgets.read`, `spend.read`, `traces.read` | ✓ | ✓ | ✓ | ✓ | |
 | `members.read`, `providers.read`, `keys.read` | ✓ | ✓ | ✓ | | |
 | `keys.create`, `policies.validate` | ✓ | ✓ | ✓ | | |
 | `projects.create`, `providers.manage`, `deployments.manage`, `aliases.manage`, `keys.revoke`, `policies.publish`, `members.manage`, `audit.read`, `budgets.manage`, `limits.manage` | ✓ | ✓ | | | |
@@ -92,6 +95,11 @@ Roles are per organization ([ADR 0018](../adr/0018-identity-sessions-and-roles.m
 
 An administrator may add, change or remove only engineers, analysts and viewers, so an
 administrator cannot promote themselves or a peer, nor touch an owner.
+
+`insights.read` is aggregate traffic, latency and errors; `spend.read` is cost, tokens and
+cost estimates; `traces.read` is individual requests. A viewer sees how much traffic there
+was and how it went, not what it cost or what any one request did
+([ADR 0028](../adr/0028-insights-read-model.md)).
 
 ## Endpoints
 
@@ -179,6 +187,39 @@ Every key in a list carries its `limits`.
 | `PUT /projects/{project_id}/default-policy` | The policy `tenax/auto` routes under | `policies.publish` |
 | `PUT` / `DELETE /projects/{project_id}/shadow-policy` | Choose, or stop, the version observe mode evaluates | `policies.publish` |
 
+**Insights**
+
+Read-only views of the gateway's records: every governed request, its attempts (skipped
+ones included), usage, cost and routing decision. Nothing is cached or rolled up: each
+answer is computed from the rows when asked
+([ADR 0028](../adr/0028-insights-read-model.md)). No prompt or response content exists to
+be shown.
+
+Every view takes a window: `since` (inclusive) and `until` (exclusive), ISO 8601, UTC
+assumed when no offset is given. The default is the 24 hours before now; a window is at
+most 31 days, and `since` must be earlier than `until`. Requests are placed by when they
+started, and their attempts, usage and cost count with them. The organization views also
+take `project_id`, which must name a project of that organization (else `404`).
+
+| | | Needs |
+|---|---|---|
+| `GET /organizations/{org_id}/insights/overview` | Requests by status, streamed, success rate; attempts sent, retries, fallbacks, skipped (by reason) and failed (by error type), and how many requests retried or fell back; request duration and upstream first-byte p50/p95; spend and tokens (`null` without `spend.read`); which aliases served; decision coverage; alerts | `insights.read` |
+| `GET /organizations/{org_id}/insights/usage` | Spend, tokens, requests and calls by `group_by`: `project` (default), `model` (the deployment called), `provider`, `task_class`, `key` (needs `keys.read`) or `day`, most spend first, paginated, with `totals` over every group. A request that fell back counts under each deployment it called | `spend.read` |
+| `GET /organizations/{org_id}/insights/latency` | A series of `bucket` (`hour` or `day`; default hourly up to 48 hours, hourly needs at most 7 days), every bucket of the window including empty ones: requests by status, how many fell back, duration and first-byte p50/p95. Then per deployment: calls, outcomes, success rate, errors and skips by code, first-byte and duration percentiles; and the requests that did not succeed, by status and error code | `insights.read` |
+| `GET /projects/{project_id}/insights/observe-mode` | The active and shadow policies, how many shadow decisions were recorded (by shadow version), how often both chose the same alias, the pairs of choices, and (with `spend.read`) the router's estimated cost and latency for both routes, labelled `estimated`, with the methodology. Windowed by when the shadow decision was recorded | `insights.read` |
+| `GET /organizations/{org_id}/requests` | Request history, newest first: status, error code, task class, the alias, deployment and provider that served, policy version, calls, retries, fallbacks, skips, duration, cost (with `spend.read`; `cost_uncertain` when any part was an upper bound) and whether the decision was recorded. Filters: `project_id`, `key_id` (needs `keys.read`), `status`, `error` (the request's code or any attempt's error type), `task_class`, `provider` (any call), `alias` (that served), `policy` (name, any version), `request_id`, `has_fallback`. `sort` is `started_at`, `duration_ms` or `cost_usd` (needs `spend.read`), `order` `desc` or `asc`. `keys_visible` and `spend_visible` say what the caller's role shows | `traces.read` |
+| `GET /requests/{request_id}` | One request (`req_...`, the id in `x-tenax-request-id`): the summary, every attempt with its offset from the start, timings, usage (`reported` or `upper_bound`) and cost (amount, source, `uncertain`, the rate card version), budget reservations, the routing decision with candidates, ranking and margin, and the shadow decision | `traces.read` |
+| `GET /requests/{request_id}/attempts` | The attempts alone | `traces.read` |
+| `GET /requests/{request_id}/decision` | The decision and shadow decision; `recorded: false` when it was dropped under load | `traces.read` |
+
+Cost is reported as `calculated_usd` (reported usage priced with the deployment's rate
+card) plus `upper_bound_usd` (charged because the provider reported no usage; the true cost
+is at most this) and their sum `total_usd`. Percentiles are exact nearest-rank over every
+row, with the sample count; they are `null` when there are no samples. Alerts are computed
+when read, never stored or sent: `BUDGET_EXHAUSTED` and `BUDGET_ALERT` (with
+`budgets.read`), `UNCERTAIN_SPEND`, `RESERVATIONS_EXPIRED`, `CIRCUIT_OPEN_SKIPS`,
+`DECISIONS_NOT_RECORDED` and `REQUESTS_STUCK`.
+
 **Health**
 
 `GET /health/live` and `GET /health/ready` (the database is reachable and migrated to head).
@@ -198,8 +239,9 @@ holding identifiers and versions and never secrets or content. Events:
 
 ## Not in this phase
 
-Usage, spend, traces and analytics endpoints (Insights, Phase 5: the gateway records every
-request, attempt, usage and cost from Phase 4, and the budget list shows the current
-period, but there is no usage-metering endpoint yet), organization- and key-level budgets,
-evaluation and benchmark endpoints (Lab, Phase 6), e-mail invitations, password reset, SSO and API tokens for automation. A script can sign in as an ordinary account and
-send the CSRF token, as above; there is no machine credential for this API yet.
+Prometheus metrics (SPEC.md 16.1), rollups of the request records, exports, and alert
+notifications ([ADR 0029](../adr/0029-insights-routes-versus-the-spec.md));
+organization- and key-level budgets; evaluation and benchmark endpoints (Lab, Phase 6);
+e-mail invitations, password reset, SSO and API tokens for automation. A script can sign
+in as an ordinary account and send the CSRF token, as above; there is no machine
+credential for this API yet.

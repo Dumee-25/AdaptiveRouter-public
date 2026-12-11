@@ -46,7 +46,8 @@ ORDER BY a.ordinal;
 `outcome` `skipped` with an `error_type` such as `CIRCUIT_OPEN`, `CONCURRENCY_FULL`,
 `RATE_CAP` or `BUDGET_INSUFFICIENT` means the deployment was passed over without a call.
 `usage_status` `uncertain` means tokens may have been used but none were reported, and
-the attempt was charged its upper bound. A console view of this is Phase 5 (Insights).
+the attempt was charged its upper bound. The console shows the same thing: **Decision
+Explorer**, search by request id ([Insights](insights.md)).
 
 ## Runbook: Redis outage
 
