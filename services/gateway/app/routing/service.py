@@ -22,6 +22,7 @@ import asyncio
 import logging
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID
@@ -40,7 +41,7 @@ from app.catalog import Catalog
 from app.coordination.state import CoordinationUnavailable, Coordinator
 from app.errors import ErrorCode, GatewayError
 from app.providers.base import ChatRequest, Deployment
-from app.routing.snapshot import LoadedPolicy, RoutingSnapshot
+from app.routing.snapshot import LabState, LoadedPolicy, RoutingSnapshot
 from app.routing.store import PolicyDocumentError, RoutingStore
 
 logger = logging.getLogger("tenax.gateway.routing")
@@ -150,9 +151,20 @@ class RoutingService:
 
     async def _with_circuits(self, snapshot: RoutingSnapshot) -> RoutingSnapshot:
         """Mark the candidates whose deployment's circuit is open (SPEC.md section 8.3)."""
-        if self._coordinator is None:
-            return snapshot
         catalog = snapshot.catalog
+        open_aliases = await self.open_aliases(catalog)
+        if not open_aliases:
+            return snapshot
+        candidates = {
+            alias: replace(candidate, circuit_open=True) if alias in open_aliases else candidate
+            for alias, candidate in catalog.candidates.items()
+        }
+        return replace(snapshot, catalog=replace(catalog, candidates=candidates))
+
+    async def open_aliases(self, catalog: Catalog) -> frozenset[str]:
+        """The aliases whose deployment's circuit breaker is open. Fails closed."""
+        if self._coordinator is None:
+            return frozenset()
         by_id = {d.deployment_id: d.alias for d in catalog.deployments if d.deployment_id}
         try:
             async with asyncio.timeout(self._coordination_timeout):
@@ -161,14 +173,18 @@ class RoutingService:
             # Fail closed: health is a hard constraint, and it cannot be checked.
             logger.error("circuit state unavailable (%s)", type(exc).__name__)
             raise unavailable("Routing is temporarily unavailable.") from exc
-        if not open_ids:
-            return snapshot
-        open_aliases = {by_id[deployment_id] for deployment_id in open_ids}
-        candidates = {
-            alias: replace(candidate, circuit_open=True) if alias in open_aliases else candidate
-            for alias, candidate in catalog.candidates.items()
-        }
-        return replace(snapshot, catalog=replace(catalog, candidates=candidates))
+        return frozenset(by_id[deployment_id] for deployment_id in open_ids)
+
+    async def lab_state(
+        self, org_id: UUID, project_id: UUID, task_classes: Sequence[str]
+    ) -> LabState | None:
+        """A project's catalog and evidence for Tenax Lab, with the same fail-closed rule."""
+        try:
+            async with asyncio.timeout(self._timeout):
+                return await self._store.lab_state(org_id, project_id, task_classes)
+        except Exception as exc:
+            logger.error("routing state unavailable for lab (%s)", type(exc).__name__)
+            raise unavailable("Routing state is temporarily unavailable.") from exc
 
     async def catalog(self, project_id: UUID) -> Catalog:
         """The project's catalog alone, with the same fail-closed behaviour."""

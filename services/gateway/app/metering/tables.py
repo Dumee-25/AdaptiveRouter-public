@@ -25,6 +25,7 @@ inference_requests = sa.Table(
     sa.Column("requested_model", sa.String),
     sa.Column("task_class", sa.String),
     sa.Column("streamed", sa.Boolean),
+    sa.Column("origin", sa.String),
     sa.Column("status", sa.String),
     sa.Column("error_code", sa.String),
     sa.Column("attempt_count", sa.Integer),

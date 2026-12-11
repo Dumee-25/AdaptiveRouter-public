@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     upstream_allowed_hosts: str = ""
     # Hosted environments must set this; local development talks plain HTTP.
     upstream_require_https: bool = False
+    # Tenax Lab (ADR 0030): the upstream hosts a live benchmark, an evaluation run or the
+    # playground may call, a subset of the hosts above. Every Lab call costs what an
+    # application's call costs, so the operator opts in host by host. Empty: no live
+    # Lab call at all (simulated and replayed runs never call anything).
+    lab_live_allowed_hosts: str = ""
 
     # Timeouts. A deployment's own values override these.
     upstream_connect_timeout_seconds: float = Field(default=3.0, gt=0)

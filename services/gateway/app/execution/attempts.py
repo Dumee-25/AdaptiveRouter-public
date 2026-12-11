@@ -175,14 +175,31 @@ def plan_targets(
     aliases = [decision.selected]
     if not explicit and document.reliability.fallback_before_first_byte:
         aliases += [alias for alias in decision.ranking if alias != decision.selected]
+    return targets_for(aliases, decision, catalog, document, chat, providers)
 
+
+def targets_for(
+    aliases: Sequence[str],
+    decision: Decision,
+    catalog: Catalog,
+    document: PolicyDocument,
+    chat: ChatRequest,
+    providers: Mapping[str, ProviderAdapter],
+) -> list[Target]:
+    """Targets for these aliases, in order, priced from ``decision``'s evaluations.
+
+    The first alias is the one the request is for: if it cannot be called or cannot
+    map the request, that is the request's error. A later one is left out instead.
+    Tenax Lab passes the aliases a stored decision chose (ADR 0030).
+    """
     targets: list[Target] = []
+    first = aliases[0] if aliases else None
     for alias in aliases:
         configured = catalog.get(alias)
         evaluation = decision.candidate(alias)
         adapter = providers.get(configured.provider_type) if configured else None
         if configured is None or evaluation is None or adapter is None:
-            if alias == decision.selected:
+            if alias == first:
                 raise GatewayError(
                     ErrorCode.INTERNAL_ERROR, "The selected deployment is not available."
                 )
@@ -198,7 +215,7 @@ def plan_targets(
                 replace(chat, output_token_bound=reservation_tokens or None), deployment
             )
         except UnsupportedFeatureError as exc:
-            if alias == decision.selected:
+            if alias == first:
                 raise GatewayError(
                     ErrorCode.UNSUPPORTED_FEATURE,
                     f"The model alias {alias!r} does not support {exc.feature}.",

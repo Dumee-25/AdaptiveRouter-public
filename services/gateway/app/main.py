@@ -15,12 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from tenax_security.egress import parse_allowed_hosts
 from tenax_security.vault import CredentialOpener, opener_from_config
 
-from app.api import health, internal
+from app.api import health, internal, lab
 from app.api.v1 import chat_completions, models
 from app.auth.store import KeyStore, SqlKeyStore
 from app.coordination.state import CircuitSettings, RedisCoordinator
 from app.errors import register_exception_handlers
 from app.execution.attempts import Services
+from app.lab.execute import LabExecutor
 from app.metering.ledger import Ledger, SqlLedger
 from app.providers.anthropic import AnthropicAdapter
 from app.providers.openai_compatible import OpenAICompatibleAdapter
@@ -208,6 +209,17 @@ def create_app(
             lease_ttl_seconds=resolved.lease_ttl_seconds,
             state_timeout_seconds=resolved.routing_state_timeout_seconds,
         )
+        app.state.lab_executor = LabExecutor(
+            routing=app.state.routing,
+            services=app.state.attempt_services,
+            ledger=metering,
+            providers=app.state.providers,
+            # Lab may only reach hosts that are on both lists.
+            lab_hosts=parse_allowed_hosts(resolved.lab_live_allowed_hosts) & rules.allowed_hosts,
+            backoff_seconds=resolved.retry_backoff_seconds,
+            stream_max_seconds=resolved.stream_max_seconds,
+            state_timeout_seconds=resolved.routing_state_timeout_seconds,
+        )
         reconciler = asyncio.create_task(
             _reconcile(metering, interval_seconds=resolved.reconcile_interval_seconds)
         )
@@ -252,6 +264,7 @@ def create_app(
     app.include_router(models.router)
     if resolved.internal_api_token:  # without a token the control plane routes do not exist
         app.include_router(internal.router)
+        app.include_router(lab.router)
     return app
 
 

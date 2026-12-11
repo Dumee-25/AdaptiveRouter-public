@@ -966,3 +966,39 @@ async def test_ping_needs_the_routing_tables(tmp_path: Path) -> None:
         assert await SqlRoutingStore(bare, RULES).ping() is True
     finally:
         await bare.dispose()
+
+
+# --- Tenax Lab: the state with no policy ---------------------------------------------------
+
+
+async def test_lab_state_holds_the_catalog_and_evidence_per_task_class(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs, engine: AsyncEngine
+) -> None:
+    account = await catalogs.account("primary")
+    await catalogs.alias("fast", await catalogs.deployment("fast-small", account))
+    tickets = await add_set(engine, "tickets", "classify", version=3)
+    await add_result(engine, tickets, FAST_ID, rate="0.97", set_version=3)
+
+    state = await store.lab_state(ORG, PROJECT, ["general", "classify", "classify"])
+
+    assert state is not None
+    assert state.catalog.get("fast") is not None
+    assert sorted(state.evidence) == ["classify", "general"]
+    assert set(state.evidence["classify"].evaluation_sets) == {"tickets"}
+    assert [r.pass_rate for r in state.evidence["classify"].quality_results] == [Decimal("0.97")]
+    assert state.evidence["general"].quality_results == ()
+    assert state.budget_remaining_usd is None  # no hard budget
+
+
+async def test_lab_state_needs_no_policy(seed: Seeder, store: SqlRoutingStore) -> None:
+    state = await store.lab_state(ORG, PROJECT, ["general"])
+
+    assert state is not None
+    assert state.catalog.deployments == ()
+
+
+async def test_lab_state_of_another_organizations_project_is_none(
+    seed: Seeder, store: SqlRoutingStore
+) -> None:
+    assert await store.lab_state(OTHER_ORG, PROJECT, ["general"]) is None
+    assert await store.lab_state(ORG, uuid.uuid4(), ["general"]) is None

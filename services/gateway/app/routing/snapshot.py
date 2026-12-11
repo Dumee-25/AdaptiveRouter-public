@@ -72,3 +72,26 @@ class RoutingSnapshot:
     output_stats: OutputStatsRecord = field(default_factory=OutputStatsRecord)
     # What the tightest hard budget has left this period; None when there is none.
     budget_remaining_usd: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TaskEvidence:
+    """What is known for one task class: its evaluation sets, results and output lengths."""
+
+    evaluation_sets: Mapping[str, EvaluationSetInfo] = field(default_factory=dict)
+    quality_results: tuple[QualityRecord, ...] = ()
+    output_stats: OutputStatsRecord = field(default_factory=OutputStatsRecord)
+
+
+@dataclass(frozen=True, slots=True)
+class LabState:
+    """A project's routing state with no policy attached: what Tenax Lab decides from.
+
+    Lab compares policies, so it takes the catalog and the evidence once and applies
+    each policy to them (ADR 0030). Circuit state is added by ``RoutingService``.
+    """
+
+    catalog: Catalog
+    # task class -> evidence
+    evidence: Mapping[str, TaskEvidence] = field(default_factory=dict)
+    budget_remaining_usd: Decimal | None = None

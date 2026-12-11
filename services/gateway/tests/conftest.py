@@ -63,11 +63,13 @@ from app.routing.recorder import (
     ShadowDecisionRecord,
 )
 from app.routing.snapshot import (
+    LabState,
     LoadedPolicy,
     OutputStatsRecord,
     PolicyRef,
     QualityRecord,
     RoutingSnapshot,
+    TaskEvidence,
 )
 from app.settings import Settings
 
@@ -344,6 +346,23 @@ class FakeRoutingStore:
             output_stats=self.output_stats,
             budget_remaining_usd=self.budget_remaining_usd,
         )
+
+    async def lab_state(
+        self, org_id: uuid.UUID, project_id: uuid.UUID, task_classes: Sequence[str]
+    ) -> LabState | None:
+        if self.fail:
+            raise ConnectionError("database is down")
+        if org_id != ORG_ID or project_id != PROJECT_ID:
+            return None
+        evidence: dict[str, TaskEvidence] = {}
+        for task_class in task_classes:
+            sets = {n: s for n, s in self.evaluation_sets.items() if s.task_class == task_class}
+            evidence[task_class] = TaskEvidence(
+                evaluation_sets=sets,
+                quality_results=tuple(r for r in self.quality_results if r.evaluation_set in sets),
+                output_stats=self.output_stats,
+            )
+        return LabState(self.catalog_value, evidence, self.budget_remaining_usd)
 
     async def ping(self) -> bool:
         return self.healthy
