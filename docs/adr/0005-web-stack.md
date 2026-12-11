@@ -11,9 +11,10 @@ numbers (SPEC.md section 0 item 6 and section 10.2).
 
 ## Decision
 
-- **Next.js 16.4, App Router, TypeScript strict**, npm with a lockfile, ESLint,
+- **Next.js 16, App Router, TypeScript strict**, npm with a lockfile, ESLint,
   Prettier, Vitest. No UI library and no web fonts: a system font stack and
-  one CSS file.
+  one CSS file. `next` and `eslint-config-next` are pinned to the same exact
+  version (16.4 at first, 16.5.1 since 2026-12-12; see the update below).
 - **ESLint 9 and TypeScript 5**, although ESLint 10 and TypeScript 7 are
   current. `create-next-app` itself pins ESLint 9 and TypeScript 5; with
   TypeScript 7, `typescript-eslint` refuses to load, and with ESLint 10 npm
@@ -44,3 +45,31 @@ numbers (SPEC.md section 0 item 6 and section 10.2).
   non-functional placeholders (SPEC.md section 11.1), so they wait for their phases.
 - Next 16 differs from earlier majors. The framework's documentation ships in
   `node_modules/next/dist/docs/`; read it before changing web code.
+
+## Update 2026-12-12: Next.js 16.5.1
+
+`npm audit --omit=dev` flagged `next` 16.4.0 as critical, under ten advisories. Three
+were fixed in 16.4.1: remote code execution through the image optimizer with SVG files,
+remote code execution through `use cache` functions returning typed arrays, and a denial
+of service through Server Actions. The other seven were fixed in 16.4.5: disclosure and
+poisoning across `use cache` and Cache Components fallback shells, response injection
+when forwarding fetched responses, an HttpOnly cookie exposed on Edge routes, and an SVG
+rejection bypass.
+
+16.4.6, the last 16.4 patch, and 16.5.1, the current release, both audit clean. We chose
+16.5.1. Next.js ships fixes on the newest minor of a line: every 15.x advisory above was
+fixed in 15.5.x only. Staying on 16.4 would turn the next advisory into a minor upgrade
+made in a hurry. 16.5 changes nothing the console sets: it uses no `experimental` flags
+(16.5 removes `experimental.lockDistDir`), and `cacheComponents` and `partialPrefetching`
+keep their meaning.
+
+- `next` and `eslint-config-next` are pinned to the same exact version, without a caret,
+  so refreshing the lockfile never moves the framework. `eslint-config-next` pins
+  `@next/eslint-plugin-next` to its own version.
+- `eslint-config-next` 16.5.1 declares a TypeScript peer range of `>=4.8.4 <6.1.0`,
+  which rules out TypeScript 7 on its own.
+- The bundled documentation dropped its numeric folder prefixes (`dist/docs/01-app/`
+  is now `dist/docs/app/`). The root folder is unchanged.
+- To upgrade: run `npm install --save-exact next@<v> eslint-config-next@<v>` in
+  `apps/web`, then `tasks.py check` and `smoke`. Do not use `npm audit fix --force`,
+  which picks the version for you and moves `next` without `eslint-config-next`.
