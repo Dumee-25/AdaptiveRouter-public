@@ -229,7 +229,7 @@ async function Traffic({
                   <th scope="col" className="num">
                     ✓ Succeeded
                   </th>
-                  <th scope="col">Failures</th>
+                  <th scope="col">Did not succeed</th>
                   <th scope="col">Skipped</th>
                   <th scope="col" className="num">
                     First byte p50 / p95
@@ -261,11 +261,15 @@ async function Traffic({
                       </span>
                     </td>
                     <td>
-                      {row.errors.length === 0
-                        ? "none"
-                        : row.errors
-                            .map((e) => `${e.code} ×${e.count}`)
-                            .join(", ")}
+                      {[
+                        ...row.errors.map((e) => `${e.code} ×${e.count}`),
+                        row.interrupted
+                          ? `interrupted ×${row.interrupted}`
+                          : "",
+                        row.cancelled ? `cancelled ×${row.cancelled}` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(", ") || "none"}
                     </td>
                     <td>
                       {row.skips.length === 0

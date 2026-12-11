@@ -85,9 +85,9 @@ async function Observe({
       <Panel title={`Project ${report.project.name ?? context.project.name}`}>
         <Tiles>
           <StatTile
-            label="Active policy"
+            label="Default policy"
             value={policyText(report.active_policy)}
-            note="Serves the traffic"
+            note="Serves requests that name no policy"
           />
           <StatTile
             label="Shadow policy"
@@ -127,14 +127,14 @@ async function Observe({
         <>
           <Panel
             title="Choices"
-            description="How often the active policy chose one alias while the shadow policy chose another."
+            description="For each request, the alias its serving policy chose (the project's default, or the policy the request named) and the alias the shadow policy would have chosen."
           >
             <div className="table-wrap">
               <table className="data">
                 <caption className="sr-only">Served and shadow choices</caption>
                 <thead>
                   <tr>
-                    <th scope="col">Active policy chose</th>
+                    <th scope="col">Serving policy chose</th>
                     <th scope="col">Shadow policy would choose</th>
                     <th scope="col">Same?</th>
                     <th scope="col" className="num">
@@ -220,7 +220,7 @@ async function Observe({
                     </thead>
                     <tbody>
                       <tr>
-                        <th scope="row">Active policy&apos;s choice</th>
+                        <th scope="row">Serving policy&apos;s choice</th>
                         <td className="num">
                           {formatUsd(estimates.served.estimated_cost_usd)}
                         </td>
@@ -255,7 +255,7 @@ async function Observe({
                   </table>
                 </div>
                 <p>
-                  Estimated difference (shadow minus active):{" "}
+                  Estimated difference (shadow minus serving):{" "}
                   <strong>
                     {estimates.cost_difference_usd === null ||
                     estimates.cost_difference_usd === undefined

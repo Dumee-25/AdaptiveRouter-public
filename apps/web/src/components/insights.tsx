@@ -14,7 +14,7 @@ import type {
   TokenTotals,
 } from "@/lib/control-api.types";
 import type { ConsoleContext } from "@/lib/dal";
-import { formatTimestamp, formatUsd } from "@/lib/format";
+import { formatTimestamp, formatUsd, plural } from "@/lib/format";
 import {
   alertSeverity,
   formatCount,
@@ -148,6 +148,7 @@ export function SpendTiles({
   tokens: TokenTotals;
 }) {
   const uncertain = spend.attempts_uncertain > 0;
+  const atMost = (upperBound: number) => (upperBound > 0 ? "≤ " : "");
   return (
     <>
       <StatTile
@@ -155,18 +156,18 @@ export function SpendTiles({
         value={`${uncertain ? "≤ " : ""}${formatUsd(spend.total_usd)}`}
         note={
           uncertain
-            ? `${formatUsd(spend.calculated_usd)} calculated + ${formatUsd(spend.upper_bound_usd)} upper bound (uncertain, ${formatCount(spend.attempts_uncertain)} attempts)`
-            : `Calculated from reported usage (${formatCount(spend.attempts_costed)} attempts)`
+            ? `${formatUsd(spend.calculated_usd)} calculated + ${formatUsd(spend.upper_bound_usd)} upper bound (uncertain, ${plural(spend.attempts_uncertain, "call")})`
+            : `Calculated from reported usage (${plural(spend.attempts_costed, "call")})`
         }
       />
       <StatTile
         label="Tokens in"
-        value={formatCount(tokens.input_reported + tokens.input_upper_bound)}
+        value={`${atMost(tokens.input_upper_bound)}${formatCount(tokens.input_reported + tokens.input_upper_bound)}`}
         note={formatTokens(tokens.input_reported, tokens.input_upper_bound)}
       />
       <StatTile
         label="Tokens out"
-        value={formatCount(tokens.output_reported + tokens.output_upper_bound)}
+        value={`${atMost(tokens.output_upper_bound)}${formatCount(tokens.output_reported + tokens.output_upper_bound)}`}
         note={formatTokens(tokens.output_reported, tokens.output_upper_bound)}
       />
     </>

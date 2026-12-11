@@ -452,7 +452,7 @@ function Shadow({ shadow }: { shadow: ShadowDecisionOut }) {
             ),
           ],
           [
-            "Active policy selected",
+            "Serving policy selected",
             shadow.served_alias ? (
               <Mono key="s">{shadow.served_alias}</Mono>
             ) : (

@@ -303,6 +303,11 @@ table.data th.num {
   font-variant-numeric: tabular-nums;
 }
 
+/* An amount or a duration is read as one thing: never break "≤ $0.0004" in two. */
+table.data td.num {
+  white-space: nowrap;
+}
+
 .row-sub {
   display: block;
   margin-top: 0.15rem;
