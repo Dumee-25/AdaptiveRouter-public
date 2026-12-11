@@ -12,6 +12,8 @@ interface NavItem {
   needs: Permission;
   /** Only meaningful with a project selected. */
   project?: boolean;
+  /** Pages under this one have their own entries. */
+  exact?: boolean;
 }
 
 const GROUPS: ReadonlyArray<{ title: string; items: readonly NavItem[] }> = [
@@ -54,8 +56,35 @@ const GROUPS: ReadonlyArray<{ title: string; items: readonly NavItem[] }> = [
     ],
   },
   {
+    title: "Insights",
+    items: [
+      {
+        href: "/console/insights",
+        label: "Traffic and latency",
+        needs: PERMISSIONS.insightsRead,
+        exact: true,
+      },
+      {
+        href: "/console/insights/requests",
+        label: "Decision Explorer",
+        needs: PERMISSIONS.tracesRead,
+      },
+      {
+        href: "/console/insights/observe",
+        label: "Observe mode",
+        needs: PERMISSIONS.insightsRead,
+        project: true,
+      },
+    ],
+  },
+  {
     title: "Spend",
     items: [
+      {
+        href: "/console/insights/usage",
+        label: "Usage and cost",
+        needs: PERMISSIONS.spendRead,
+      },
       {
         href: "/console/budgets",
         label: "Budgets",
@@ -104,7 +133,7 @@ export async function ConsoleNav() {
         <div key={group.title} className="nav-group">
           <p className="nav-heading">{group.title}</p>
           {group.items.map((item) => (
-            <NavLink key={item.href} href={item.href}>
+            <NavLink key={item.href} href={item.href} exact={item.exact}>
               {item.label}
             </NavLink>
           ))}

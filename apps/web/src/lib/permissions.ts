@@ -26,6 +26,9 @@ export const PERMISSIONS = {
   budgetsRead: "budgets.read",
   budgetsManage: "budgets.manage",
   limitsManage: "limits.manage",
+  insightsRead: "insights.read",
+  spendRead: "spend.read",
+  tracesRead: "traces.read",
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];

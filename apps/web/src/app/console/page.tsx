@@ -3,18 +3,37 @@ import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense, type ReactNode } from "react";
 
+import { LiveRefresh } from "@/components/client/live-refresh";
+import { Alerts, SpendTiles } from "@/components/insights";
+import { StatTile, Tiles } from "@/components/insights-charts";
 import { ServiceStatusCard } from "@/components/ServiceStatusCard";
-import { Facts, Mono, PageHeader, Panel, TableSkeleton } from "@/components/ui";
+import {
+  EmptyState,
+  Facts,
+  Mono,
+  PageHeader,
+  Panel,
+  Problem,
+  TableSkeleton,
+} from "@/components/ui";
 import { publicGatewayUrl } from "@/lib/config";
 import type {
   AliasList,
   DeploymentList,
   KeyList,
+  OverviewOut,
   PolicyList,
   ProviderList,
 } from "@/lib/control-api.types";
-import { attempt, call, requireConsoleContext, type Attempt } from "@/lib/dal";
-import { plural } from "@/lib/format";
+import {
+  attempt,
+  call,
+  currentTime,
+  requireConsoleContext,
+  type Attempt,
+} from "@/lib/dal";
+import { formatDuration, formatTimestamp, plural } from "@/lib/format";
+import { formatCount, formatPercent, rangeOf, sinceFor } from "@/lib/insights";
 import { PERMISSIONS } from "@/lib/permissions";
 import { getServiceStatuses } from "@/lib/service-status";
 
@@ -195,6 +214,63 @@ async function Checklist() {
   );
 }
 
+/** The last 24 hours, read from the gateway's records through Insights. */
+async function Traffic() {
+  const context = await requireConsoleContext();
+  if (!context.can(PERMISSIONS.insightsRead)) return null;
+  const now = await currentTime();
+  const result = await attempt(() =>
+    call<OverviewOut>(
+      context.session,
+      `/api/v1/organizations/${context.membership.organization_id}/insights/overview`,
+      { query: { since: sinceFor(rangeOf("24h"), now) } },
+    ),
+  );
+  if (!result.ok) return <Problem error={result.error} />;
+  const o = result.value;
+  return (
+    <Panel
+      title="Last 24 hours"
+      description="Every request this organization sent through the gateway, from its records."
+      actions={<Link href="/console/insights">Traffic and latency →</Link>}
+    >
+      <LiveRefresh
+        intervalSeconds={30}
+        readAt={formatTimestamp(o.generated_at)}
+      />
+      <Alerts alerts={o.alerts} />
+      {o.requests.total === 0 ? (
+        <EmptyState title="No data: no requests yet in the last 24 hours">
+          Finish the steps below, then call the gateway with one of your keys:
+          each request appears here with where it was routed, why, and what it
+          cost.
+        </EmptyState>
+      ) : (
+        <Tiles>
+          <StatTile label="Requests" value={formatCount(o.requests.total)} />
+          <StatTile
+            label="Success rate"
+            value={formatPercent(o.requests.success_rate_percent)}
+          />
+          <StatTile
+            label="Duration p95"
+            value={formatDuration(o.latency.request_duration.p95_ms)}
+            note="Measured, succeeded requests"
+          />
+          <StatTile
+            label="Fell back"
+            value={formatCount(o.attempts.requests_with_fallback)}
+            note={`${formatCount(o.attempts.skipped)} targets skipped`}
+          />
+          {o.spend && o.tokens ? (
+            <SpendTiles spend={o.spend} tokens={o.tokens} />
+          ) : null}
+        </Tiles>
+      )}
+    </Panel>
+  );
+}
+
 async function Context() {
   const context = await requireConsoleContext();
   const { membership, project } = context;
@@ -267,6 +343,9 @@ export default function ConsoleHome() {
           <Context />
         </Suspense>
       </Panel>
+      <Suspense fallback={<TableSkeleton rows={3} />}>
+        <Traffic />
+      </Suspense>
       <Suspense fallback={<TableSkeleton rows={6} />}>
         <Checklist />
       </Suspense>
