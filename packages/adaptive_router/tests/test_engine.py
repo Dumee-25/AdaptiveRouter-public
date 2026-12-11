@@ -555,5 +555,44 @@ def test_the_explanation_serializes_to_plain_json_types() -> None:
 
     text = json.dumps(payload)  # raises on Decimal or other non-JSON types
     assert json.loads(text)["policy"] == {"name": "balanced-support", "version": 7}
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] == 2
+    assert "budget_remaining_usd" not in payload  # no hard budget applied
     assert payload["selected_deployment"] == "fast"
+
+
+# --- Phase 4: circuit state and the remaining hard budget ------------------------------------
+
+
+def test_an_open_circuit_makes_a_candidate_ineligible() -> None:
+    candidates = default_candidates()
+    candidates["fast"] = candidate(
+        "fast", price=("0.50", "1.50"), latency=(120, "8"), reliability=0.97, circuit_open=True
+    )
+
+    decision = run(candidates)
+
+    assert reasons(decision, "fast") == ("CIRCUIT_OPEN",)
+    assert decision.selected == "premium"
+    assert "fast" not in decision.ranking
+
+
+def test_a_reservation_above_the_remaining_budget_is_ineligible() -> None:
+    # Reservation bounds with 100 input and 1024 output tokens: economy 0.00041960,
+    # fast 0.00158600, premium 0.01586000.
+    decision = decide(inputs(budget_remaining_usd=Decimal("0.001")))
+
+    assert reasons(decision, "premium") == ("BUDGET_INSUFFICIENT",)
+    assert reasons(decision, "fast") == ("BUDGET_INSUFFICIENT",)
+    assert decision.selected == "economy"
+    assert decision.to_dict()["budget_remaining_usd"] == "0.001"
+
+
+def test_an_exhausted_budget_leaves_nothing_eligible() -> None:
+    decision = decide(inputs(budget_remaining_usd=Decimal("0")))
+
+    assert decision.selected is None
+    assert all(c.reasons == ("BUDGET_INSUFFICIENT",) for c in decision.candidates)
+
+
+def test_a_budget_with_room_changes_nothing() -> None:
+    assert decide(inputs(budget_remaining_usd=Decimal("100"))).selected == run().selected

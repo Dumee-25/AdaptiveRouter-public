@@ -66,6 +66,9 @@ class Candidate:
     latency: LatencyPrior | None = None
     # Prior probability of a successful call, in [0, 1].
     reliability: float | None = None
+    # The deployment's circuit breaker is open and still cooling down (SPEC.md
+    # section 8.3). A half-open circuit is not open: it may take a bounded probe.
+    circuit_open: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,3 +130,8 @@ class RoutingInputs:
     evaluation_sets: Mapping[str, EvaluationSetInfo] = field(default_factory=dict)
     quality_results: tuple[QualityResult, ...] = ()
     output_stats: OutputTokenStats = field(default_factory=OutputTokenStats)
+    # What the tightest of the project's hard budgets has left in its current period
+    # (limit minus settled spend minus open reservations), or None when no hard
+    # budget applies. A candidate whose reservation exceeds it is ineligible. The
+    # atomic check is the reservation itself; this is the decision-time view.
+    budget_remaining_usd: Decimal | None = None

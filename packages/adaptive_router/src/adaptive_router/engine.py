@@ -145,6 +145,7 @@ def decide(inputs: RoutingInputs) -> Decision:
         margin=margin,
         quality_weight_disabled=disabled,
         evaluation_ms=(time.perf_counter() - started) * 1000,
+        budget_remaining_usd=inputs.budget_remaining_usd,
     )
 
 
@@ -210,6 +211,7 @@ def _evaluate(
         ),
         quality=quality,
         quality_evidence_required=quality_required,
+        budget_remaining_usd=inputs.budget_remaining_usd,
     )
 
     metric_value = ttfb if routing.latency_metric == "ttfb" else duration

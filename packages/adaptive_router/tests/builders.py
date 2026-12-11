@@ -95,6 +95,7 @@ def candidate(
     capability_version: int = 1,
     capabilities: CapabilityProfile | None = None,
     currency: str = "USD",
+    circuit_open: bool = False,
 ) -> Candidate:
     rate = (
         None
@@ -129,6 +130,7 @@ def candidate(
         rate_card=rate,
         latency=prior,
         reliability=reliability,
+        circuit_open=circuit_open,
     )
 
 
@@ -158,6 +160,7 @@ def inputs(
     evaluation_sets: Mapping[str, EvaluationSetInfo] | None = None,
     quality_results: tuple[QualityResult, ...] = (),
     output_stats: OutputTokenStats | None = None,
+    budget_remaining_usd: Decimal | None = None,
 ) -> RoutingInputs:
     return RoutingInputs(
         request=request_ or request(),
@@ -166,6 +169,7 @@ def inputs(
         evaluation_sets=evaluation_sets or {},
         quality_results=quality_results,
         output_stats=output_stats or OutputTokenStats(),
+        budget_remaining_usd=budget_remaining_usd,
     )
 
 
