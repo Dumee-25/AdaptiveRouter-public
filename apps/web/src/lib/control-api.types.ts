@@ -49,6 +49,36 @@ export interface AuditEventOut {
   subject: string;
 }
 
+export interface BudgetCreate {
+  alert_threshold_percent?: number;
+  limit_mode?: "hard" | "soft";
+  limit_usd: number | string;
+  period: "daily" | "monthly";
+}
+
+export interface BudgetList {
+  data: Array<BudgetOut>;
+}
+
+export interface BudgetOut {
+  alert_threshold_percent: number;
+  created_at: string;
+  currency: "USD";
+  current: PeriodStatus;
+  id: string;
+  limit_mode: "hard" | "soft";
+  limit_usd: string;
+  period: "daily" | "monthly";
+  project_id: string;
+  updated_at: string;
+}
+
+export interface BudgetUpdate {
+  alert_threshold_percent?: number | null;
+  limit_mode?: "hard" | "soft" | null;
+  limit_usd?: number | string | null;
+}
+
 /** What the deployment is declared to support. Anything omitted is unsupported. */
 export interface CapabilitiesBody {
   chat?: boolean;
@@ -71,12 +101,14 @@ export interface DeploymentCreate {
   context_window?: number | null;
   enabled?: boolean;
   latency_prior?: LatencyPriorBody | null;
+  max_concurrency?: number | null;
   max_output_tokens?: number | null;
   model_id: string;
   name: string;
   organization_id: string;
   provider_account_id: string;
   rate_card?: RateCardBody | null;
+  rate_limit_rpm?: number | null;
   region?: string | null;
   region_verified?: boolean;
   reliability_prior?: number | null;
@@ -99,6 +131,7 @@ export interface DeploymentOut {
   id: string;
   last_health: HealthOut | null;
   latency_prior: Record<string, unknown> | null;
+  max_concurrency: number | null;
   max_output_tokens: number | null;
   model_id: string;
   name: string;
@@ -106,6 +139,7 @@ export interface DeploymentOut {
   provider_account_id: string;
   provider_name: string;
   rate_card: RateCardOut | null;
+  rate_limit_rpm: number | null;
   region: string | null;
   region_verified: boolean;
   reliability_prior: number | null;
@@ -120,9 +154,11 @@ export interface DeploymentUpdate {
   context_window?: number | null;
   enabled?: boolean | null;
   latency_prior?: LatencyPriorBody | null;
+  max_concurrency?: number | null;
   max_output_tokens?: number | null;
   model_id?: string | null;
   rate_card?: RateCardBody | null;
+  rate_limit_rpm?: number | null;
   region?: string | null;
   region_verified?: boolean | null;
   reliability_prior?: number | null;
@@ -172,11 +208,19 @@ export interface KeyCreated {
   id: string;
   key_prefix: string;
   last_used_at: string | null;
+  limits: KeyLimits;
   name: string;
   revoked_at: string | null;
   scopes: Array<string>;
   secret: string;
   status: "active" | "expired" | "revoked";
+}
+
+/** ``null`` means no limit of that kind. */
+export interface KeyLimits {
+  max_concurrent_requests?: number | null;
+  rate_limit_rpm?: number | null;
+  rate_limit_tpm?: number | null;
 }
 
 export interface KeyList {
@@ -192,6 +236,7 @@ export interface KeyOut {
   id: string;
   key_prefix: string;
   last_used_at: string | null;
+  limits: KeyLimits;
   name: string;
   revoked_at: string | null;
   scopes: Array<string>;
@@ -276,6 +321,18 @@ export interface OrganizationOut {
   status: string;
 }
 
+export interface PeriodStatus {
+  alert_reached: boolean;
+  exhausted: boolean;
+  period_start: string;
+  remaining_usd: string;
+  reserved_usd: string;
+  resets_at: string;
+  spent_usd: string;
+  uncertain_usd: string;
+  used_percent: string;
+}
+
 /** A policy document (SPEC.md section 9.2), exactly as it would be published. */
 export interface PolicyBody {
   document: Record<string, unknown>;
@@ -324,7 +381,7 @@ export interface ProviderCreate {
   base_url: string;
   name: string;
   organization_id: string;
-  provider_type?: "openai_compatible";
+  provider_type?: "openai_compatible" | "anthropic";
   secret?: string | null;
   vendor: string;
 }

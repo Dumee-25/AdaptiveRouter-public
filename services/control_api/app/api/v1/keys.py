@@ -6,8 +6,13 @@ cannot sign in here or change anything. The key itself is generated here, shown
 and a short, non-secret prefix are kept, so neither a database leak nor this API
 can reveal a usable key afterwards. Losing one means rotating it.
 
-Keys are looked up by the gateway on every request, so a revocation or an
-expiry takes effect on the next call.
+Keys are looked up by the gateway on every request, so a revocation, an expiry
+or a change of limits takes effect on the next call.
+
+A key may carry limits (Phase 4): requests per minute, tokens per minute
+(counted at an estimate when the request starts and corrected by its reported
+usage) and requests in progress at once. The gateway enforces them across every
+instance; a request over a limit gets ``429 RATE_LIMITED`` with ``Retry-After``.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -49,6 +54,14 @@ class KeyRotate(StrictModel):
     grace_seconds: int = Field(default=3600, ge=0, le=MAX_ROTATION_GRACE_SECONDS)
 
 
+class KeyLimits(StrictModel):
+    """``null`` means no limit of that kind."""
+
+    rate_limit_rpm: int | None = Field(default=None, ge=1, le=1_000_000)
+    rate_limit_tpm: int | None = Field(default=None, ge=1, le=1_000_000_000)
+    max_concurrent_requests: int | None = Field(default=None, ge=1, le=100_000)
+
+
 class KeyOut(BaseModel):
     id: UUID
     name: str
@@ -61,6 +74,7 @@ class KeyOut(BaseModel):
     revoked_at: datetime | None
     # When the gateway last accepted this key (approximate: recorded at most once a minute).
     last_used_at: datetime | None
+    limits: KeyLimits
 
 
 class KeyCreated(KeyOut):
@@ -99,6 +113,15 @@ def _out(key: VirtualApiKey, now: datetime) -> KeyOut:
         expires_at=key.expires_at,
         revoked_at=key.revoked_at,
         last_used_at=key.last_used_at,
+        limits=_limits(key),
+    )
+
+
+def _limits(key: VirtualApiKey) -> KeyLimits:
+    return KeyLimits(
+        rate_limit_rpm=key.rate_limit_rpm,
+        rate_limit_tpm=key.rate_limit_tpm,
+        max_concurrent_requests=key.max_concurrent_requests,
     )
 
 
@@ -158,8 +181,10 @@ def _issue(
     name: str,
     scopes: list[str],
     expires_at: datetime | None,
+    limits: KeyLimits | None = None,
 ) -> tuple[VirtualApiKey, str]:
     secret = generate_key(_environment(project))
+    applied = limits or KeyLimits()
     row = VirtualApiKey(
         org_id=project.org_id,
         project_id=project.id,
@@ -168,6 +193,9 @@ def _issue(
         key_hash=hash_key(secret),
         scopes=scopes,
         expires_at=expires_at,
+        rate_limit_rpm=applied.rate_limit_rpm,
+        rate_limit_tpm=applied.rate_limit_tpm,
+        max_concurrent_requests=applied.max_concurrent_requests,
     )
     db.add(row)
     db.flush()
@@ -283,6 +311,7 @@ def rotate_key(
         name=old.name,
         scopes=list(old.scopes),
         expires_at=None if old.expires_at is None else _aware(old.expires_at),
+        limits=_limits(old),  # a rotation never lifts a key's limits
     )
     if body.grace_seconds == 0:
         old.revoked_at = now
@@ -331,3 +360,40 @@ def revoke_key(project_id: UUID, key_id: UUID, auth: Auth, db: Db, now: Now) -> 
             metadata={"key_prefix": key.key_prefix},
         )
         db.commit()
+
+
+@router.put(
+    "/projects/{project_id}/keys/{key_id}/limits",
+    response_model=KeyOut,
+    summary="Set a key's rate and concurrency limits",
+    description="Replaces all three limits; `null` removes one. Takes effect on the key's "
+    "next request. Needs the permission to manage limits (owners and administrators).",
+    responses=COMMON_ERRORS,
+)
+def set_key_limits(
+    project_id: UUID, key_id: UUID, body: KeyLimits, auth: Auth, db: Db, now: Now
+) -> KeyOut:
+    project, _ = authorize_project(db, auth, project_id, Permission.LIMITS_MANAGE)
+    key = _find(db, project, key_id)
+    if _status(key, now) == "revoked":
+        raise ApiError(ErrorCode.CONFLICT, "A revoked key cannot be changed.")
+    before = _limits(key)
+    if before != body:
+        key.rate_limit_rpm = body.rate_limit_rpm
+        key.rate_limit_tpm = body.rate_limit_tpm
+        key.max_concurrent_requests = body.max_concurrent_requests
+        audit.record(
+            db,
+            org_id=project.org_id,
+            project_id=project.id,
+            actor=audit.actor_for_user(auth.user.id),
+            event="key.limits_updated",
+            subject=f"key:{key.id}",
+            metadata={
+                "key_prefix": key.key_prefix,
+                "before": before.model_dump(),
+                "after": body.model_dump(),
+            },
+        )
+        db.commit()
+    return _out(key, now)

@@ -100,6 +100,11 @@ class DeploymentCreate(StrictModel):
     latency_prior: LatencyPriorBody | None = None
     reliability_prior: float | None = Field(default=None, ge=0, le=1)
     timeouts: TimeoutsBody | None = None
+    # Calls in flight at once, across every gateway. Omitted: the gateway's default
+    # ceiling (an unknown limit is not treated as unlimited).
+    max_concurrency: int | None = Field(default=None, ge=1, le=100_000)
+    # The provider's request rate limit for this deployment, if known (per minute).
+    rate_limit_rpm: int | None = Field(default=None, ge=1, le=10_000_000)
 
 
 class DeploymentUpdate(StrictModel):
@@ -116,6 +121,8 @@ class DeploymentUpdate(StrictModel):
     latency_prior: LatencyPriorBody | None = None
     reliability_prior: float | None = Field(default=None, ge=0, le=1)
     timeouts: TimeoutsBody | None = None
+    max_concurrency: int | None = Field(default=None, ge=1, le=100_000)
+    rate_limit_rpm: int | None = Field(default=None, ge=1, le=10_000_000)
 
 
 class RateCardOut(BaseModel):
@@ -153,6 +160,8 @@ class DeploymentOut(BaseModel):
     latency_prior: dict[str, Any] | None
     reliability_prior: float | None
     timeouts: TimeoutsBody
+    max_concurrency: int | None
+    rate_limit_rpm: int | None
     last_health: HealthOut | None
     created_at: datetime
     updated_at: datetime
@@ -222,6 +231,8 @@ def deployment_out(
             stream_idle_seconds=deployment.stream_idle_timeout_seconds,
             request_deadline_seconds=deployment.request_deadline_seconds,
         ),
+        max_concurrency=deployment.max_concurrency,
+        rate_limit_rpm=deployment.rate_limit_rpm,
         last_health=None
         if health is None
         else HealthOut(
@@ -353,6 +364,8 @@ def create_deployment(body: DeploymentCreate, auth: Auth, db: Db, now: Now) -> D
         request_deadline_seconds=timeouts.request_deadline_seconds,
         latency_prior=_latency_prior_json(body.latency_prior),
         reliability_prior=body.reliability_prior,
+        max_concurrency=body.max_concurrency,
+        rate_limit_rpm=body.rate_limit_rpm,
     )
     db.add(deployment)
     try:
@@ -440,6 +453,13 @@ def update_deployment(
     if "rate_card" in given and body.rate_card is not None:
         _add_rate_card(db, deployment, body.rate_card, today=now.date())
         changed.append("rate_card")
+    # Capacity is operational, not what the model is: no new profile version.
+    if "max_concurrency" in given:
+        deployment.max_concurrency = body.max_concurrency
+        changed.append("max_concurrency")
+    if "rate_limit_rpm" in given:
+        deployment.rate_limit_rpm = body.rate_limit_rpm
+        changed.append("rate_limit_rpm")
 
     # What the deployment *is*: a new profile version, so earlier results go stale.
     profile = current_profile(db, deployment)

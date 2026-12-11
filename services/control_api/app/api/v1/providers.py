@@ -84,7 +84,9 @@ class ProviderList(BaseModel):
 class ProviderCreate(StrictModel):
     organization_id: UUID
     name: str = Field(min_length=1, max_length=100)
-    provider_type: Literal["openai_compatible"] = "openai_compatible"
+    # How the gateway talks to it: an OpenAI-style Chat Completions server, or
+    # Anthropic's native Messages API.
+    provider_type: Literal["openai_compatible", "anthropic"] = "openai_compatible"
     vendor: Vendor
     base_url: str = Field(min_length=1, max_length=500)
     # Optional: a local model server may need none. SecretStr keeps it out of any

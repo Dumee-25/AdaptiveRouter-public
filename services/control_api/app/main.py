@@ -21,6 +21,7 @@ from app.api.v1 import (
     aliases,
     audit_events,
     auth,
+    budgets,
     deployments,
     keys,
     organizations,
@@ -150,6 +151,7 @@ def create_app(
     app.include_router(aliases.router)
     app.include_router(policies.router)
     app.include_router(keys.router)
+    app.include_router(budgets.router)
     app.include_router(audit_events.router)
     return app
 
