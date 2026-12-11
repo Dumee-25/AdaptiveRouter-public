@@ -179,6 +179,17 @@ def test_analysts_and_viewers_read_only_and_never_see_providers_or_keys() -> Non
         )
 
 
+def test_insights_split_dashboards_from_spend_and_traces() -> None:
+    # Viewers see traffic, latency and errors; spend and traces are for analysts up.
+    assert can(Role.VIEWER, Permission.INSIGHTS_READ)
+    assert not can(Role.VIEWER, Permission.SPEND_READ)
+    assert not can(Role.VIEWER, Permission.TRACES_READ)
+    for role in (Role.OWNER, Role.ADMIN, Role.ENGINEER, Role.ANALYST):
+        assert can(role, Permission.INSIGHTS_READ)
+        assert can(role, Permission.SPEND_READ)
+        assert can(role, Permission.TRACES_READ)
+
+
 @pytest.mark.parametrize(
     ("actor", "current", "new", "allowed"),
     [

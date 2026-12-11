@@ -23,11 +23,13 @@ from app.api.v1 import (
     auth,
     budgets,
     deployments,
+    insights,
     keys,
     organizations,
     policies,
     projects,
     providers,
+    requests,
 )
 from app.body_limit import BodySizeLimitMiddleware
 from app.connect import UnconfiguredProber, UpstreamProber
@@ -153,6 +155,8 @@ def create_app(
     app.include_router(keys.router)
     app.include_router(budgets.router)
     app.include_router(audit_events.router)
+    app.include_router(insights.router)
+    app.include_router(requests.router)
     return app
 
 

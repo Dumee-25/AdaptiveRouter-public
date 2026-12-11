@@ -119,6 +119,246 @@
         "title": "AliasTargetOut",
         "type": "object"
       },
+      "AttemptCounts": {
+        "properties": {
+          "failed_by_error": {
+            "items": {
+              "$ref": "#/components/schemas/CodeCount"
+            },
+            "title": "Failed By Error",
+            "type": "array"
+          },
+          "fallbacks": {
+            "title": "Fallbacks",
+            "type": "integer"
+          },
+          "initial": {
+            "title": "Initial",
+            "type": "integer"
+          },
+          "requests_with_fallback": {
+            "title": "Requests With Fallback",
+            "type": "integer"
+          },
+          "requests_with_retry": {
+            "title": "Requests With Retry",
+            "type": "integer"
+          },
+          "retries": {
+            "title": "Retries",
+            "type": "integer"
+          },
+          "sent": {
+            "title": "Sent",
+            "type": "integer"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "skipped_by_reason": {
+            "items": {
+              "$ref": "#/components/schemas/CodeCount"
+            },
+            "title": "Skipped By Reason",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sent",
+          "initial",
+          "retries",
+          "fallbacks",
+          "skipped",
+          "requests_with_retry",
+          "requests_with_fallback",
+          "skipped_by_reason",
+          "failed_by_error"
+        ],
+        "title": "AttemptCounts",
+        "type": "object"
+      },
+      "AttemptList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/AttemptOut"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "data"
+        ],
+        "title": "AttemptList",
+        "type": "object"
+      },
+      "AttemptOut": {
+        "properties": {
+          "alias": {
+            "title": "Alias",
+            "type": "string"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CostOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeploymentRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "error_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Type"
+          },
+          "first_byte_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Byte Ms"
+          },
+          "kind": {
+            "enum": [
+              "initial",
+              "retry",
+              "fallback"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "offset_ms": {
+            "title": "Offset Ms",
+            "type": "integer"
+          },
+          "ordinal": {
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "outcome": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "interrupted",
+              "cancelled",
+              "skipped"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "response_status": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Status"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "usage_status": {
+            "enum": [
+              "reported",
+              "uncertain",
+              "none"
+            ],
+            "title": "Usage Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ordinal",
+          "kind",
+          "outcome",
+          "alias",
+          "provider",
+          "deployment",
+          "response_status",
+          "error_type",
+          "usage_status",
+          "started_at",
+          "ended_at",
+          "offset_ms",
+          "first_byte_ms",
+          "duration_ms",
+          "usage",
+          "cost"
+        ],
+        "title": "AttemptOut",
+        "type": "object"
+      },
       "AuditEventList": {
         "properties": {
           "data": {
@@ -413,6 +653,175 @@
         "title": "BudgetUpdate",
         "type": "object"
       },
+      "CandidateOut": {
+        "properties": {
+          "contributions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contributions"
+          },
+          "deployment": {
+            "description": "The alias that was evaluated",
+            "title": "Deployment",
+            "type": "string"
+          },
+          "eligible": {
+            "title": "Eligible",
+            "type": "boolean"
+          },
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Cost Usd"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TokenEstimateOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "predicted_latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predicted Latency Ms"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QualityOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reasons": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "reliability": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reliability"
+          },
+          "reservation_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reservation Cost Usd"
+          },
+          "reservation_output_tokens": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TokenEstimateOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "utilities": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Utilities"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "deployment",
+          "eligible"
+        ],
+        "title": "CandidateOut",
+        "type": "object"
+      },
       "CapabilitiesBody": {
         "additionalProperties": false,
         "description": "What the deployment is declared to support. Anything omitted is unsupported.",
@@ -446,6 +855,64 @@
         "title": "CapabilitiesBody",
         "type": "object"
       },
+      "CodeCount": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "count"
+        ],
+        "title": "CodeCount",
+        "type": "object"
+      },
+      "CostOut": {
+        "properties": {
+          "amount_usd": {
+            "title": "Amount Usd",
+            "type": "string"
+          },
+          "currency": {
+            "const": "USD",
+            "default": "USD",
+            "title": "Currency",
+            "type": "string"
+          },
+          "rate_card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RateCardRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "uncertain": {
+            "title": "Uncertain",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "amount_usd",
+          "source",
+          "uncertain",
+          "rate_card"
+        ],
+        "title": "CostOut",
+        "type": "object"
+      },
       "CredentialRotate": {
         "additionalProperties": false,
         "properties": {
@@ -462,6 +929,220 @@
           "secret"
         ],
         "title": "CredentialRotate",
+        "type": "object"
+      },
+      "DecisionCoverage": {
+        "description": "Routing decisions are recorded off the response path and may be dropped under load.\n\nCounts requests in the window that started more than ``settle_seconds`` ago, and\nhow many of them have a recorded decision.",
+        "properties": {
+          "missing": {
+            "title": "Missing",
+            "type": "integer"
+          },
+          "recorded": {
+            "title": "Recorded",
+            "type": "integer"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "settle_seconds": {
+            "title": "Settle Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requests",
+          "recorded",
+          "missing",
+          "settle_seconds"
+        ],
+        "title": "DecisionCoverage",
+        "type": "object"
+      },
+      "DecisionOut": {
+        "properties": {
+          "budget_remaining_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Remaining Usd"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/CandidateOut"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "evaluation_ms": {
+            "title": "Evaluation Ms",
+            "type": "string"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TokenEstimateOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "margin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarginOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolicyRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quality_weight_disabled": {
+            "title": "Quality Weight Disabled",
+            "type": "boolean"
+          },
+          "ranking": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ranking",
+            "type": "array"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          },
+          "route_id": {
+            "title": "Route Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "selected_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Alias"
+          },
+          "selected_deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeploymentRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "selected_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Score"
+          },
+          "selection_reason": {
+            "title": "Selection Reason",
+            "type": "string"
+          },
+          "strategy": {
+            "title": "Strategy",
+            "type": "string"
+          },
+          "task_class": {
+            "title": "Task Class",
+            "type": "string"
+          }
+        },
+        "required": [
+          "route_id",
+          "recorded_at",
+          "schema_version",
+          "policy",
+          "strategy",
+          "task_class",
+          "selected_alias",
+          "selected_deployment",
+          "selection_reason",
+          "ranking",
+          "input_tokens",
+          "candidates",
+          "selected_score",
+          "margin",
+          "quality_weight_disabled",
+          "budget_remaining_usd",
+          "evaluation_ms"
+        ],
+        "title": "DecisionOut",
+        "type": "object"
+      },
+      "DecisionView": {
+        "properties": {
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DecisionOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recorded": {
+            "title": "Recorded",
+            "type": "boolean"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "shadow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShadowDecisionOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "recorded",
+          "decision",
+          "shadow"
+        ],
+        "title": "DecisionView",
         "type": "object"
       },
       "DefaultPolicyBody": {
@@ -855,6 +1536,140 @@
         "title": "DeploymentOut",
         "type": "object"
       },
+      "DeploymentRef": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "model_id"
+        ],
+        "title": "DeploymentRef",
+        "type": "object"
+      },
+      "DeploymentReliability": {
+        "description": "Every attempt made to one deployment through one alias.",
+        "properties": {
+          "alias": {
+            "title": "Alias",
+            "type": "string"
+          },
+          "cancelled": {
+            "title": "Cancelled",
+            "type": "integer"
+          },
+          "deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeploymentRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "duration": {
+            "$ref": "#/components/schemas/LatencyStat"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/CodeCount"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "first_byte": {
+            "$ref": "#/components/schemas/LatencyStat"
+          },
+          "interrupted": {
+            "title": "Interrupted",
+            "type": "integer"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "sent": {
+            "title": "Sent",
+            "type": "integer"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "skips": {
+            "items": {
+              "$ref": "#/components/schemas/CodeCount"
+            },
+            "title": "Skips",
+            "type": "array"
+          },
+          "succeeded": {
+            "title": "Succeeded",
+            "type": "integer"
+          },
+          "success_rate_percent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Rate Percent"
+          }
+        },
+        "required": [
+          "alias",
+          "provider",
+          "deployment",
+          "sent",
+          "succeeded",
+          "failed",
+          "interrupted",
+          "cancelled",
+          "skipped",
+          "success_rate_percent",
+          "errors",
+          "skips",
+          "first_byte",
+          "duration"
+        ],
+        "title": "DeploymentReliability",
+        "type": "object"
+      },
       "DeploymentUpdate": {
         "additionalProperties": false,
         "description": "Every field optional; ``null`` clears the optional ones.",
@@ -1066,6 +1881,163 @@
         "title": "ErrorResponse",
         "type": "object"
       },
+      "EstimateSide": {
+        "properties": {
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Cost Usd"
+          },
+          "predicted_latency_p50_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predicted Latency P50 Ms"
+          },
+          "predicted_latency_p95_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predicted Latency P95 Ms"
+          }
+        },
+        "required": [
+          "estimated_cost_usd",
+          "predicted_latency_p50_ms",
+          "predicted_latency_p95_ms"
+        ],
+        "title": "EstimateSide",
+        "type": "object"
+      },
+      "EstimatedDifference": {
+        "description": "Router estimates for both routes of the same requests, as of decision time.\n\nNot measured savings: the shadow route was never executed and its output quality\nwas not observed (SPEC.md 7.10).",
+        "properties": {
+          "cost_difference_percent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Difference Percent"
+          },
+          "cost_difference_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Difference Usd"
+          },
+          "cost_pairs": {
+            "title": "Cost Pairs",
+            "type": "integer"
+          },
+          "latency_pairs": {
+            "title": "Latency Pairs",
+            "type": "integer"
+          },
+          "methodology": {
+            "title": "Methodology",
+            "type": "string"
+          },
+          "provenance": {
+            "const": "estimated",
+            "default": "estimated",
+            "title": "Provenance",
+            "type": "string"
+          },
+          "sample_limit": {
+            "title": "Sample Limit",
+            "type": "integer"
+          },
+          "sampled": {
+            "title": "Sampled",
+            "type": "boolean"
+          },
+          "served": {
+            "$ref": "#/components/schemas/EstimateSide"
+          },
+          "shadow": {
+            "$ref": "#/components/schemas/EstimateSide"
+          }
+        },
+        "required": [
+          "cost_pairs",
+          "latency_pairs",
+          "sample_limit",
+          "sampled",
+          "served",
+          "shadow",
+          "cost_difference_usd",
+          "cost_difference_percent",
+          "methodology"
+        ],
+        "title": "EstimatedDifference",
+        "type": "object"
+      },
+      "FlipConditionOut": {
+        "properties": {
+          "achievable": {
+            "title": "Achievable",
+            "type": "boolean"
+          },
+          "objective": {
+            "title": "Objective",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "runner_up_needs": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runner Up Needs"
+          }
+        },
+        "required": [
+          "objective",
+          "achievable"
+        ],
+        "title": "FlipConditionOut",
+        "type": "object"
+      },
       "HealthHistory": {
         "properties": {
           "deployment_id": {
@@ -1133,6 +2105,95 @@
           "error_code"
         ],
         "title": "HealthOut",
+        "type": "object"
+      },
+      "InsightsAlert": {
+        "description": "A condition read from the records. Fixed codes; no threshold is invented here.",
+        "properties": {
+          "code": {
+            "enum": [
+              "BUDGET_EXHAUSTED",
+              "BUDGET_ALERT",
+              "UNCERTAIN_SPEND",
+              "RESERVATIONS_EXPIRED",
+              "CIRCUIT_OPEN_SKIPS",
+              "DECISIONS_NOT_RECORDED",
+              "REQUESTS_STUCK"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "warning",
+              "info"
+            ],
+            "title": "Severity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "message"
+        ],
+        "title": "InsightsAlert",
+        "type": "object"
+      },
+      "InsightsWindow": {
+        "description": "``[since, until)`` in UTC, and which timestamp places a record in it.",
+        "properties": {
+          "basis": {
+            "enum": [
+              "request_started_at",
+              "shadow_decision_created_at"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "until": {
+            "format": "date-time",
+            "title": "Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "since",
+          "until",
+          "basis"
+        ],
+        "title": "InsightsWindow",
         "type": "object"
       },
       "IssueOut": {
@@ -1464,6 +2525,44 @@
         "title": "KeyOut",
         "type": "object"
       },
+      "KeyRef": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "prefix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prefix"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "prefix"
+        ],
+        "title": "KeyRef",
+        "type": "object"
+      },
       "KeyRotate": {
         "additionalProperties": false,
         "properties": {
@@ -1476,6 +2575,46 @@
           }
         },
         "title": "KeyRotate",
+        "type": "object"
+      },
+      "LatencyPoint": {
+        "properties": {
+          "bucket_start": {
+            "format": "date-time",
+            "title": "Bucket Start",
+            "type": "string"
+          },
+          "by_status": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Status",
+            "type": "object"
+          },
+          "request_duration": {
+            "$ref": "#/components/schemas/LatencyStat"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "upstream_first_byte": {
+            "$ref": "#/components/schemas/LatencyStat"
+          },
+          "with_fallback": {
+            "title": "With Fallback",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bucket_start",
+          "requests",
+          "by_status",
+          "with_fallback",
+          "request_duration",
+          "upstream_first_byte"
+        ],
+        "title": "LatencyPoint",
         "type": "object"
       },
       "LatencyPriorBody": {
@@ -1522,6 +2661,108 @@
         "title": "LatencyPriorBody",
         "type": "object"
       },
+      "LatencyReport": {
+        "properties": {
+          "bucket": {
+            "enum": [
+              "hour",
+              "day"
+            ],
+            "title": "Bucket",
+            "type": "string"
+          },
+          "deployments": {
+            "items": {
+              "$ref": "#/components/schemas/DeploymentReliability"
+            },
+            "title": "Deployments",
+            "type": "array"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "request_outcomes": {
+            "items": {
+              "$ref": "#/components/schemas/RequestOutcome"
+            },
+            "title": "Request Outcomes",
+            "type": "array"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/LatencyPoint"
+            },
+            "title": "Series",
+            "type": "array"
+          },
+          "window": {
+            "$ref": "#/components/schemas/InsightsWindow"
+          }
+        },
+        "required": [
+          "window",
+          "project_id",
+          "bucket",
+          "series",
+          "deployments",
+          "request_outcomes"
+        ],
+        "title": "LatencyReport",
+        "type": "object"
+      },
+      "LatencyStat": {
+        "description": "Exact nearest-rank percentiles over every sample, in milliseconds.",
+        "properties": {
+          "p50_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P50 Ms"
+          },
+          "p95_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P95 Ms"
+          },
+          "provenance": {
+            "const": "measured",
+            "default": "measured",
+            "title": "Provenance",
+            "type": "string"
+          },
+          "samples": {
+            "title": "Samples",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "samples",
+          "p50_ms",
+          "p95_ms"
+        ],
+        "title": "LatencyStat",
+        "type": "object"
+      },
       "LiveResponse": {
         "properties": {
           "service": {
@@ -1561,6 +2802,50 @@
           "password"
         ],
         "title": "LoginRequest",
+        "type": "object"
+      },
+      "MarginOut": {
+        "properties": {
+          "compared": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compared"
+          },
+          "flip_conditions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/FlipConditionOut"
+            },
+            "title": "Flip Conditions",
+            "type": "array"
+          },
+          "runner_up_deployment": {
+            "title": "Runner Up Deployment",
+            "type": "string"
+          },
+          "score_margin": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Margin"
+          }
+        },
+        "required": [
+          "runner_up_deployment"
+        ],
+        "title": "MarginOut",
         "type": "object"
       },
       "MeOut": {
@@ -1724,6 +3009,98 @@
         "title": "MembershipOut",
         "type": "object"
       },
+      "ObserveModeReport": {
+        "properties": {
+          "active_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolicyRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agreed": {
+            "title": "Agreed",
+            "type": "integer"
+          },
+          "agreement_percent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agreement Percent"
+          },
+          "by_shadow_version": {
+            "items": {
+              "$ref": "#/components/schemas/ShadowVersionCount"
+            },
+            "title": "By Shadow Version",
+            "type": "array"
+          },
+          "compared": {
+            "title": "Compared",
+            "type": "integer"
+          },
+          "estimates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EstimatedDifference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/RoutePair"
+            },
+            "title": "Pairs",
+            "type": "array"
+          },
+          "project": {
+            "$ref": "#/components/schemas/ProjectRef"
+          },
+          "shadow_decisions": {
+            "title": "Shadow Decisions",
+            "type": "integer"
+          },
+          "shadow_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolicyRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "window": {
+            "$ref": "#/components/schemas/InsightsWindow"
+          }
+        },
+        "required": [
+          "window",
+          "project",
+          "active_policy",
+          "shadow_policy",
+          "shadow_decisions",
+          "by_shadow_version",
+          "compared",
+          "agreed",
+          "agreement_percent",
+          "pairs",
+          "estimates"
+        ],
+        "title": "ObserveModeReport",
+        "type": "object"
+      },
       "OrganizationCreate": {
         "additionalProperties": false,
         "properties": {
@@ -1804,6 +3181,107 @@
           "created_at"
         ],
         "title": "OrganizationOut",
+        "type": "object"
+      },
+      "OverviewLatency": {
+        "properties": {
+          "request_duration": {
+            "$ref": "#/components/schemas/LatencyStat"
+          },
+          "upstream_first_byte": {
+            "$ref": "#/components/schemas/LatencyStat"
+          }
+        },
+        "required": [
+          "request_duration",
+          "upstream_first_byte"
+        ],
+        "title": "OverviewLatency",
+        "type": "object"
+      },
+      "OverviewOut": {
+        "properties": {
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/InsightsAlert"
+            },
+            "title": "Alerts",
+            "type": "array"
+          },
+          "attempts": {
+            "$ref": "#/components/schemas/AttemptCounts"
+          },
+          "decisions": {
+            "$ref": "#/components/schemas/DecisionCoverage"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "latency": {
+            "$ref": "#/components/schemas/OverviewLatency"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "requests": {
+            "$ref": "#/components/schemas/RequestCounts"
+          },
+          "served_by": {
+            "items": {
+              "$ref": "#/components/schemas/ServedBy"
+            },
+            "title": "Served By",
+            "type": "array"
+          },
+          "spend": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpendTotals"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tokens": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TokenTotals"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "window": {
+            "$ref": "#/components/schemas/InsightsWindow"
+          }
+        },
+        "required": [
+          "window",
+          "project_id",
+          "generated_at",
+          "requests",
+          "attempts",
+          "latency",
+          "spend",
+          "tokens",
+          "served_by",
+          "decisions",
+          "alerts"
+        ],
+        "title": "OverviewOut",
         "type": "object"
       },
       "PeriodStatus": {
@@ -1965,6 +3443,73 @@
         "title": "PolicyOut",
         "type": "object"
       },
+      "PolicyRef": {
+        "description": "A policy version: the name and number the request was routed under.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "version"
+        ],
+        "title": "PolicyRef",
+        "type": "object"
+      },
+      "PriceOut": {
+        "properties": {
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified"
+          }
+        },
+        "title": "PriceOut",
+        "type": "object"
+      },
       "ProjectCreate": {
         "additionalProperties": false,
         "properties": {
@@ -2092,6 +3637,32 @@
           "created_at"
         ],
         "title": "ProjectOut",
+        "type": "object"
+      },
+      "ProjectRef": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ProjectRef",
         "type": "object"
       },
       "ProviderCreate": {
@@ -2380,6 +3951,34 @@
         "title": "PublishedOut",
         "type": "object"
       },
+      "QualityOut": {
+        "properties": {
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "title": "QualityOut",
+        "type": "object"
+      },
       "RateCardBody": {
         "additionalProperties": false,
         "properties": {
@@ -2474,6 +4073,81 @@
         "title": "RateCardOut",
         "type": "object"
       },
+      "RateCardRef": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "input_per_million": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Per Million"
+          },
+          "output_per_million": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Per Million"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid From"
+          },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified"
+          }
+        },
+        "required": [
+          "id",
+          "input_per_million",
+          "output_per_million",
+          "source",
+          "verified",
+          "valid_from"
+        ],
+        "title": "RateCardRef",
+        "type": "object"
+      },
       "ReadyResponse": {
         "properties": {
           "checks": {
@@ -2510,6 +4184,466 @@
         "title": "ReadyResponse",
         "type": "object"
       },
+      "RequestCounts": {
+        "properties": {
+          "by_status": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Status",
+            "type": "object"
+          },
+          "streamed": {
+            "title": "Streamed",
+            "type": "integer"
+          },
+          "success_rate_percent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Rate Percent"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "by_status",
+          "streamed",
+          "success_rate_percent"
+        ],
+        "title": "RequestCounts",
+        "type": "object"
+      },
+      "RequestList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/RequestSummary"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "keys_visible": {
+            "title": "Keys Visible",
+            "type": "boolean"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "order": {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "title": "Order",
+            "type": "string"
+          },
+          "sort": {
+            "enum": [
+              "started_at",
+              "duration_ms",
+              "cost_usd"
+            ],
+            "title": "Sort",
+            "type": "string"
+          },
+          "spend_visible": {
+            "title": "Spend Visible",
+            "type": "boolean"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "window": {
+            "$ref": "#/components/schemas/InsightsWindow"
+          }
+        },
+        "required": [
+          "window",
+          "data",
+          "limit",
+          "offset",
+          "total",
+          "sort",
+          "order",
+          "keys_visible",
+          "spend_visible"
+        ],
+        "title": "RequestList",
+        "type": "object"
+      },
+      "RequestOutcome": {
+        "description": "Finished requests that did not succeed, by status and the error code returned.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "status": {
+            "enum": [
+              "in_progress",
+              "succeeded",
+              "failed",
+              "rejected",
+              "interrupted",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "error_code",
+          "count"
+        ],
+        "title": "RequestOutcome",
+        "type": "object"
+      },
+      "RequestSummary": {
+        "properties": {
+          "attempts_sent": {
+            "title": "Attempts Sent",
+            "type": "integer"
+          },
+          "cost_uncertain": {
+            "title": "Cost Uncertain",
+            "type": "boolean"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "decision_recorded": {
+            "title": "Decision Recorded",
+            "type": "boolean"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "fallbacks": {
+            "title": "Fallbacks",
+            "type": "integer"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KeyRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolicyRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "$ref": "#/components/schemas/ProjectRef"
+          },
+          "request_id": {
+            "description": "The gateway's req_... id, as the client saw it",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "requested_model": {
+            "title": "Requested Model",
+            "type": "string"
+          },
+          "retries": {
+            "title": "Retries",
+            "type": "integer"
+          },
+          "route_id": {
+            "description": "The rt_... id of the routing decision",
+            "title": "Route Id",
+            "type": "string"
+          },
+          "served_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Served Alias"
+          },
+          "served_deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeploymentRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "served_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Served Provider"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "in_progress",
+              "succeeded",
+              "failed",
+              "rejected",
+              "interrupted",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "streamed": {
+            "title": "Streamed",
+            "type": "boolean"
+          },
+          "task_class": {
+            "title": "Task Class",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "route_id",
+          "project",
+          "key",
+          "started_at",
+          "ended_at",
+          "duration_ms",
+          "task_class",
+          "requested_model",
+          "streamed",
+          "status",
+          "error_code",
+          "served_alias",
+          "served_deployment",
+          "served_provider",
+          "policy",
+          "attempts_sent",
+          "retries",
+          "fallbacks",
+          "skipped",
+          "cost_usd",
+          "cost_uncertain",
+          "decision_recorded"
+        ],
+        "title": "RequestSummary",
+        "type": "object"
+      },
+      "RequestTrace": {
+        "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/AttemptOut"
+            },
+            "title": "Attempts",
+            "type": "array"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DecisionOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "keys_visible": {
+            "title": "Keys Visible",
+            "type": "boolean"
+          },
+          "request": {
+            "$ref": "#/components/schemas/RequestSummary"
+          },
+          "reservations": {
+            "items": {
+              "$ref": "#/components/schemas/ReservationOut"
+            },
+            "title": "Reservations",
+            "type": "array"
+          },
+          "shadow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShadowDecisionOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "spend_visible": {
+            "title": "Spend Visible",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "request",
+          "attempts",
+          "reservations",
+          "decision",
+          "shadow",
+          "keys_visible",
+          "spend_visible"
+        ],
+        "title": "RequestTrace",
+        "type": "object"
+      },
+      "ReservationOut": {
+        "properties": {
+          "attempt_ordinal": {
+            "title": "Attempt Ordinal",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "reserved_usd": {
+            "title": "Reserved Usd",
+            "type": "string"
+          },
+          "settled_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settled At"
+          },
+          "settled_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settled Usd"
+          },
+          "state": {
+            "enum": [
+              "reserved",
+              "settled",
+              "expired"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt_ordinal",
+          "state",
+          "reserved_usd",
+          "settled_usd",
+          "created_at",
+          "expires_at",
+          "settled_at"
+        ],
+        "title": "ReservationOut",
+        "type": "object"
+      },
       "Role": {
         "enum": [
           "owner",
@@ -2520,6 +4654,84 @@
         ],
         "title": "Role",
         "type": "string"
+      },
+      "RoutePair": {
+        "description": "How often the active policy chose ``served_alias`` while the shadow chose\n``shadow_alias``.",
+        "properties": {
+          "agrees": {
+            "title": "Agrees",
+            "type": "boolean"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "served_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Served Alias"
+          },
+          "shadow_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shadow Alias"
+          }
+        },
+        "required": [
+          "served_alias",
+          "shadow_alias",
+          "agrees",
+          "count"
+        ],
+        "title": "RoutePair",
+        "type": "object"
+      },
+      "ServedBy": {
+        "description": "Requests whose successful attempt went to this deployment through this alias.",
+        "properties": {
+          "alias": {
+            "title": "Alias",
+            "type": "string"
+          },
+          "deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeploymentRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "alias",
+          "provider",
+          "deployment",
+          "requests"
+        ],
+        "title": "ServedBy",
+        "type": "object"
       },
       "SessionOut": {
         "properties": {
@@ -2563,6 +4775,132 @@
         "title": "ShadowBody",
         "type": "object"
       },
+      "ShadowDecisionOut": {
+        "properties": {
+          "agrees": {
+            "title": "Agrees",
+            "type": "boolean"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/CandidateOut"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Cost Usd"
+          },
+          "margin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarginOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolicyRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "predicted_latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predicted Latency Ms"
+          },
+          "provenance": {
+            "const": "estimated",
+            "default": "estimated",
+            "title": "Provenance",
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          },
+          "selection_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Reason"
+          },
+          "served_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Served Alias"
+          },
+          "would_select_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Would Select Alias"
+          },
+          "would_select_deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeploymentRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "recorded_at",
+          "policy",
+          "would_select_alias",
+          "would_select_deployment",
+          "served_alias",
+          "agrees",
+          "estimated_cost_usd",
+          "predicted_latency_ms",
+          "selection_reason",
+          "candidates",
+          "margin"
+        ],
+        "title": "ShadowDecisionOut",
+        "type": "object"
+      },
       "ShadowOut": {
         "properties": {
           "policy": {
@@ -2579,6 +4917,23 @@
           "version"
         ],
         "title": "ShadowOut",
+        "type": "object"
+      },
+      "ShadowVersionCount": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/PolicyRef"
+          }
+        },
+        "required": [
+          "policy",
+          "count"
+        ],
+        "title": "ShadowVersionCount",
         "type": "object"
       },
       "SignupRequest": {
@@ -2612,6 +4967,46 @@
           "password"
         ],
         "title": "SignupRequest",
+        "type": "object"
+      },
+      "SpendTotals": {
+        "description": "Cost observations of the attempts counted, split by how they were arrived at.\n\n``calculated_usd`` is reported usage priced with the deployment's rate card;\n``upper_bound_usd`` was charged because usage was not reported (uncertain:\nthe true cost is at most this). ``total_usd`` is their sum.",
+        "properties": {
+          "attempts_costed": {
+            "title": "Attempts Costed",
+            "type": "integer"
+          },
+          "attempts_uncertain": {
+            "title": "Attempts Uncertain",
+            "type": "integer"
+          },
+          "calculated_usd": {
+            "title": "Calculated Usd",
+            "type": "string"
+          },
+          "currency": {
+            "const": "USD",
+            "default": "USD",
+            "title": "Currency",
+            "type": "string"
+          },
+          "total_usd": {
+            "title": "Total Usd",
+            "type": "string"
+          },
+          "upper_bound_usd": {
+            "title": "Upper Bound Usd",
+            "type": "string"
+          }
+        },
+        "required": [
+          "total_usd",
+          "calculated_usd",
+          "upper_bound_usd",
+          "attempts_costed",
+          "attempts_uncertain"
+        ],
+        "title": "SpendTotals",
         "type": "object"
       },
       "TimeoutsBody": {
@@ -2672,6 +5067,281 @@
           }
         },
         "title": "TimeoutsBody",
+        "type": "object"
+      },
+      "TokenEstimateOut": {
+        "properties": {
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens"
+          }
+        },
+        "title": "TokenEstimateOut",
+        "type": "object"
+      },
+      "TokenTotals": {
+        "description": "Usage observations: as reported by the provider, or the gateway's upper bound.",
+        "properties": {
+          "attempts_reported": {
+            "title": "Attempts Reported",
+            "type": "integer"
+          },
+          "attempts_upper_bound": {
+            "title": "Attempts Upper Bound",
+            "type": "integer"
+          },
+          "input_reported": {
+            "title": "Input Reported",
+            "type": "integer"
+          },
+          "input_upper_bound": {
+            "title": "Input Upper Bound",
+            "type": "integer"
+          },
+          "output_reported": {
+            "title": "Output Reported",
+            "type": "integer"
+          },
+          "output_upper_bound": {
+            "title": "Output Upper Bound",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_reported",
+          "output_reported",
+          "attempts_reported",
+          "input_upper_bound",
+          "output_upper_bound",
+          "attempts_upper_bound"
+        ],
+        "title": "TokenTotals",
+        "type": "object"
+      },
+      "UsageGroup": {
+        "description": "One row of a breakdown.\n\n``key`` identifies the group (an id, a name or a date); ``label`` is what to\nshow; ``detail`` adds context such as a deployment's model id or a key prefix.\nFor ``model`` and ``provider`` an attempt is counted where it was sent, so a\nrequest that fell back appears under both deployments.",
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "spend": {
+            "$ref": "#/components/schemas/SpendTotals"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenTotals"
+          },
+          "unpriced_attempts": {
+            "title": "Unpriced Attempts",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "detail",
+          "requests",
+          "attempts",
+          "spend",
+          "tokens",
+          "unpriced_attempts"
+        ],
+        "title": "UsageGroup",
+        "type": "object"
+      },
+      "UsageOut": {
+        "properties": {
+          "confidence": {
+            "enum": [
+              "reported",
+              "upper_bound"
+            ],
+            "title": "Confidence",
+            "type": "string"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "total_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Tokens"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "output_tokens",
+          "total_tokens",
+          "source",
+          "confidence"
+        ],
+        "title": "UsageOut",
+        "type": "object"
+      },
+      "UsageReport": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/UsageGroup"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "group_by": {
+            "enum": [
+              "project",
+              "model",
+              "provider",
+              "task_class",
+              "key",
+              "day"
+            ],
+            "title": "Group By",
+            "type": "string"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/UsageTotals"
+          },
+          "window": {
+            "$ref": "#/components/schemas/InsightsWindow"
+          }
+        },
+        "required": [
+          "window",
+          "project_id",
+          "group_by",
+          "data",
+          "limit",
+          "offset",
+          "total",
+          "totals"
+        ],
+        "title": "UsageReport",
+        "type": "object"
+      },
+      "UsageTotals": {
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "spend": {
+            "$ref": "#/components/schemas/SpendTotals"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenTotals"
+          },
+          "unpriced_attempts": {
+            "title": "Unpriced Attempts",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requests",
+          "attempts",
+          "spend",
+          "tokens",
+          "unpriced_attempts"
+        ],
+        "title": "UsageTotals",
         "type": "object"
       },
       "UserOut": {
@@ -3982,6 +6652,465 @@
         ]
       }
     },
+    "/api/v1/organizations/{org_id}/insights/latency": {
+      "get": {
+        "operationId": "get_latency_api_v1_organizations__org_id__insights_latency_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Default: hourly up to 48 hours, else daily. Hourly needs <= 7 days.",
+            "in": "query",
+            "name": "bucket",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "hour",
+                    "day"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Default: hourly up to 48 hours, else daily. Hourly needs <= 7 days.",
+              "title": "Bucket"
+            }
+          },
+          {
+            "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "End of the window, exclusive (UTC). Default: now.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "End of the window, exclusive (UTC). Default: now.",
+              "title": "Until"
+            }
+          },
+          {
+            "description": "Only this project, which must belong to the organization.",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this project, which must belong to the organization.",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LatencyReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "Latency, outcomes and fallbacks over time, and per deployment",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/organizations/{org_id}/insights/overview": {
+      "get": {
+        "description": "Spend and tokens are null without `spend.read`; budget alerts need `budgets.read`.",
+        "operationId": "get_overview_api_v1_organizations__org_id__insights_overview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "End of the window, exclusive (UTC). Default: now.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "End of the window, exclusive (UTC). Default: now.",
+              "title": "Until"
+            }
+          },
+          {
+            "description": "Only this project, which must belong to the organization.",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this project, which must belong to the organization.",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "Requests, attempts, latency, spend and alerts for a window",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/organizations/{org_id}/insights/usage": {
+      "get": {
+        "description": "Grouping by `key` also needs `keys.read`.",
+        "operationId": "get_usage_api_v1_organizations__org_id__insights_usage_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "group_by",
+            "required": false,
+            "schema": {
+              "default": "project",
+              "enum": [
+                "project",
+                "model",
+                "provider",
+                "task_class",
+                "key",
+                "day"
+              ],
+              "title": "Group By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "End of the window, exclusive (UTC). Default: now.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "End of the window, exclusive (UTC). Default: now.",
+              "title": "Until"
+            }
+          },
+          {
+            "description": "Only this project, which must belong to the organization.",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this project, which must belong to the organization.",
+              "title": "Project Id"
+            }
+          },
+          {
+            "description": "Page size",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "description": "Page size",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Items to skip",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Items to skip",
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "Cost and tokens, by project, model, provider, task class, key or day",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
     "/api/v1/organizations/{org_id}/members": {
       "get": {
         "operationId": "list_members_api_v1_organizations__org_id__members_get",
@@ -4357,6 +7486,374 @@
         "summary": "Change a member's role",
         "tags": [
           "organizations"
+        ]
+      }
+    },
+    "/api/v1/organizations/{org_id}/requests": {
+      "get": {
+        "operationId": "list_requests_api_v1_organizations__org_id__requests_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "description": "Page size",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Items to skip",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Items to skip",
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "End of the window, exclusive (UTC). Default: now.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "End of the window, exclusive (UTC). Default: now.",
+              "title": "Until"
+            }
+          },
+          {
+            "description": "Only this project, which must belong to the organization.",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this project, which must belong to the organization.",
+              "title": "Project Id"
+            }
+          },
+          {
+            "description": "Needs keys.read",
+            "in": "query",
+            "name": "key_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Needs keys.read",
+              "title": "Key Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "in_progress",
+                    "succeeded",
+                    "failed",
+                    "rejected",
+                    "interrupted",
+                    "cancelled"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "description": "The request's error code or any attempt's error type",
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The request's error code or any attempt's error type",
+              "title": "Error"
+            }
+          },
+          {
+            "description": "Task class",
+            "in": "query",
+            "name": "task_class",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 32,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Task class",
+              "title": "Task Class"
+            }
+          },
+          {
+            "description": "A provider any call went to",
+            "in": "query",
+            "name": "provider",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 32,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A provider any call went to",
+              "title": "Provider"
+            }
+          },
+          {
+            "description": "The alias that served the request",
+            "in": "query",
+            "name": "alias",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 63,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The alias that served the request",
+              "title": "Alias"
+            }
+          },
+          {
+            "description": "Routing policy name (any version)",
+            "in": "query",
+            "name": "policy",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 63,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Routing policy name (any version)",
+              "title": "Policy"
+            }
+          },
+          {
+            "description": "One req_... id",
+            "in": "query",
+            "name": "request_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^req_[0-9a-f]{32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "One req_... id",
+              "title": "Request Id"
+            }
+          },
+          {
+            "description": "Only requests that did, or did not, fall back",
+            "in": "query",
+            "name": "has_fallback",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only requests that did, or did not, fall back",
+              "title": "Has Fallback"
+            }
+          },
+          {
+            "description": "cost_usd needs spend.read",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "started_at",
+              "description": "cost_usd needs spend.read",
+              "enum": [
+                "started_at",
+                "duration_ms",
+                "cost_usd"
+              ],
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "Requests in a window, filtered and sorted",
+        "tags": [
+          "requests"
         ]
       }
     },
@@ -5296,6 +8793,118 @@
         "summary": "Set the policy used when a request names none",
         "tags": [
           "policies"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/insights/observe-mode": {
+      "get": {
+        "description": "The window places a shadow decision by when it was recorded. The estimated\ndifference is null without `spend.read`.",
+        "operationId": "get_observe_mode_api_v1_projects__project_id__insights_observe_mode_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "End of the window, exclusive (UTC). Default: now.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "End of the window, exclusive (UTC). Default: now.",
+              "title": "Until"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObserveModeReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "What the shadow policy would have chosen, next to what was served",
+        "tags": [
+          "insights"
         ]
       }
     },
@@ -7129,6 +10738,231 @@
         "summary": "Verify the provider with its stored credential",
         "tags": [
           "connect"
+        ]
+      }
+    },
+    "/api/v1/requests/{request_id}": {
+      "get": {
+        "operationId": "get_request_api_v1_requests__request_id__get",
+        "parameters": [
+          {
+            "description": "The gateway's req_... id",
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "description": "The gateway's req_... id",
+              "pattern": "^req_[0-9a-f]{32}$",
+              "title": "Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestTrace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "One request's trace: attempts, usage, cost, reservations and decision",
+        "tags": [
+          "requests"
+        ]
+      }
+    },
+    "/api/v1/requests/{request_id}/attempts": {
+      "get": {
+        "operationId": "get_request_attempts_api_v1_requests__request_id__attempts_get",
+        "parameters": [
+          {
+            "description": "The gateway's req_... id",
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "description": "The gateway's req_... id",
+              "pattern": "^req_[0-9a-f]{32}$",
+              "title": "Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttemptList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "One request's attempts, in order, with usage and cost",
+        "tags": [
+          "requests"
+        ]
+      }
+    },
+    "/api/v1/requests/{request_id}/decision": {
+      "get": {
+        "operationId": "get_request_decision_api_v1_requests__request_id__decision_get",
+        "parameters": [
+          {
+            "description": "The gateway's req_... id",
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "description": "The gateway's req_... id",
+              "pattern": "^req_[0-9a-f]{32}$",
+              "title": "Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "The routing decision and, in observe mode, the shadow decision",
+        "tags": [
+          "requests"
         ]
       }
     },

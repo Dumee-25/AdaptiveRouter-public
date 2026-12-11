@@ -737,6 +737,8 @@ class InferenceRequest(Base):
             name="status_valid",
         ),
         sa.Index("ix_inference_requests_project_id_started_at", "project_id", "started_at"),
+        # Organization-wide Insights (revision 0008).
+        sa.Index("ix_inference_requests_org_id_started_at", "org_id", "started_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)

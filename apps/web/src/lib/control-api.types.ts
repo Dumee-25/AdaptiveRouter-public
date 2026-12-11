@@ -30,6 +30,42 @@ export interface AliasTargetOut {
   priority: number;
 }
 
+export interface AttemptCounts {
+  failed_by_error: Array<CodeCount>;
+  fallbacks: number;
+  initial: number;
+  requests_with_fallback: number;
+  requests_with_retry: number;
+  retries: number;
+  sent: number;
+  skipped: number;
+  skipped_by_reason: Array<CodeCount>;
+}
+
+export interface AttemptList {
+  data: Array<AttemptOut>;
+  request_id: string;
+}
+
+export interface AttemptOut {
+  alias: string;
+  cost: CostOut | null;
+  deployment: DeploymentRef | null;
+  duration_ms: number | null;
+  ended_at: string | null;
+  error_type: string | null;
+  first_byte_ms: number | null;
+  kind: "initial" | "retry" | "fallback";
+  offset_ms: number;
+  ordinal: number;
+  outcome: "succeeded" | "failed" | "interrupted" | "cancelled" | "skipped";
+  provider: string;
+  response_status: number | null;
+  started_at: string;
+  usage: UsageOut | null;
+  usage_status: "reported" | "uncertain" | "none";
+}
+
 export interface AuditEventList {
   data: Array<AuditEventOut>;
   limit: number;
@@ -79,6 +115,25 @@ export interface BudgetUpdate {
   limit_usd?: number | string | null;
 }
 
+export interface CandidateOut {
+  contributions?: Record<string, number> | null;
+  deployment: string;
+  eligible: boolean;
+  estimated_cost_usd?: string | null;
+  output_tokens?: TokenEstimateOut | null;
+  predicted_latency_ms?: number | null;
+  price?: PriceOut | null;
+  provider?: string | null;
+  quality?: QualityOut | null;
+  reasons?: Array<string>;
+  reliability?: number | null;
+  reservation_cost_usd?: string | null;
+  reservation_output_tokens?: TokenEstimateOut | null;
+  score?: number | null;
+  utilities?: Record<string, number> | null;
+  warnings?: Array<string>;
+}
+
 /** What the deployment is declared to support. Anything omitted is unsupported. */
 export interface CapabilitiesBody {
   chat?: boolean;
@@ -88,8 +143,56 @@ export interface CapabilitiesBody {
   system_messages?: boolean;
 }
 
+export interface CodeCount {
+  code: string;
+  count: number;
+}
+
+export interface CostOut {
+  amount_usd: string;
+  currency?: "USD";
+  rate_card: RateCardRef | null;
+  source: string;
+  uncertain: boolean;
+}
+
 export interface CredentialRotate {
   secret: string;
+}
+
+/** Routing decisions are recorded off the response path and may be dropped under load. Counts requests in the window that started more than ``settle_seconds`` ago, and how many of them have a recorded decision. */
+export interface DecisionCoverage {
+  missing: number;
+  recorded: number;
+  requests: number;
+  settle_seconds: number;
+}
+
+export interface DecisionOut {
+  budget_remaining_usd: string | null;
+  candidates: Array<CandidateOut>;
+  evaluation_ms: string;
+  input_tokens: TokenEstimateOut | null;
+  margin: MarginOut | null;
+  policy: PolicyRef | null;
+  quality_weight_disabled: boolean;
+  ranking: Array<string>;
+  recorded_at: string;
+  route_id: string;
+  schema_version: number;
+  selected_alias: string | null;
+  selected_deployment: DeploymentRef | null;
+  selected_score: number | null;
+  selection_reason: string;
+  strategy: string;
+  task_class: string;
+}
+
+export interface DecisionView {
+  decision: DecisionOut | null;
+  recorded: boolean;
+  request_id: string;
+  shadow: ShadowDecisionOut | null;
 }
 
 export interface DefaultPolicyBody {
@@ -148,6 +251,30 @@ export interface DeploymentOut {
   vendor: string;
 }
 
+export interface DeploymentRef {
+  id: string;
+  model_id: string | null;
+  name: string | null;
+}
+
+/** Every attempt made to one deployment through one alias. */
+export interface DeploymentReliability {
+  alias: string;
+  cancelled: number;
+  deployment: DeploymentRef | null;
+  duration: LatencyStat;
+  errors: Array<CodeCount>;
+  failed: number;
+  first_byte: LatencyStat;
+  interrupted: number;
+  provider: string;
+  sent: number;
+  skipped: number;
+  skips: Array<CodeCount>;
+  succeeded: number;
+  success_rate_percent: string | null;
+}
+
 /** Every field optional; ``null`` clears the optional ones. */
 export interface DeploymentUpdate {
   capabilities?: CapabilitiesBody | null;
@@ -178,6 +305,33 @@ export interface ErrorResponse {
   error: ErrorBody;
 }
 
+export interface EstimateSide {
+  estimated_cost_usd: string | null;
+  predicted_latency_p50_ms: number | null;
+  predicted_latency_p95_ms: number | null;
+}
+
+/** Router estimates for both routes of the same requests, as of decision time. Not measured savings: the shadow route was never executed and its output quality was not observed (SPEC.md 7.10). */
+export interface EstimatedDifference {
+  cost_difference_percent: string | null;
+  cost_difference_usd: string | null;
+  cost_pairs: number;
+  latency_pairs: number;
+  methodology: string;
+  provenance?: "estimated";
+  sample_limit: number;
+  sampled: boolean;
+  served: EstimateSide;
+  shadow: EstimateSide;
+}
+
+export interface FlipConditionOut {
+  achievable: boolean;
+  objective: string;
+  reason?: string | null;
+  runner_up_needs?: Record<string, unknown> | null;
+}
+
 export interface HealthHistory {
   deployment_id: string;
   samples: Array<HealthOut>;
@@ -188,6 +342,22 @@ export interface HealthOut {
   error_code: string | null;
   latency_ms: number | null;
   status: "ok" | "failed";
+}
+
+/** A condition read from the records. Fixed codes; no threshold is invented here. */
+export interface InsightsAlert {
+  code: "BUDGET_EXHAUSTED" | "BUDGET_ALERT" | "UNCERTAIN_SPEND" | "RESERVATIONS_EXPIRED" | "CIRCUIT_OPEN_SKIPS" | "DECISIONS_NOT_RECORDED" | "REQUESTS_STUCK";
+  count?: number | null;
+  message: string;
+  project?: ProjectRef | null;
+  severity: "critical" | "warning" | "info";
+}
+
+/** ``[since, until)`` in UTC, and which timestamp places a record in it. */
+export interface InsightsWindow {
+  basis: "request_started_at" | "shadow_decision_created_at";
+  since: string;
+  until: string;
 }
 
 export interface IssueOut {
@@ -243,8 +413,23 @@ export interface KeyOut {
   status: "active" | "expired" | "revoked";
 }
 
+export interface KeyRef {
+  id: string;
+  name: string | null;
+  prefix: string | null;
+}
+
 export interface KeyRotate {
   grace_seconds?: number;
+}
+
+export interface LatencyPoint {
+  bucket_start: string;
+  by_status: Record<string, number>;
+  request_duration: LatencyStat;
+  requests: number;
+  upstream_first_byte: LatencyStat;
+  with_fallback: number;
 }
 
 /** predicted duration = ttfb_ms + ms_per_output_token x output tokens. */
@@ -255,6 +440,23 @@ export interface LatencyPriorBody {
   verified?: boolean;
 }
 
+export interface LatencyReport {
+  bucket: "hour" | "day";
+  deployments: Array<DeploymentReliability>;
+  project_id: string | null;
+  request_outcomes: Array<RequestOutcome>;
+  series: Array<LatencyPoint>;
+  window: InsightsWindow;
+}
+
+/** Exact nearest-rank percentiles over every sample, in milliseconds. */
+export interface LatencyStat {
+  p50_ms: number | null;
+  p95_ms: number | null;
+  provenance?: "measured";
+  samples: number;
+}
+
 export interface LiveResponse {
   service: "control-api";
   status: "ok";
@@ -263,6 +465,13 @@ export interface LiveResponse {
 export interface LoginRequest {
   email: string;
   password: string;
+}
+
+export interface MarginOut {
+  compared?: Record<string, unknown> | null;
+  flip_conditions?: Array<FlipConditionOut>;
+  runner_up_deployment: string;
+  score_margin?: number | null;
 }
 
 export interface MeOut {
@@ -302,6 +511,20 @@ export interface MembershipOut {
   role: string;
 }
 
+export interface ObserveModeReport {
+  active_policy: PolicyRef | null;
+  agreed: number;
+  agreement_percent: string | null;
+  by_shadow_version: Array<ShadowVersionCount>;
+  compared: number;
+  estimates: EstimatedDifference | null;
+  pairs: Array<RoutePair>;
+  project: ProjectRef;
+  shadow_decisions: number;
+  shadow_policy: PolicyRef | null;
+  window: InsightsWindow;
+}
+
 export interface OrganizationCreate {
   name: string;
 }
@@ -319,6 +542,25 @@ export interface OrganizationOut {
   name: string;
   role: string;
   status: string;
+}
+
+export interface OverviewLatency {
+  request_duration: LatencyStat;
+  upstream_first_byte: LatencyStat;
+}
+
+export interface OverviewOut {
+  alerts: Array<InsightsAlert>;
+  attempts: AttemptCounts;
+  decisions: DecisionCoverage;
+  generated_at: string;
+  latency: OverviewLatency;
+  project_id: string | null;
+  requests: RequestCounts;
+  served_by: Array<ServedBy>;
+  spend: SpendTotals | null;
+  tokens: TokenTotals | null;
+  window: InsightsWindow;
 }
 
 export interface PeriodStatus {
@@ -353,6 +595,18 @@ export interface PolicyOut {
   versions: Array<VersionOut>;
 }
 
+/** A policy version: the name and number the request was routed under. */
+export interface PolicyRef {
+  id: string;
+  name: string | null;
+  version: number | null;
+}
+
+export interface PriceOut {
+  source?: string | null;
+  verified?: boolean | null;
+}
+
 export interface ProjectCreate {
   environment?: "development" | "staging" | "production";
   name: string;
@@ -375,6 +629,11 @@ export interface ProjectOut {
   name: string;
   organization_id: string;
   task_classes: Array<string>;
+}
+
+export interface ProjectRef {
+  id: string;
+  name: string | null;
 }
 
 export interface ProviderCreate {
@@ -423,6 +682,11 @@ export interface PublishedOut {
   warnings: Array<IssueOut>;
 }
 
+export interface QualityOut {
+  source?: string | null;
+  value?: number | null;
+}
+
 export interface RateCardBody {
   currency?: "USD";
   input_per_million: number | string;
@@ -440,13 +704,110 @@ export interface RateCardOut {
   verified: boolean;
 }
 
+export interface RateCardRef {
+  id: string;
+  input_per_million: string | null;
+  output_per_million: string | null;
+  source: string | null;
+  valid_from: string | null;
+  verified: boolean | null;
+}
+
 export interface ReadyResponse {
   checks: Record<string, "ok" | "failed" | "pending">;
   service: "control-api";
   status: "ok" | "unavailable";
 }
 
+export interface RequestCounts {
+  by_status: Record<string, number>;
+  streamed: number;
+  success_rate_percent: string | null;
+  total: number;
+}
+
+export interface RequestList {
+  data: Array<RequestSummary>;
+  keys_visible: boolean;
+  limit: number;
+  offset: number;
+  order: "asc" | "desc";
+  sort: "started_at" | "duration_ms" | "cost_usd";
+  spend_visible: boolean;
+  total: number;
+  window: InsightsWindow;
+}
+
+/** Finished requests that did not succeed, by status and the error code returned. */
+export interface RequestOutcome {
+  count: number;
+  error_code: string | null;
+  status: "in_progress" | "succeeded" | "failed" | "rejected" | "interrupted" | "cancelled";
+}
+
+export interface RequestSummary {
+  attempts_sent: number;
+  cost_uncertain: boolean;
+  cost_usd: string | null;
+  decision_recorded: boolean;
+  duration_ms: number | null;
+  ended_at: string | null;
+  error_code: string | null;
+  fallbacks: number;
+  key: KeyRef | null;
+  policy: PolicyRef | null;
+  project: ProjectRef;
+  request_id: string;
+  requested_model: string;
+  retries: number;
+  route_id: string;
+  served_alias: string | null;
+  served_deployment: DeploymentRef | null;
+  served_provider: string | null;
+  skipped: number;
+  started_at: string;
+  status: "in_progress" | "succeeded" | "failed" | "rejected" | "interrupted" | "cancelled";
+  streamed: boolean;
+  task_class: string;
+}
+
+export interface RequestTrace {
+  attempts: Array<AttemptOut>;
+  decision: DecisionOut | null;
+  keys_visible: boolean;
+  request: RequestSummary;
+  reservations: Array<ReservationOut>;
+  shadow: ShadowDecisionOut | null;
+  spend_visible: boolean;
+}
+
+export interface ReservationOut {
+  attempt_ordinal: number;
+  created_at: string;
+  expires_at: string;
+  reserved_usd: string;
+  settled_at: string | null;
+  settled_usd: string | null;
+  state: "reserved" | "settled" | "expired";
+}
+
 export type Role = "owner" | "admin" | "engineer" | "analyst" | "viewer";
+
+/** How often the active policy chose ``served_alias`` while the shadow chose ``shadow_alias``. */
+export interface RoutePair {
+  agrees: boolean;
+  count: number;
+  served_alias: string | null;
+  shadow_alias: string | null;
+}
+
+/** Requests whose successful attempt went to this deployment through this alias. */
+export interface ServedBy {
+  alias: string;
+  deployment: DeploymentRef | null;
+  provider: string;
+  requests: number;
+}
 
 export interface SessionOut {
   csrf_token: string;
@@ -459,9 +820,29 @@ export interface ShadowBody {
   version: number;
 }
 
+export interface ShadowDecisionOut {
+  agrees: boolean;
+  candidates: Array<CandidateOut>;
+  estimated_cost_usd: string | null;
+  margin: MarginOut | null;
+  policy: PolicyRef | null;
+  predicted_latency_ms: number | null;
+  provenance?: "estimated";
+  recorded_at: string;
+  selection_reason: string | null;
+  served_alias: string | null;
+  would_select_alias: string | null;
+  would_select_deployment: DeploymentRef | null;
+}
+
 export interface ShadowOut {
   policy: string;
   version: number;
+}
+
+export interface ShadowVersionCount {
+  count: number;
+  policy: PolicyRef;
 }
 
 export interface SignupRequest {
@@ -470,12 +851,76 @@ export interface SignupRequest {
   password: string;
 }
 
+/** Cost observations of the attempts counted, split by how they were arrived at. ``calculated_usd`` is reported usage priced with the deployment's rate card; ``upper_bound_usd`` was charged because usage was not reported (uncertain: the true cost is at most this). ``total_usd`` is their sum. */
+export interface SpendTotals {
+  attempts_costed: number;
+  attempts_uncertain: number;
+  calculated_usd: string;
+  currency?: "USD";
+  total_usd: string;
+  upper_bound_usd: string;
+}
+
 /** Per-deployment overrides; omitted ones use the gateway's defaults. */
 export interface TimeoutsBody {
   connect_seconds?: number | null;
   first_byte_seconds?: number | null;
   request_deadline_seconds?: number | null;
   stream_idle_seconds?: number | null;
+}
+
+export interface TokenEstimateOut {
+  source?: string | null;
+  tokens?: number | null;
+}
+
+/** Usage observations: as reported by the provider, or the gateway's upper bound. */
+export interface TokenTotals {
+  attempts_reported: number;
+  attempts_upper_bound: number;
+  input_reported: number;
+  input_upper_bound: number;
+  output_reported: number;
+  output_upper_bound: number;
+}
+
+/** One row of a breakdown. ``key`` identifies the group (an id, a name or a date); ``label`` is what to show; ``detail`` adds context such as a deployment's model id or a key prefix. For ``model`` and ``provider`` an attempt is counted where it was sent, so a request that fell back appears under both deployments. */
+export interface UsageGroup {
+  attempts: number;
+  detail: string | null;
+  key: string;
+  label: string;
+  requests: number;
+  spend: SpendTotals;
+  tokens: TokenTotals;
+  unpriced_attempts: number;
+}
+
+export interface UsageOut {
+  confidence: "reported" | "upper_bound";
+  input_tokens: number | null;
+  output_tokens: number | null;
+  source: string;
+  total_tokens: number | null;
+}
+
+export interface UsageReport {
+  data: Array<UsageGroup>;
+  group_by: "project" | "model" | "provider" | "task_class" | "key" | "day";
+  limit: number;
+  offset: number;
+  project_id: string | null;
+  total: number;
+  totals: UsageTotals;
+  window: InsightsWindow;
+}
+
+export interface UsageTotals {
+  attempts: number;
+  requests: number;
+  spend: SpendTotals;
+  tokens: TokenTotals;
+  unpriced_attempts: number;
 }
 
 export interface UserOut {
