@@ -205,8 +205,8 @@ project, deployment, provider, task class, key or day; **Insights → Decision E
 lists every governed request and opens one as a trace: the attempt waterfall (for the
 request above: `mock-503` failed, `mock-claude-overloaded` failed, `mock-claude`
 succeeded), each attempt's usage and cost with its rate card, the budget hold, and the
-routing decision with its candidates and margin. **Insights → Observe mode** compares the
-active policy's choices with the shadow policy's. Spend charged at an upper bound
+routing decision with its candidates and margin. **Insights → Observe mode** compares
+what each request's policy chose with what the shadow policy would have chosen. Spend charged at an upper bound
 (no usage reported) is marked `≤` and called uncertain; observe-mode cost differences are
 labelled estimates, not savings. Pages refresh themselves (pause with **Pause**), and every
 chart has a table. Reading and checking the numbers:

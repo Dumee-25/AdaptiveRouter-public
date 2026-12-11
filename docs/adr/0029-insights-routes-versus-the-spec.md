@@ -46,8 +46,8 @@ are recorded here for the owner.
   expired reservations as an alert, not as spend by deployment.
 - **Observe-mode estimates are sampled.** Counts and agreement are over every shadow
   decision; the estimated cost and latency difference reads the newest 1,000 pairs (said in
-  the response). The served route's estimate is the active policy's prediction at decision
-  time, from the stored explanation.
+  the response). The served route's estimate is the serving policy's prediction at
+  decision time, from the stored explanation.
 - **Notification.** Alerts are shown in the console; nothing is sent (e-mail, webhooks).
 - **Exports** (CSV/JSON) are Lab's reports (section 15, Phase 6).
 

@@ -61,8 +61,9 @@ none (`DECISIONS_NOT_RECORDED`).
 runner-up's, with what the runner-up would need, on each objective alone, to tie. It is
 not a confidence or a probability.
 
-**Observe mode** compares what the active policy chose with what the shadow policy would
-have chosen, for the same requests, from the same snapshot. The shadow route is never
+**Observe mode** compares what the serving policy chose (the project's default, or the
+policy a request named) with what the shadow policy would have chosen, for the same
+requests, from the same snapshot. The shadow route is never
 called. "Same choice" is measured (both choices were recorded). The cost and latency
 difference is **estimated**: the router's own predictions for each route at decision time,
 over the newest 1,000 requests with an estimate on both sides. It is not measured savings,
