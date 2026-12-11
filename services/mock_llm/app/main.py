@@ -1,7 +1,9 @@
-"""mock-llm: a deterministic OpenAI-style upstream for local development and tests.
+"""mock-llm: a deterministic upstream for local development and tests.
 
-It is not a Tenax data-plane component and holds no provider logic. Tenax
-services call it where, in a real deployment, they would call a model provider.
+It speaks two dialects: OpenAI-style Chat Completions (``/v1/chat/completions``)
+and Anthropic-style Messages (``/v1/messages``, ``app/anthropic.py``). It is not a
+Tenax data-plane component and holds no provider logic. Tenax services call it
+where, in a real deployment, they would call a model provider.
 """
 
 import hashlib
@@ -15,6 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.responses import Response
 
+from app import anthropic
 from app.scenarios import resolve_scenario
 from app.schemas import (
     ChatCompletionRequest,
@@ -26,7 +29,7 @@ from app.schemas import (
 from app.stats import STATS
 
 SERVICE_NAME = "mock-llm"
-API_VERSION = "0.1.0"
+API_VERSION = "0.2.0"
 
 
 def _error(message: str, *, code: str | None = None, status: int = 400) -> JSONResponse:
@@ -55,22 +58,27 @@ def create_app(accepted_api_keys: Collection[str] | None = None) -> FastAPI:
     app = FastAPI(
         title="Tenax mock-llm",
         version=API_VERSION,
-        description="Deterministic OpenAI-style upstream for local development and tests.",
+        description="Deterministic OpenAI-style and Anthropic-style upstream for local "
+        "development and tests.",
     )
 
-    def refuse_unaccepted_key(authorization: str | None) -> JSONResponse | None:
-        """The provider's answer to a missing or wrong key, or None if the call may go on."""
+    def accepts(presented: str | None) -> bool:
         if not accepted:
-            return None
-        presented = _bearer(authorization)
+            return True
         if presented is None or not any(
             hmac.compare_digest(presented.encode(), key.encode()) for key in accepted
         ):
             STATS.unauthorized_total += 1
-            return _error("Incorrect API key provided.", code="invalid_api_key", status=401)
+            return False
         label = fingerprint(presented)
         STATS.credentials[label] = STATS.credentials.get(label, 0) + 1
-        return None
+        return True
+
+    def refuse_unaccepted_key(authorization: str | None) -> JSONResponse | None:
+        """The provider's answer to a missing or wrong key, or None if the call may go on."""
+        if accepts(_bearer(authorization)):
+            return None
+        return _error("Incorrect API key provided.", code="invalid_api_key", status=401)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -106,12 +114,38 @@ def create_app(accepted_api_keys: Collection[str] | None = None) -> FastAPI:
             )
         return await scenario(request)
 
+    @app.post("/v1/messages", summary="Anthropic-style Messages")
+    async def messages(
+        request: anthropic.MessagesRequest,
+        x_api_key: Annotated[str | None, Header()] = None,
+        anthropic_version: Annotated[str | None, Header()] = None,
+    ) -> Response:
+        STATS.requests_total += 1
+        if not anthropic_version:
+            return anthropic.error(
+                400, "invalid_request_error", "anthropic-version: header is required"
+            )
+        if not accepts(x_api_key):
+            return anthropic.error(401, "authentication_error", "invalid x-api-key")
+        scenario = anthropic.resolve(request)
+        if scenario is None:
+            return anthropic.error(404, "not_found_error", f"model: {request.model}")
+        return await scenario(request)
+
     @app.get("/v1/models", summary="List the models (what a provider check calls)")
-    async def models(authorization: Annotated[str | None, Header()] = None) -> Response:
+    async def models(
+        authorization: Annotated[str | None, Header()] = None,
+        x_api_key: Annotated[str | None, Header()] = None,
+    ) -> Response:
         # Not counted in requests_total: that counts completions, which tests assert on.
-        refusal = refuse_unaccepted_key(authorization)
-        if refusal is not None:
-            return refusal
+        # Either dialect's credential header is accepted, as each provider would.
+        if x_api_key is not None:
+            if not accepts(x_api_key):
+                return anthropic.error(401, "authentication_error", "invalid x-api-key")
+        else:
+            refusal = refuse_unaccepted_key(authorization)
+            if refusal is not None:
+                return refusal
         return JSONResponse(
             {
                 "object": "list",
