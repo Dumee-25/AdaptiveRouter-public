@@ -104,11 +104,14 @@ def public_key_of(private: bytes) -> bytes:
     return key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
 
-def derive_dev_keypair(secret: str) -> tuple[bytes, bytes]:
-    """A deterministic keypair from the development placeholder. Never for production."""
-    seed = HKDF(
-        algorithm=hashes.SHA256(), length=_KEY_BYTES, salt=_DEV_SALT, info=b"x25519"
-    ).derive(secret.encode("utf-8"))
+def derive_dev_keypair(secret: str, *, salt: bytes = _DEV_SALT) -> tuple[bytes, bytes]:
+    """A deterministic keypair from the development placeholder. Never for production.
+
+    Each purpose passes its own salt, so one placeholder yields unrelated keypairs.
+    """
+    seed = HKDF(algorithm=hashes.SHA256(), length=_KEY_BYTES, salt=salt, info=b"x25519").derive(
+        secret.encode("utf-8")
+    )
     return seed, public_key_of(seed)
 
 
@@ -133,12 +136,12 @@ def parse_key_map(text: str, *, what: str) -> dict[str, bytes]:
 # --- sealing and opening ---------------------------------------------------------------
 
 
-def _derive_key(shared: bytes, key_id: str, ephemeral_public: bytes) -> bytes:
+def _derive_key(shared: bytes, key_id: str, ephemeral_public: bytes, label: bytes) -> bytes:
     return HKDF(
         algorithm=hashes.SHA256(),
         length=_KEY_BYTES,
         salt=None,
-        info=_INFO + key_id.encode("ascii") + b"|" + ephemeral_public,
+        info=label + key_id.encode("ascii") + b"|" + ephemeral_public,
     ).derive(shared)
 
 
@@ -161,15 +164,14 @@ class CredentialSealer:
         data = plaintext.encode("utf-8")
         if not data or len(data) > MAX_SECRET_BYTES:
             raise VaultError(f"a credential must be 1 to {MAX_SECRET_BYTES} bytes")
-        key_id = self.active_key_id
-        ephemeral = X25519PrivateKey.generate()
-        ephemeral_public = ephemeral.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-        shared = ephemeral.exchange(X25519PublicKey.from_public_bytes(self.public_keys[key_id]))
-        key = _derive_key(shared, key_id, ephemeral_public)
-        header = MAGIC + bytes([len(key_id)]) + key_id.encode("ascii") + ephemeral_public
-        nonce = os.urandom(_NONCE_BYTES)
-        sealed = AESGCM(key).encrypt(nonce, data, _associated_data(header, context))
-        return header + nonce + sealed
+        return seal_envelope(
+            data,
+            public_key=self.public_keys[self.active_key_id],
+            key_id=self.active_key_id,
+            context=context,
+            magic=MAGIC,
+            label=_INFO,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,23 +192,52 @@ class CredentialOpener:
 
     def open(self, blob: bytes, *, context: str) -> str:
         try:
-            key_id, ephemeral_public, nonce, sealed, header = _parse(blob)
-            private = self.private_keys[key_id]
-            shared = X25519PrivateKey.from_private_bytes(private).exchange(
-                X25519PublicKey.from_public_bytes(ephemeral_public)
-            )
-            key = _derive_key(shared, key_id, ephemeral_public)
-            data = AESGCM(key).decrypt(nonce, sealed, _associated_data(header, context))
+            data = open_envelope(blob, self.private_keys, context=context, magic=MAGIC, label=_INFO)
             return data.decode("utf-8")
-        except (VaultError, KeyError, InvalidTag, ValueError):
+        except (VaultError, ValueError):
             raise VaultError("the credential could not be opened") from None
 
 
-def _parse(blob: bytes) -> tuple[str, bytes, bytes, bytes, bytes]:
-    if not blob.startswith(MAGIC) or len(blob) < len(MAGIC) + 1:
+def seal_envelope(
+    data: bytes, *, public_key: bytes, key_id: str, context: str, magic: bytes, label: bytes
+) -> bytes:
+    """The envelope described above, for any purpose that names its own magic and label."""
+    ephemeral = X25519PrivateKey.generate()
+    ephemeral_public = ephemeral.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    shared = ephemeral.exchange(X25519PublicKey.from_public_bytes(public_key))
+    key = _derive_key(shared, key_id, ephemeral_public, label)
+    header = magic + bytes([len(key_id)]) + key_id.encode("ascii") + ephemeral_public
+    nonce = os.urandom(_NONCE_BYTES)
+    sealed = AESGCM(key).encrypt(nonce, data, _associated_data(header, context))
+    return header + nonce + sealed
+
+
+def open_envelope(
+    blob: bytes,
+    private_keys: Mapping[str, bytes],
+    *,
+    context: str,
+    magic: bytes,
+    label: bytes,
+) -> bytes:
+    """Open an envelope sealed with :func:`seal_envelope`; one uniform error for every failure."""
+    try:
+        key_id, ephemeral_public, nonce, sealed, header = _parse(blob, magic)
+        private = private_keys[key_id]
+        shared = X25519PrivateKey.from_private_bytes(private).exchange(
+            X25519PublicKey.from_public_bytes(ephemeral_public)
+        )
+        key = _derive_key(shared, key_id, ephemeral_public, label)
+        return AESGCM(key).decrypt(nonce, sealed, _associated_data(header, context))
+    except (VaultError, KeyError, InvalidTag, ValueError):
+        raise VaultError("the sealed value could not be opened") from None
+
+
+def _parse(blob: bytes, magic: bytes = MAGIC) -> tuple[str, bytes, bytes, bytes, bytes]:
+    if not blob.startswith(magic) or len(blob) < len(magic) + 1:
         raise VaultError("not a sealed credential")
-    id_length = blob[len(MAGIC)]
-    position = len(MAGIC) + 1
+    id_length = blob[len(magic)]
+    position = len(magic) + 1
     end_of_header = position + id_length + _KEY_BYTES
     if id_length == 0 or len(blob) < end_of_header + _NONCE_BYTES + 16:
         raise VaultError("not a sealed credential")
