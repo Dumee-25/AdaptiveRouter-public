@@ -13,8 +13,11 @@ from typing import Any
 from adaptive_router.feature_extraction import TokenEstimate
 
 # 2 (Phase 4): the CIRCUIT_OPEN and BUDGET_INSUFFICIENT reason codes, and the
-# `budget_remaining_usd` field. Version 1 decisions are stored as they were.
-EXPLANATION_SCHEMA_VERSION = 2
+# `budget_remaining_usd` field.
+# 3 (Phase 6): the `request` block, the features the decision was made from (never
+# content), so Tenax Lab can replay a recorded decision exactly.
+# Earlier decisions are stored as they were.
+EXPLANATION_SCHEMA_VERSION = 3
 _SCORE_PLACES = 6
 
 
@@ -163,6 +166,30 @@ class Margin:
 
 
 @dataclass(frozen=True, slots=True)
+class RequestFeatures:
+    """What the decision knew of the request: sizes and flags, never its content.
+
+    Recorded with the decision (schema version 3) so that a replay re-decides on
+    exactly these inputs rather than on what can be inferred from the estimates.
+    """
+
+    input_chars: int
+    roles: tuple[str, ...]
+    max_tokens: int | None
+    streaming: bool
+    explicit_alias: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "input_chars": self.input_chars,
+            "roles": list(self.roles),
+            "max_tokens": self.max_tokens,
+            "streaming": self.streaming,
+            "explicit_alias": self.explicit_alias,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class Decision:
     policy_name: str
     strategy: str
@@ -181,6 +208,8 @@ class Decision:
     # What the project's tightest hard budget had left when the decision was made;
     # None when no hard budget applies.
     budget_remaining_usd: Decimal | None = None
+    # The features the decision was made from (schema version 3).
+    request: RequestFeatures | None = None
     schema_version: int = field(default=EXPLANATION_SCHEMA_VERSION)
 
     def candidate(self, alias: str) -> CandidateEvaluation | None:
@@ -213,6 +242,8 @@ class Decision:
             out["quality_weight_disabled"] = True
         if self.budget_remaining_usd is not None:
             out["budget_remaining_usd"] = str(self.budget_remaining_usd)
+        if self.request is not None:
+            out["request"] = self.request.to_dict()
         return out
 
 

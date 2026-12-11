@@ -555,9 +555,35 @@ def test_the_explanation_serializes_to_plain_json_types() -> None:
 
     text = json.dumps(payload)  # raises on Decimal or other non-JSON types
     assert json.loads(text)["policy"] == {"name": "balanced-support", "version": 7}
-    assert payload["schema_version"] == 2
+    assert payload["schema_version"] == 3
     assert "budget_remaining_usd" not in payload  # no hard budget applied
     assert payload["selected_deployment"] == "fast"
+
+
+def test_the_explanation_records_the_request_features_and_never_content() -> None:
+    decision = run(
+        request_kw={
+            "input_chars": 1234,
+            "roles": frozenset({"user", "system"}),
+            "max_tokens": 64,
+            "needs_streaming": True,
+        }
+    )
+
+    assert decision.to_dict()["request"] == {
+        "input_chars": 1234,
+        "roles": ["system", "user"],
+        "max_tokens": 64,
+        "streaming": True,
+        "explicit_alias": None,
+    }
+
+
+def test_a_named_alias_is_recorded_in_the_request_features() -> None:
+    decision = run(request_kw={"explicit_alias": "premium"})
+
+    assert decision.selected == "premium"
+    assert decision.to_dict()["request"]["explicit_alias"] == "premium"
 
 
 # --- Phase 4: circuit state and the remaining hard budget ------------------------------------

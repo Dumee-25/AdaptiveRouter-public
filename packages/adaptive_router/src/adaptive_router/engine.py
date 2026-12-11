@@ -20,6 +20,7 @@ from adaptive_router.explain import (
     Decision,
     Ineligible,
     Margin,
+    RequestFeatures,
     SelectionReason,
 )
 from adaptive_router.feature_extraction import (
@@ -146,6 +147,13 @@ def decide(inputs: RoutingInputs) -> Decision:
         quality_weight_disabled=disabled,
         evaluation_ms=(time.perf_counter() - started) * 1000,
         budget_remaining_usd=inputs.budget_remaining_usd,
+        request=RequestFeatures(
+            input_chars=max(0, request.input_chars),
+            roles=tuple(sorted(request.roles)),
+            max_tokens=request.max_tokens,
+            streaming=request.needs_streaming,
+            explicit_alias=request.explicit_alias,
+        ),
     )
 
 
