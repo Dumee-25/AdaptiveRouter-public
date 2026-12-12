@@ -58,7 +58,7 @@ uv run scripts/tasks.py check        # lint, format --check, typecheck, test, op
 uv run scripts/tasks.py migrate      # alembic upgrade head via the migrate service
 uv run scripts/tasks.py openapi      # regenerate OpenAPI baselines after an API change
 uv run scripts/tasks.py scan         # pip-audit, npm audit, gitleaks
-uv run scripts/tasks.py load --failures    # load and failure tests (stack must be up)
+uv run scripts/tasks.py load --failures --rate 10   # paced + saturating load, failures (stack up)
 uv run scripts/tasks.py restore-drill      # back up, restore into a throwaway database, compare
 uv run scripts/tasks.py staging init|up|check|down  # the production-like stack (deploy/staging)
 ```
@@ -186,6 +186,11 @@ is an allowlist). Create directories and files only when something uses them.
   migrations; change them together and run `smoke` against real PostgreSQL, which
   reads the decision, catalog, attempt and budget tables back.
 - Readiness depends on the gateway's own database and Redis, never provider health.
+- Reads on the request path go through the store's autocommit view (`self._reads`, ADR
+  0042): no `BEGIN`/`ROLLBACK` round trips. Writes stay in `engine.begin()`. A request
+  makes about 25 round trips to PostgreSQL and Redis, and each one costs latency for every
+  request it overlaps, so do not add one without a reason; check `tasks.py load --rate 10`
+  still passes.
 - The gateway connects as `tenax_gateway` (ADR 0032). A new table the gateway reads or
   writes needs a `GRANT ... TO tenax_gateway` in the migration that creates it (as
   `0010_hardening.py` does, PostgreSQL only); `test_database_grants` and the smoke test

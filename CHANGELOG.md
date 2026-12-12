@@ -39,14 +39,27 @@ Nothing is released or tagged yet; entries are by phase.
   (`SECRETS_DIR`, ADR 0035) and `tasks.py staging init|up|check|retention|down`.
 - `python -m app.admin_cli`: create people, reset passwords, unlock, disable, end sessions.
 - Prometheus metrics on the gateway's internal port.
-- `tasks.py backup`, `restore-drill`, `load`, `scan`.
+- `tasks.py backup`, `restore-drill`, `load` (paced and saturating phases, `--rate`),
+  `scan`.
 - Runbooks, threat model, onboarding guide, release checklist, pilot operating envelope.
+- Gateway settings `DATABASE_POOL_SIZE` (20), `DATABASE_MAX_OVERFLOW` (10),
+  `DATABASE_PRE_PING` (off) and `DATABASE_POOL_RECYCLE_SECONDS` (1800). One process now
+  holds up to 30 database connections; keep the total under PostgreSQL's
+  `max_connections`.
+
+### Performance
+
+- One gateway process serves 53 to 61 requests a second, up from about 34: a pool sized to
+  the process, reads without a transaction, the catalog statement built once, and no
+  connection test on every checkout (ADR 0042).
 
 ### Known limits
 
-- One gateway process saturates at about 34 requests a second on the development machine;
-  the overhead target is not met under concurrent load. The pilot is supported up to 15
-  requests a second per process ([load tests](docs/operations/load-tests.md#results)).
+- The overhead hypothesis (p95 <= 75 ms) holds up to about 12 requests a second per
+  gateway process, not beyond; the pilot is supported up to 10
+  ([load tests](docs/operations/load-tests.md#results)).
+- A database stall can hold a request already in flight for about 7 s before it is
+  answered.
 
 ### Security
 

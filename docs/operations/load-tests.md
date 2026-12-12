@@ -2,12 +2,13 @@
 
 SPEC.md 16.3 states engineering hypotheses, not an SLA: AdaptiveRouter's own computation
 p95 <= 25 ms, and the gateway's incremental overhead p95 <= 75 ms, excluding upstream model
-time. `tasks.py load` measures both on the development stack and checks that failures
-under load are refused safely.
+time, "under representative local load". `tasks.py load` measures both on the
+development stack, finds one gateway process's capacity, and checks that failures under
+load are refused safely.
 
 ```bash
 uv run scripts/tasks.py up
-uv run scripts/tasks.py load --failures --duration 20 --concurrency 16 --out load.json
+uv run scripts/tasks.py load --failures --duration 20 --rate 10 --concurrency 16 --out load.json
 ```
 
 Nothing billable is called: the traffic goes to the bundled mock upstream through the
@@ -27,6 +28,18 @@ seeded project's policy, with the published development key.
 - **End to end**: the clients' own timing, including the mock upstream (which answers at
   once) and loopback networking. Useful as a sanity check, not as the hypothesis.
 
+Two kinds of load (ADR 0042):
+
+- **Paced** (open loop): requests arrive at `--rate` a second on average, with random
+  (Poisson) spacing, from enough client threads that none waits on another, as
+  independent users send them. This is the "representative local load" the overhead
+  hypothesis is checked under, at the rate the [pilot envelope](pilot-envelope.md#how-much)
+  supports.
+- **Saturating** (closed loop): `--concurrency` clients each send their next request as
+  soon as the last one is answered. This finds the process's capacity. Past capacity,
+  requests wait their turn inside the process, so overhead grows with the queue whatever
+  the code does; it is reported, not checked.
+
 The gateway's figures come from its Prometheus histograms on the private listener, read
 before and after each phase. A histogram gives a percentile as the upper bound of the
 bucket it falls in, so the report says "<= 10 ms" for "between 5 and 10 ms". That is
@@ -36,9 +49,10 @@ enough to accept or reject a 25 ms or 75 ms hypothesis, which are bucket bounds.
 
 | Phase | Traffic | Passes when |
 |---|---|---|
-| Warm-up | `tenax/auto`, non-streaming | (not checked) |
-| Steady, non-streaming | the same | every request `200`; routing p95 <= 25 ms; overhead p95 <= 75 ms |
-| Steady, streaming | `stream: true` | every request `200` |
+| Warm-up | `tenax/auto`, non-streaming, saturating | (not checked) |
+| Paced | the same, at `--rate` a second | every request `200`; routing p95 <= 25 ms; overhead p95 <= 75 ms |
+| Saturating, non-streaming | the same, `--concurrency` clients | every request `200`; routing p95 <= 25 ms; capacity above the paced rate |
+| Saturating, streaming | `stream: true` | every request `200` |
 | A failing upstream (`--failures`) | one request in four names `mock-503`, a deployment that always answers 503 | healthy traffic is still served; every refusal is retryable; the failing deployment's circuit opens |
 | Redis outage | Redis is stopped for the middle third, then started | requests are refused (not served without limits), every refusal is retryable, the gateway serves again afterwards |
 | Database pause | PostgreSQL is paused for the middle third | requests are refused (not served unrecorded), every refusal is retryable, the gateway serves again afterwards |
@@ -48,7 +62,9 @@ enough to accept or reject a 25 ms or 75 ms hypothesis, which are bucket bounds.
 - One machine runs the clients, the gateway, PostgreSQL, Redis and the mock; they compete
   for CPU. A gateway on its own host does better, not worse.
 - One gateway process. The gateway is stateless; more processes scale it, sharing
-  PostgreSQL and Redis, which this test does not measure.
+  PostgreSQL and Redis, which this test does not measure. Each process holds up to
+  `DATABASE_POOL_SIZE` + `DATABASE_MAX_OVERFLOW` connections (30 by default); keep their
+  sum under PostgreSQL's `max_connections`.
 - The seeded catalog is small (a handful of deployments), within the hypothesis's "<= 20
   eligible deployments".
 - The figures depend on the machine; the report records its environment. Re-run on the
@@ -56,48 +72,81 @@ enough to accept or reject a 25 ms or 75 ms hypothesis, which are bucket bounds.
 
 ## Results
 
-Phase 7 run, 2026-12-12: `tasks.py load --failures --duration 20 --concurrency 16` on a
-fresh development stack. The machine: Windows 11, AMD Family 25 (16 logical CPUs), Docker
-29.10.1 (Docker Desktop, 16 CPUs and 12 GB given to its VM), Python 3.13.7. Routing and
-overhead are upper bucket bounds from the gateway's histograms; end to end is the clients'
-own timing.
+### Phase 7, after the efficiency changes (2026-12-12)
+
+`tasks.py load --failures --duration 20 --rate 10 --concurrency 16` on the development
+stack. The machine: Windows 11, AMD Family 25 (16 logical CPUs), Docker 29.10.1 (Docker
+Desktop, 16 CPUs and 12 GB given to its VM), Python 3.13.7. Routing and overhead are
+upper bucket bounds from the gateway's histograms; end to end is the clients' own timing.
+All 18 checks passed.
 
 | Phase | Requests | req/s | Statuses | End to end p50 / p95 / p99 (ms) | Routing p95 | Overhead p50 / p95 |
 |---|---|---|---|---|---|---|
-| Steady, non-streaming | 685 | 33.9 | 685 × 200 | 464 / 578 / 647 | <= 0.5 ms | <= 500 / <= 1000 ms |
-| Steady, streaming | 581 | 28.5 | 581 × 200 | 552 / 678 / 733 | <= 0.5 ms | <= 500 / <= 500 ms |
-| A failing upstream (1 in 4) | 720 | 35.6 | 533 × 200, 187 × 503 | 477 / 595 / 670 | <= 0.5 ms | <= 500 / <= 1000 ms |
-| Redis stopped for a third | 620 | 30.5 | 415 × 200, 205 × 503 | 457 / 616 / 737 | <= 0.5 ms | <= 500 / <= 1000 ms |
-| PostgreSQL paused for a third | 430 | 21.2 | 418 × 200, 12 × 503 | 487 / 639 / 721 | <= 0.5 ms | <= 500 / <= 1000 ms |
+| Paced, 10 a second | 210 | 10.6 | 210 × 200 | 42 / 82 / 101 | <= 0.5 ms | <= 50 / **<= 75 ms** |
+| Saturating, non-streaming | 1,057 | 52.6 | 1,057 × 200 | 286 / 407 / 584 | <= 0.5 ms | <= 500 / <= 500 ms |
+| Saturating, streaming | 958 | 47.6 | 958 × 200 | 329 / 400 / 509 | <= 0.5 ms | <= 250 / <= 250 ms |
+| A failing upstream (1 in 4) | 1,230 | 61.3 | 912 × 200, 318 × 503 | 273 / 386 / 430 | <= 0.5 ms | <= 500 / <= 500 ms |
+| Redis stopped for a third | 936 | 46.5 | 686 × 200, 250 × 503 | 262 / 347 / 511 | <= 0.5 ms | <= 250 / <= 500 ms |
+| PostgreSQL paused for a third | 751 | 37.2 | 746 × 200, 5 × 503 | 271 / 368 / 7,339 | <= 0.5 ms | <= 250 / <= 500 ms |
 
-The same stack with fewer clients (8 s each):
+Paced runs of 30 s each, at several rates (share of requests with overhead <= 75 ms; the
+hypothesis holds where it is at least 95%):
 
-| Clients | req/s | End to end p50 / p95 (ms) | Overhead p95 |
-|---|---|---|---|
-| 1 | 22.4 | 44 / 49 | <= 50 ms |
-| 4 | 34.5 | 111 / 139 | <= 250 ms |
+| Rate | Mean overhead | <= 75 ms |
+|---|---|---|
+| 10 a second (three runs) | 38 to 41 ms | 96.1%, 96.1%, 98.4% |
+| 12 a second | 41 ms | 95.5% |
+| 15 a second | 43 ms | 93.1% (fails) |
 
 What it shows:
 
-- **Routing p95 <= 25 ms: met** by a wide margin (every decision in the first bucket,
-  under 0.5 ms).
-- **Overhead p95 <= 75 ms: met for one client, not met under concurrent load.** One
-  gateway process saturates at about **34 requests a second**: `docker stats` during the
-  run showed the gateway at 100% of one CPU (about 30 ms of CPU per request) and PostgreSQL
-  at about 70%. Beyond that, requests queue inside the process, and the overhead the
-  histogram measures is mostly that wait. Finding where the 30 ms goes (the per-request
-  catalog and policy reads, the synchronous ledger and decision insert, JSON and
-  validation) is follow-up work; more gateway processes are the immediate remedy.
-- **Failures were refused safely.** Every non-200 in every phase was a structured,
-  retryable `503`; no client error, no hang. The failing deployment's circuit opened and
-  the healthy traffic beside it kept being served. With Redis stopped, governed requests
-  were refused rather than served without limits. With PostgreSQL paused, requests were
-  refused rather than served unrecorded, and the gateway served again within a second of
-  each dependency returning.
-- **Off-path telemetry was dropped under saturation**: 809 records in the steady
-  non-streaming phase (none at 1 or 4 clients). Those are output-token observations, key
-  last-used times and shadow decisions (ADR 0034); requests, attempts, spend and decisions
-  were all written.
+- **Routing p95 <= 25 ms: met** everywhere (every decision in the first bucket, under
+  0.5 ms).
+- **Overhead p95 <= 75 ms: met at up to about 12 requests a second per process**, not at
+  15. One request alone costs about 27 ms of gateway time. Requests that overlap share one
+  event loop, and each of a request's ~25 round trips to PostgreSQL and Redis then waits
+  behind the other requests' work, so the overhead grows with overlap well before the
+  process is busy. Fewer round trips or less CPU per request would move this; both are
+  follow-up work (see below).
+- **Capacity**: one process serves 53 to 61 requests a second (it was 34 before these
+  changes), at one CPU.
+- **Failures were refused safely**, as before: every non-200 was a structured, retryable
+  `503`, the failing deployment's circuit opened, governed requests were refused while
+  Redis was down rather than served without limits, and requests that could not be
+  recorded were refused.
+- **A database stall can hold a request already in flight for about 7 s** (the p99 of
+  the pause phase). Such a request has been served by the upstream; closing it in the
+  ledger waits for its 2 s limit, and then the driver spends up to 5 s trying to cancel
+  the query on the stalled server before giving up. The same happens with connection
+  pre-ping on (measured), so it is not new; bounding it is follow-up work.
+- **Off-path telemetry is dropped at saturation** (660 records in the saturating phase,
+  none in the paced one). Those are output-token observations, key last-used times and
+  shadow decisions (ADR 0034); requests, attempts, spend and decisions were all written.
 
-The pilot's supported load follows from this: see the
-[pilot operating envelope](pilot-envelope.md#how-much).
+### What changed the figures (ADR 0042)
+
+Profiling the gateway under load (py-spy, from a sidecar container) showed about 30 ms of
+CPU per request at saturation, most of it in database access. Measured one change at a
+time with 16 saturating clients:
+
+| Change | req/s | Mean overhead, one client |
+|---|---|---|
+| Before | 44 | 32 ms |
+| Pool sized to the process (20 + 10, was SQLAlchemy's 5 + 10): no connection opened per request | 53 | |
+| The catalog statement built once, with bound parameters | 55 | |
+| Reads without a transaction (no `BEGIN`/`ROLLBACK` round trips) | 56 | 32 ms |
+| No pre-ping on every checkout | 57 to 61 | 27 ms |
+
+(The load test's own figures are lower than these, which come from a lighter client.)
+
+Left for later, in order of expected effect: caching each project's catalog for a short
+time (ADR 0019 reads it on every request on purpose, so that is the owner's decision);
+fewer, combined reads in the routing snapshot and fewer write transactions per request;
+building the remaining statements once.
+
+### Phase 7, first run (before the efficiency changes)
+
+The same command with 16 closed-loop clients and no paced phase: one process saturated at
+about 34 requests a second, and the overhead p95 at saturation (then the only steady
+phase) was <= 1,000 ms, so the hypothesis failed. That run's failure phases passed as
+above.

@@ -101,7 +101,10 @@ decision cannot be written is refused before any provider is called (ADR 0034).
    is the usual cause: check the volume.
 2. When PostgreSQL is back, the services reconnect by themselves; check `/health/ready`.
 3. Requests that were in progress when it went away may stay `in_progress`
-   (Insights: `REQUESTS_STUCK`); their budget holds expire by themselves.
+   (Insights: `REQUESTS_STUCK`); their budget holds expire by themselves. If the database
+   stalls rather than stops, such a request can take about 7 s to be answered (its ledger
+   close waits 2 s, then the driver tries for 5 s to cancel the query); applications see
+   a slow success, not an error ([load tests](load-tests.md#results)).
 4. If the data is damaged, [restore from a backup](#restore-from-a-backup).
 
 ## Budget reconciliation
