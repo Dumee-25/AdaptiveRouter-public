@@ -1,8 +1,9 @@
-# Control API (Phase 5)
+# Control API (Phase 6)
 
 The management plane: sign-in, organizations and their members, projects, provider
 accounts, deployments, model aliases, virtual keys, routing policies, budgets, the audit
-log, and Insights (what the gateway recorded about each request).
+log, Insights (what the gateway recorded about each request) and Lab (benchmarks,
+evaluation sets and runs, the playground).
 This is the contract as built; the machine-readable version is
 [`packages/schemas/openapi/control-api.openapi.json`](../../packages/schemas/openapi/control-api.openapi.json).
 Locally it listens on `http://127.0.0.1:18081`.
@@ -14,7 +15,9 @@ Where its routes differ from the list in SPEC.md 11.1 (policies are project-scop
 is revoked with `DELETE`, the audit log is per organization), see
 [ADR 0022](../adr/0022-management-api-routes-versus-the-spec.md); for budgets,
 [ADR 0027](../adr/0027-budgets-and-limits-routes-versus-the-spec.md); for Insights,
-[ADR 0029](../adr/0029-insights-routes-versus-the-spec.md).
+[ADR 0029](../adr/0029-insights-routes-versus-the-spec.md); for Lab,
+[ADR 0030](../adr/0030-lab-runs-and-reports.md) and
+[ADR 0031](../adr/0031-lab-evaluation-data.md).
 
 ## Signing in
 
@@ -92,6 +95,9 @@ Roles are per organization ([ADR 0018](../adr/0018-identity-sessions-and-roles.m
 | `keys.create`, `policies.validate` | ✓ | ✓ | ✓ | | |
 | `projects.create`, `providers.manage`, `deployments.manage`, `aliases.manage`, `keys.revoke`, `policies.publish`, `members.manage`, `audit.read`, `budgets.manage`, `limits.manage` | ✓ | ✓ | | | |
 | `org.manage` | ✓ | | | | |
+| `lab.read` | ✓ | ✓ | ✓ | ✓ | |
+| `lab.run` | ✓ | ✓ | ✓ | | |
+| `lab.run_live`, `evaluations.manage` | ✓ | ✓ | | | |
 
 An administrator may add, change or remove only engineers, analysts and viewers, so an
 administrator cannot promote themselves or a peer, nor touch an owner.
@@ -100,6 +106,11 @@ administrator cannot promote themselves or a peer, nor touch an owner.
 cost estimates; `traces.read` is individual requests. A viewer sees how much traffic there
 was and how it went, not what it cost or what any one request did
 ([ADR 0028](../adr/0028-insights-read-model.md)).
+
+`lab.run` starts simulated and replayed benchmarks, which call no model, and uses the
+playground, which calls one deployment on the Lab list once per press. Anything that calls
+models in bulk and so can cost money (a live benchmark, an evaluation run) needs
+`lab.run_live` or `evaluations.manage`, `confirm_billable: true` and a spending limit.
 
 ## Endpoints
 
@@ -207,7 +218,7 @@ take `project_id`, which must name a project of that organization (else `404`).
 | `GET /organizations/{org_id}/insights/usage` | Spend, tokens, requests and calls by `group_by`: `project` (default), `model` (the deployment called), `provider`, `task_class`, `key` (needs `keys.read`) or `day`, most spend first, paginated, with `totals` over every group. A request that fell back counts under each deployment it called | `spend.read` |
 | `GET /organizations/{org_id}/insights/latency` | A series of `bucket` (`hour` or `day`; default hourly up to 48 hours, hourly needs at most 7 days), every bucket of the window including empty ones: requests by status, how many fell back, duration and first-byte p50/p95. Then per deployment: calls, outcomes, success rate, errors and skips by code, first-byte and duration percentiles; and the requests that did not succeed, by status and error code | `insights.read` |
 | `GET /projects/{project_id}/insights/observe-mode` | The active and shadow policies, how many shadow decisions were recorded (by shadow version), how often both chose the same alias, the pairs of choices, and (with `spend.read`) the router's estimated cost and latency for both routes, labelled `estimated`, with the methodology. Windowed by when the shadow decision was recorded | `insights.read` |
-| `GET /organizations/{org_id}/requests` | Request history, newest first: status, error code, task class, the alias, deployment and provider that served, policy version, calls, retries, fallbacks, skips, duration, cost (with `spend.read`; `cost_uncertain` when any part was an upper bound) and whether the decision was recorded. Filters: `project_id`, `key_id` (needs `keys.read`), `status`, `error` (the request's code or any attempt's error type), `task_class`, `provider` (any call), `alias` (that served), `policy` (name, any version), `request_id`, `has_fallback`. `sort` is `started_at`, `duration_ms` or `cost_usd` (needs `spend.read`), `order` `desc` or `asc`. `keys_visible` and `spend_visible` say what the caller's role shows | `traces.read` |
+| `GET /organizations/{org_id}/requests` | Request history, newest first: status, error code, task class, the alias, deployment and provider that served, policy version, calls, retries, fallbacks, skips, duration, cost (with `spend.read`; `cost_uncertain` when any part was an upper bound) and whether the decision was recorded. Filters: `project_id`, `key_id` (needs `keys.read`), `status`, `error` (the request's code or any attempt's error type), `task_class`, `provider` (any call), `alias` (that served), `policy` (name, any version), `request_id`, `has_fallback`, `origin` (`api` for applications, `lab` for calls Tenax Lab made; every summary carries it). `sort` is `started_at`, `duration_ms` or `cost_usd` (needs `spend.read`), `order` `desc` or `asc`. `keys_visible` and `spend_visible` say what the caller's role shows | `traces.read` |
 | `GET /requests/{request_id}` | One request (`req_...`, the id in `x-tenax-request-id`): the summary, every attempt with its offset from the start, timings, usage (`reported` or `upper_bound`) and cost (amount, source, `uncertain`, the rate card version), budget reservations, the routing decision with candidates, ranking and margin, and the shadow decision | `traces.read` |
 | `GET /requests/{request_id}/attempts` | The attempts alone | `traces.read` |
 | `GET /requests/{request_id}/decision` | The decision and shadow decision; `recorded: false` when it was dropped under load | `traces.read` |
@@ -219,6 +230,42 @@ row, with the sample count; they are `null` when there are no samples. Alerts ar
 when read, never stored or sent: `BUDGET_EXHAUSTED` and `BUDGET_ALERT` (with
 `budgets.read`), `UNCERTAIN_SPEND`, `RESERVATIONS_EXPIRED`, `CIRCUIT_OPEN_SKIPS`,
 `DECISIONS_NOT_RECORDED` and `REQUESTS_STUCK`.
+
+**Lab**
+
+Benchmarks compare routing policies on a workload; evaluation runs measure whether a
+deployment answers a task class well enough to pass a policy's quality gate. Every run is
+a row the `lab-worker` process executes, so creating one answers `202` with the queued run
+and nothing runs on the gateway's request path
+([ADR 0030](../adr/0030-lab-runs-and-reports.md)). A run's routing snapshot (catalog,
+prices, priors and quality evidence) is captured from the gateway when it is created and
+stored with it, so reports and reruns use the same inputs.
+
+Every run and every result row carries its label: `simulated` (the router decides,
+outcomes are drawn from the deployments' declared priors with a recorded seed; not
+measurements), `replayed` (recorded requests of a window decided again under each policy;
+an outcome is `measured` only where the policy chose what was served, otherwise
+`unknown`, and costs and latencies there are `estimated`) or `live measured` (calls made
+through the gateway to deployments on the operator's Lab list, `LAB_LIVE_ALLOWED_HOSTS`).
+
+| | | Needs |
+|---|---|---|
+| `GET /projects/{project_id}/lab/workloads` | The fixture workloads (all synthetic): name, version, digest, task classes, cases, samples per repetition | `lab.read` |
+| `POST /projects/{project_id}/lab/benchmarks` | `{kind, name, workload?, window?, policies, baselines?, seed?, repetitions?, confirm_billable?, max_spend_usd?}`. `kind` is `simulated` or `live` (with `workload: {name, version}`) or `replayed` (with `window: {start, end}`, ended in the past, at most 31 days, with recorded requests). `policies` (1 to 4) are `{name, version?}`; omitted, the active version. `baselines` (up to 4) take the first policy's pool and hard constraints with another strategy: `cheapest`, `fastest`, `priority` or `fixed` (with `alias`). `seed` is recorded (chosen when omitted). `live` also needs `lab.run_live`, `confirm_billable: true` and a `max_spend_usd` at least the run's estimated upper bound; it reaches only deployments on the Lab list. `503` if the gateway cannot be asked | `lab.run` |
+| `GET /projects/{project_id}/lab/benchmarks` | Runs, newest first; `kind` narrows | `lab.read` |
+| `GET /lab/benchmarks/{run_id}` | The run, its compared policies and, when finished, its report: workload and digest, seed, repetitions, window, snapshot digest and capture time, deployments with capability versions and rate cards, each policy's version and hard constraints, sample size, and per policy: outcomes, success rate, latency and first-byte p50/p95 (with sample counts), fallback rate, mean attempts, cost (`calculated_usd` and `upper_bound_usd`), quality where scored, what it selected and what served; then caveats and the result and decision digests | `lab.read` |
+| `GET /lab/benchmarks/{run_id}/results` | Result rows (one per policy and sample), paginated; `policy_key` narrows | `lab.read` |
+| `GET /lab/benchmarks/{run_id}/export` | `format=json` (the run, report, policy documents and every row) or `csv` (one row per result, the label first). `409` until the run finished | `lab.read` |
+| `POST /lab/benchmarks/{run_id}/rerun` | `{confirm_billable?}`. The same kind, workload or window, policy versions, seed and snapshot, as a new run; a simulated or replayed rerun gives the same `results_digest`. A live rerun needs what a live run needs | `lab.run` |
+| `POST /projects/{project_id}/lab/playground` | `{task_class, policy?, alias?, messages, max_tokens?, stream?}`. The router decides among the deployments on the Lab list under the policy (or sends to `alias` under its constraints), the gateway makes the call, and the answer is returned once and not stored. The call is in the request ledger with `origin: lab` | `lab.run` |
+| `GET /projects/{project_id}/evaluation-sets` | Sets: name, task class, version, scoring method, `synthetic`, pass bar, minimum samples, item count, content digest, whether the items are still held | `lab.read` |
+| `POST /projects/{project_id}/evaluation-sets` | `{name, task_class, scoring_method, synthetic, instructions?, items, pass_bar?, min_samples?, max_output_tokens?}`. `scoring_method` is `exact_match`, `field_match` or `schema_validity`; each item is `{input, expected}` (at most 500). The items are sealed to the worker's key and never returned ([ADR 0031](../adr/0031-lab-evaluation-data.md)). `409` if the name is taken | `evaluations.manage` |
+| `GET /evaluation-sets/{set_id}` | The set and its quality results by deployment (version, samples, pass rate, passed, errors, when, which run). Never the items | `lab.read` |
+| `PUT /evaluation-sets/{set_id}/items` | `{instructions?, items}`: a new version. Results of earlier versions no longer count for quality gates. `409` while a run is queued or running | `evaluations.manage` |
+| `DELETE /evaluation-sets/{set_id}/items` | Delete the items (the results stay). No new run until a new version is uploaded | `evaluations.manage` |
+| `POST /evaluation-sets/{set_id}/runs` | `{deployment_ids, confirm_billable: true, max_spend_usd}`. Each deployment must be served by one of the project's aliases, on the Lab list and priced, and the limit at least the estimated upper bound. One run per set at a time (`409`). Each finished deployment records a quality result (source `lab`) that quality gates read from the next request | `evaluations.manage` |
+| `GET /evaluation-sets/{set_id}/runs`, `GET /evaluation-runs/{run_id}` | Runs and their summary per deployment: passed, failed, errors, pass rate against the bar, cost | `lab.read` |
+| `GET /evaluation-runs/{run_id}/items` | Per item and deployment: outcome (`pass`, `fail`, `error`), error code, request id, duration, cost. Never the input or the answer | `lab.read` |
 
 **Health**
 
@@ -235,13 +282,16 @@ holding identifiers and versions and never secrets or content. Events:
 `alias.updated`, `alias.deleted`, `key.created`, `key.rotated`, `key.revoked`,
 `policy.published`, `policy.activated`, `policy.default_set`, `policy.shadow_set`,
 `policy.shadow_cleared`, `key.limits_updated`, `budget.created`, `budget.updated`,
-`budget.deleted` and `auth.locked`.
+`budget.deleted`, `auth.locked`, `lab.benchmark_requested`, `lab.playground_called`,
+`lab.evaluation_set_created`, `lab.evaluation_set_versioned`, `lab.evaluation_items_purged`,
+`lab.evaluation_run_requested` and `lab.quality_result_recorded`.
 
 ## Not in this phase
 
 Prometheus metrics (SPEC.md 16.1), rollups of the request records, exports, and alert
 notifications ([ADR 0029](../adr/0029-insights-routes-versus-the-spec.md));
-organization- and key-level budgets; evaluation and benchmark endpoints (Lab, Phase 6);
+organization- and key-level budgets; LLM-judged or human-reviewed evaluation, and
+scheduled benchmark runs (Lab);
 e-mail invitations, password reset, SSO and API tokens for automation. A script can sign
 in as an ordinary account and send the CSRF token, as above; there is no machine
 credential for this API yet.

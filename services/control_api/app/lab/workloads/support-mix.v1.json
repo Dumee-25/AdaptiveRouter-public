@@ -1,0 +1,113 @@
+{
+  "_note": "SYNTHETIC workload written to exercise Tenax routing. The texts are invented and are not anyone's traffic.",
+  "name": "support-mix",
+  "version": 1,
+  "synthetic": true,
+  "description": "A small mix of support tasks: ticket classification, thread summaries, short answers (streamed) and field extraction.",
+  "cases": [
+    {
+      "id": "classify-billing",
+      "task_class": "classify",
+      "count": 3,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "I was charged twice for my subscription this month."
+        }
+      ],
+      "expected": "billing",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "classify-account",
+      "task_class": "classify",
+      "count": 2,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "I cannot sign in since I changed my password."
+        }
+      ],
+      "expected": "account",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "classify-technical",
+      "task_class": "classify",
+      "count": 2,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "The export keeps failing with a timeout error."
+        }
+      ],
+      "expected": "technical",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "summarize-thread",
+      "task_class": "summarize",
+      "count": 2,
+      "max_tokens": 160,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Summarise the support thread in two sentences."
+        },
+        {
+          "role": "user",
+          "content": "Customer: Hello, I ordered the annual plan last week and the confirmation page showed an error, so I tried again. Now I see two pending transactions on my card statement. Agent: Thanks for reaching out. I can see one active plan on your account and a second authorisation that was never captured. Customer: Will the second one disappear on its own, or do I need to contact my bank? Agent: Uncaptured authorisations are released by the card issuer, usually within five to seven working days. If it is still there after that, reply to this thread and we will send a confirmation letter you can give to your bank. Customer: Understood. Can you also make sure the receipt goes to my work address? Agent: Done, future receipts will go to the address you gave. Anything else today? Customer: No, that is all, thank you."
+        }
+      ]
+    },
+    {
+      "id": "general-answer",
+      "task_class": "general",
+      "count": 3,
+      "max_tokens": 120,
+      "stream": true,
+      "messages": [
+        {
+          "role": "user",
+          "content": "In two sentences, what does a hard budget do in an API gateway?"
+        }
+      ]
+    },
+    {
+      "id": "extract-order",
+      "task_class": "extract",
+      "count": 2,
+      "max_tokens": 80,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Return a JSON object with the fields order_id and city."
+        },
+        {
+          "role": "user",
+          "content": "Order 48213 should be delivered to the Leeds office, not the London one."
+        }
+      ]
+    }
+  ]
+}

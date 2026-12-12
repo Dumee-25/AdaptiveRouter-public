@@ -14,6 +14,7 @@ from typing import Any
 
 from fastapi import FastAPI
 from sqlalchemy import Engine
+from tenax_security.lab_data import LabDataSealer, lab_sealer_from_config
 from tenax_security.vault import sealer_from_config
 
 from app.api import health
@@ -23,8 +24,10 @@ from app.api.v1 import (
     auth,
     budgets,
     deployments,
+    evaluations,
     insights,
     keys,
+    lab,
     organizations,
     policies,
     projects,
@@ -37,10 +40,11 @@ from app.db import create_db_engine
 from app.errors import register_exception_handlers
 from app.gateway_prober import GatewayProber
 from app.identity.passwords import PasswordService
+from app.lab.gateway import HttpLabGateway, LabGateway, UnconfiguredLabGateway
 from app.request_id import RequestIdMiddleware
 from app.settings import Settings
 
-API_VERSION = "0.3.0"
+API_VERSION = "0.4.0"
 
 
 def _utc_now() -> datetime:
@@ -78,12 +82,13 @@ def create_app(
     engine: Engine | None = None,
     clock: Callable[[], datetime] | None = None,
     prober: UpstreamProber | None = None,
+    lab_gateway: LabGateway | None = None,
 ) -> FastAPI:
     """Build the application.
 
     Settings and the engine are resolved at startup, not at import, so the
     OpenAPI document can be generated without a database URL. ``engine``,
-    ``clock`` and ``prober`` let tests supply their own.
+    ``clock``, ``prober`` and ``lab_gateway`` let tests supply their own.
     """
 
     @asynccontextmanager
@@ -121,11 +126,30 @@ def create_app(
                 resolved.gateway_internal_url, resolved.internal_api_token
             )
         app.state.prober = prober or gateway_prober or UnconfiguredProber()
+        # Tenax Lab: this process seals evaluation items and never opens them (ADR 0031).
+        # Without keys, Lab still works; only uploading evaluation items is refused.
+        lab_sealer: LabDataSealer | None = None
+        if resolved.lab_data_public_keys or resolved.dev_encryption_key:
+            lab_sealer = lab_sealer_from_config(
+                public_keys_json=resolved.lab_data_public_keys,
+                active_key_id=resolved.lab_data_active_key_id,
+                dev_secret=resolved.dev_encryption_key,
+                allow_dev_key=resolved.app_env == "development",
+            )
+        app.state.lab_sealer = lab_sealer
+        http_lab_gateway: HttpLabGateway | None = None
+        if lab_gateway is None and resolved.gateway_internal_url and resolved.internal_api_token:
+            http_lab_gateway = HttpLabGateway(
+                resolved.gateway_internal_url, resolved.internal_api_token
+            )
+        app.state.lab_gateway = lab_gateway or http_lab_gateway or UnconfiguredLabGateway()
         try:
             yield
         finally:
             if gateway_prober is not None:
                 gateway_prober.close()
+            if http_lab_gateway is not None:
+                http_lab_gateway.close()
             if engine is None:
                 db_engine.dispose()
 
@@ -157,6 +181,8 @@ def create_app(
     app.include_router(audit_events.router)
     app.include_router(insights.router)
     app.include_router(requests.router)
+    app.include_router(lab.router)
+    app.include_router(evaluations.router)
     return app
 
 

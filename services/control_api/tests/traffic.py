@@ -154,6 +154,7 @@ def add_request(
     streamed: bool = False,
     decided: Decided | None = None,
     record_decision: bool = True,
+    origin: str = "api",
 ) -> InferenceRequest:
     """One request and everything recorded about it, committed."""
     calls = [Call()] if calls is None else calls
@@ -171,6 +172,7 @@ def add_request(
         requested_model="tenax/auto",
         task_class=task_class,
         streamed=streamed,
+        origin=origin,
         status=status,
         error_code=error_code,
         attempt_count=len(sent),

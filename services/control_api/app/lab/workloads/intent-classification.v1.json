@@ -1,0 +1,237 @@
+{
+  "_note": "SYNTHETIC workload written to exercise Tenax quality gates. The tickets are invented and are not anyone's traffic.",
+  "name": "intent-classification",
+  "version": 1,
+  "synthetic": true,
+  "description": "Support ticket classification only, each case with its expected label, so a live run measures quality as well as cost and latency.",
+  "cases": [
+    {
+      "id": "refund-request",
+      "task_class": "classify",
+      "count": 1,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "Please refund the second payment, it was a mistake."
+        }
+      ],
+      "expected": "billing",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "invoice-copy",
+      "task_class": "classify",
+      "count": 1,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "Where can I download last month's invoice?"
+        }
+      ],
+      "expected": "billing",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "price-change",
+      "task_class": "classify",
+      "count": 1,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "Why did the price of my plan go up?"
+        }
+      ],
+      "expected": "billing",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "login-loop",
+      "task_class": "classify",
+      "count": 1,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "The login page keeps sending me back to the start."
+        }
+      ],
+      "expected": "account",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "username-change",
+      "task_class": "classify",
+      "count": 1,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "How do I change my username?"
+        }
+      ],
+      "expected": "account",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "email-update",
+      "task_class": "classify",
+      "count": 1,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "I need to update the email address on my profile."
+        }
+      ],
+      "expected": "account",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "app-crash",
+      "task_class": "classify",
+      "count": 1,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "The desktop app crashes when I open a large file."
+        }
+      ],
+      "expected": "technical",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "api-error",
+      "task_class": "classify",
+      "count": 1,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "Every call to the reporting API returns an error 500."
+        }
+      ],
+      "expected": "technical",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "install-fails",
+      "task_class": "classify",
+      "count": 1,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "The installer stops half way on my laptop."
+        }
+      ],
+      "expected": "technical",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "office-hours",
+      "task_class": "classify",
+      "count": 1,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "Are your offices open on public holidays?"
+        }
+      ],
+      "expected": "other",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "feedback",
+      "task_class": "classify",
+      "count": 1,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "Just wanted to say the new dashboard looks great."
+        }
+      ],
+      "expected": "other",
+      "scoring_method": "exact_match"
+    },
+    {
+      "id": "partnership",
+      "task_class": "classify",
+      "count": 1,
+      "max_tokens": 8,
+      "stream": false,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only."
+        },
+        {
+          "role": "user",
+          "content": "Who should I talk to about a partnership?"
+        }
+      ],
+      "expected": "other",
+      "scoring_method": "exact_match"
+    }
+  ]
+}

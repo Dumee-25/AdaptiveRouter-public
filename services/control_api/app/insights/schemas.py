@@ -11,6 +11,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+RequestOrigin = Literal["api", "lab"]
 RequestStatus = Literal[
     "in_progress", "succeeded", "failed", "rejected", "interrupted", "cancelled"
 ]
@@ -370,6 +371,10 @@ class RequestSummary(BaseModel):
     task_class: str
     requested_model: str
     streamed: bool
+    origin: RequestOrigin = Field(
+        description="api: an application's call; lab: a call Tenax Lab made (live benchmark, "
+        "evaluation run or playground)"
+    )
     status: RequestStatus
     error_code: str | None
     served_alias: str | None

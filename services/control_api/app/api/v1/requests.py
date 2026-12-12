@@ -22,6 +22,7 @@ from app.insights.schemas import (
     AttemptList,
     DecisionView,
     RequestList,
+    RequestOrigin,
     RequestStatus,
     RequestTrace,
     SortField,
@@ -74,6 +75,9 @@ def list_requests(
     has_fallback: Annotated[
         bool | None, Query(description="Only requests that did, or did not, fall back")
     ] = None,
+    origin: Annotated[
+        RequestOrigin | None, Query(description="api (applications) or lab (Tenax Lab)")
+    ] = None,
     sort: Annotated[SortField, Query(description="cost_usd needs spend.read")] = "started_at",
     order: Annotated[SortOrder, Query()] = "desc",
 ) -> RequestList:
@@ -89,6 +93,7 @@ def list_requests(
         policy=policy,
         request_id=request_id,
         has_fallback=has_fallback,
+        origin=origin,
     )
     return traces.list_requests(
         db,

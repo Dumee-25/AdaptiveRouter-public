@@ -42,6 +42,11 @@ TABLES = {
     "budget_accounts",
     "budget_periods",
     "budget_reservations",
+    "evaluation_items",
+    "evaluation_runs",
+    "evaluation_run_items",
+    "benchmark_runs",
+    "benchmark_results",
 }
 
 
@@ -65,7 +70,7 @@ def migrated_engine(sqlite_url: str) -> Engine:
 def test_there_is_exactly_one_head() -> None:
     script = ScriptDirectory.from_config(alembic_config())
 
-    assert script.get_heads() == ["0008"]
+    assert script.get_heads() == ["0009"]
 
 
 def test_upgrade_renders_offline_without_a_database() -> None:

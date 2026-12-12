@@ -1,5 +1,5 @@
 {
-  "_note": "SYNTHETIC development catalog. The mock-* rows describe fictional models with declared prices and latencies; 'local' carries an administrator's estimate of infrastructure cost. mock-anthropic is the mock upstream's Anthropic-style Messages endpoint, not Anthropic. Nothing here is a measurement of any real model.",
+  "_note": "SYNTHETIC development catalog. The mock-* rows describe fictional models with declared prices and latencies; 'local' carries an administrator's estimate of infrastructure cost. mock-anthropic is the mock upstream's Anthropic-style Messages endpoint, not Anthropic. Nothing here is a measurement of any real model. mock-labeler and mock-labeler-noisy are the mock upstream's deterministic keyword classifiers (the second wrong about a quarter of the time), there for Tenax Lab's evaluation runs.",
   "provider_accounts": [
     {
       "name": "mock-llm",
@@ -509,6 +509,66 @@
         "ms_per_output_token": "10"
       },
       "reliability_prior": 0.9
+    },
+    {
+      "name": "mock-labeler",
+      "provider_account": "mock-llm",
+      "model_id": "mock-labeler",
+      "region": "eu-west",
+      "region_verified": true,
+      "capabilities": {
+        "chat": true,
+        "streaming": true,
+        "stream_usage": true,
+        "system_messages": true,
+        "developer_role": false
+      },
+      "context_window": 8192,
+      "max_output_tokens": 256,
+      "rate_card": {
+        "source": "admin_declared",
+        "verified": false,
+        "currency": "USD",
+        "input_per_million": "0.40",
+        "output_per_million": "1.60"
+      },
+      "latency_prior": {
+        "source": "admin_declared",
+        "verified": false,
+        "ttfb_ms": 350,
+        "ms_per_output_token": "15"
+      },
+      "reliability_prior": 0.98
+    },
+    {
+      "name": "mock-labeler-noisy",
+      "provider_account": "mock-llm",
+      "model_id": "mock-labeler-noisy",
+      "region": "eu-west",
+      "region_verified": true,
+      "capabilities": {
+        "chat": true,
+        "streaming": true,
+        "stream_usage": true,
+        "system_messages": true,
+        "developer_role": false
+      },
+      "context_window": 8192,
+      "max_output_tokens": 256,
+      "rate_card": {
+        "source": "admin_declared",
+        "verified": false,
+        "currency": "USD",
+        "input_per_million": "0.08",
+        "output_per_million": "0.30"
+      },
+      "latency_prior": {
+        "source": "admin_declared",
+        "verified": false,
+        "ttfb_ms": 300,
+        "ms_per_output_token": "15"
+      },
+      "reliability_prior": 0.97
     }
   ]
 }

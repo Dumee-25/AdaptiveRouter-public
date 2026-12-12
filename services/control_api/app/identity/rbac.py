@@ -50,6 +50,14 @@ class Permission(StrEnum):
     INSIGHTS_READ = "insights.read"
     SPEND_READ = "spend.read"
     TRACES_READ = "traces.read"
+    # Phase 6: Tenax Lab. Reading benchmark reports and evaluation results; running
+    # simulations, replays and the playground; running billable live benchmarks; and
+    # managing evaluation sets and the runs whose results change what a quality gate
+    # admits (ADR 0030, 0031).
+    LAB_READ = "lab.read"
+    LAB_RUN = "lab.run"
+    LAB_RUN_LIVE = "lab.run_live"
+    EVALUATIONS_MANAGE = "evaluations.manage"
 
 
 _P = Permission
@@ -61,7 +69,8 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
     Role.ADMIN: frozenset(Permission) - {_P.ORG_MANAGE},
     # Reads, creates scoped keys and tries policies; cannot change providers,
     # publish policies, revoke keys, or change budgets and limits ("cannot loosen
-    # security policy").
+    # security policy"). In Lab: simulations, replays and the playground, but not
+    # billable benchmarks or the evaluation results that quality gates act on.
     Role.ENGINEER: frozenset(
         {
             _P.ORG_READ,
@@ -77,6 +86,8 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
             _P.INSIGHTS_READ,
             _P.SPEND_READ,
             _P.TRACES_READ,
+            _P.LAB_READ,
+            _P.LAB_RUN,
         }
     ),
     # Reads spend, performance and traces, so budgets too; changes nothing. Without
@@ -92,6 +103,7 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
             _P.INSIGHTS_READ,
             _P.SPEND_READ,
             _P.TRACES_READ,
+            _P.LAB_READ,
         }
     ),
     # Non-sensitive dashboards only: traffic, latency and errors, not spend or traces.
