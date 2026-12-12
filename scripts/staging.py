@@ -322,9 +322,14 @@ def check() -> bool:
 
     def private_paths_stay_private() -> None:
         client: Client = world["client"]
-        for path in ("/metrics", "/internal/v1/probe", "/docs", "/openapi.json"):
+        for path in ("/metrics", "/internal/v1/probe", "/docs", "/redoc"):
             status, _, _ = client.call("GET", f"{GATEWAY}{path}")
             expect(status == 404, (path, status))
+        # The machine-readable contract is public on purpose; it lists no private route.
+        status, _, document = client.call("GET", f"{GATEWAY}/openapi.json")
+        expect(status == 200, ("/openapi.json", status))
+        paths = set(json.loads(document)["paths"])
+        expect(paths and not any(p.startswith(("/internal", "/metrics")) for p in paths), paths)
         result = compose("exec", "-T", "redis", "redis-cli", "ping", capture=True, check=False)
         expect("NOAUTH" in (result.stdout + result.stderr), "Redis answered without a password")
 

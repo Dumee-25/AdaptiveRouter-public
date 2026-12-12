@@ -51,9 +51,22 @@ POLICY: dict[str, Any] = {
 }
 
 
+class _PrivateNetworkPolicy(http.cookiejar.DefaultCookiePolicy):
+    """Send the session cookie over the private network's plain HTTP.
+
+    The cookie is `Secure` because browsers reach the console over HTTPS; this script
+    talks to the control API from inside its own container, where there is no TLS.
+    """
+
+    def return_ok_secure(
+        self, cookie: http.cookiejar.Cookie, request: urllib.request.Request
+    ) -> bool:
+        return True
+
+
 class Api:
     def __init__(self) -> None:
-        jar = http.cookiejar.CookieJar()
+        jar = http.cookiejar.CookieJar(policy=_PrivateNetworkPolicy())
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
         self.csrf: str | None = None
 
@@ -110,6 +123,8 @@ def main() -> None:
             "capabilities": {"chat": True, "streaming": True, "system_messages": True},
             "region": "local",
             "rate_card": {"input_per_million": "0.10", "output_per_million": "0.40"},
+            # The policy has a deadline, so routing needs a declared latency.
+            "latency_prior": {"ttfb_ms": 200, "ms_per_output_token": "5"},
         },
     )
     project_path = f"/projects/{project['id']}"
@@ -118,7 +133,10 @@ def main() -> None:
         f"{project_path}/aliases/mock-fast",
         {"deployments": [{"deployment_id": deployment["id"]}]},
     )
-    api.call("POST", f"{project_path}/policies", {"document": POLICY, "activate": True})
+    # Publishing adds an inactive version; activating it is the step that serves.
+    published = api.call("POST", f"{project_path}/policies", {"document": POLICY})
+    version = published["version"]
+    api.call("POST", f"{project_path}/policies/{POLICY['name']}/versions/{version}/activate")
     api.call("PUT", f"{project_path}/default-policy", {"policy": "staging"})
     key = api.call("POST", f"{project_path}/keys", {"name": "staging-check"})
     print(

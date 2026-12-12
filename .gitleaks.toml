@@ -1,16 +1,36 @@
 # Secret scanning for `tasks.py scan` and CI (SPEC.md 13.5). The default rules apply;
 # the allow-list below names only the development placeholders that are published on
 # purpose (AGENTS.md) and fixed test values. Add to it only a value that is not a
-# secret anywhere, never a path that could hide one.
+# secret anywhere, spelled out in full: never a pattern a real key could match, and never
+# a path that could hide one.
 title = "Tenax"
 
 [extend]
 useDefault = true
 
 [[allowlists]]
-description = "Published development placeholders and fixed test values"
+description = "Published development placeholders"
 regexes = [
   '''tx_test_dev_only_key_for_local_use_0+''',
   '''tenax-dev-only-[a-z-]+''',
   '''dev-mock-provider-key[a-z-]*-not-a-secret''',
+  # SHA-256 of the development key above (packages/tenax_security/tests).
+  '''9c331f93a3dc902a007ccc0a2e0f35a646dc1f68b896b3c59c0e79fe3348dcde''',
+]
+
+[[allowlists]]
+description = "Fixed fake credentials that tests use to prove a secret is never echoed"
+regexes = [
+  '''sk-live-SENTINEL-0123456789''',
+  '''sk-test-1234567890abcdef''',
+  '''sk-test-0123456789abcdef-WXYZ''',
+  '''sk-globex-0123456789abcdef-ZZZZ''',
+  '''sk-live-abc123''',
+]
+
+[[allowlists]]
+description = "Identifiers that only look random"
+regexes = [
+  # The name of the token-estimate method (adaptive_router, Lab reports).
+  '''chars_div_4_heuristic''',
 ]
