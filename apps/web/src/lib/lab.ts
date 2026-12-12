@@ -112,6 +112,27 @@ export interface PolicySummary {
   served: Record<string, number>;
   measurement: Record<string, number>;
   errors: Record<string, number>;
+  // Each repetition and the spread between them; null for one repetition.
+  repetitions?: RepetitionSpread | null;
+}
+
+export interface Range {
+  min: string;
+  max: string;
+}
+
+export interface RepetitionSpread {
+  runs: {
+    repetition: number;
+    samples: number;
+    success_rate: string | null;
+    latency_ms: Distribution;
+  }[];
+  spread: {
+    success_rate: Range | null;
+    p50_ms: Range | null;
+    p95_ms: Range | null;
+  };
 }
 
 export interface ReportPolicy {

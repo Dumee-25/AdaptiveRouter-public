@@ -100,6 +100,47 @@ def _distribution(values: list[int]) -> dict[str, Any]:
     }
 
 
+def _spread(values: Sequence[Any]) -> dict[str, Any] | None:
+    present = [value for value in values if value is not None]
+    if not present:
+        return None
+    return {"min": str(min(present)), "max": str(max(present))}
+
+
+def repetitions_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """Each repetition on its own, and the spread between them (SPEC.md 15.2: median, p95
+    and variability over repeated runs). None for a run of one repetition."""
+    groups: dict[int, list[Mapping[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault(int(row.get("repetition", 1)), []).append(row)
+    if len(groups) < 2:
+        return None
+    runs: list[dict[str, Any]] = []
+    for repetition in sorted(groups):
+        part = groups[repetition]
+        unknown = sum(1 for row in part if row["outcome"] == "unknown")
+        succeeded = [row for row in part if row["outcome"] == "succeeded"]
+        latencies = [int(r["latency_ms"]) for r in succeeded if r.get("latency_ms") is not None]
+        runs.append(
+            {
+                "repetition": repetition,
+                "samples": len(part),
+                "success_rate": _rate(len(succeeded), len(part) - unknown),
+                "latency_ms": _distribution(latencies),
+            }
+        )
+    return {
+        "runs": runs,
+        "spread": {
+            "success_rate": _spread(
+                [None if r["success_rate"] is None else Decimal(r["success_rate"]) for r in runs]
+            ),
+            "p50_ms": _spread([r["latency_ms"]["p50"] for r in runs]),
+            "p95_ms": _spread([r["latency_ms"]["p95"] for r in runs]),
+        },
+    }
+
+
 def policy_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     outcomes = Counter(str(row["outcome"]) for row in rows)
     known = len(rows) - outcomes["unknown"]
@@ -163,6 +204,7 @@ def policy_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             sorted(Counter(str(r["served_alias"]) for r in rows if r["served_alias"]).items())
         ),
         "measurement": dict(sorted(Counter(str(row["measurement"]) for row in rows).items())),
+        "repetitions": repetitions_summary(rows),
         "errors": dict(
             sorted(Counter(str(row["error_code"]) for row in rows if row["error_code"]).items())
         ),

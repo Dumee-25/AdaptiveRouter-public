@@ -417,35 +417,50 @@ class LiveCall:
     bound_usd: Decimal
 
 
+def interleaved(
+    policies: Sequence[tuple[str, PolicyDocument]], samples: Sequence[Sample], seed: int
+) -> Iterator[tuple[Sample, str, PolicyDocument]]:
+    """The order a live run calls in: sample by sample, every policy's call for one sample
+    before the next sample, the policies in an order drawn from the seed for each sample.
+
+    Provider conditions drift while a run goes on (SPEC.md 15.2); running one policy's
+    samples and then the next's would let that drift pass for a difference between them.
+    """
+    for sample in samples:
+        order = sorted(policies, key=lambda item: _unit(seed, "order", sample.index, item[0]))
+        for key, policy in order:
+            yield sample, key, policy
+
+
 def live_plan(
     snapshot: RoutingSnapshotDocument,
     policies: Sequence[tuple[str, PolicyDocument]],
     samples: Sequence[Sample],
     allowed_deployments: frozenset[str],
+    seed: int,
 ) -> Iterator[LiveCall]:
-    """Every call a live run would make, decided now from the stored snapshot. The
-    creation check and the run use this same plan, so the bound checked up front is
-    the bound the run is held to."""
+    """Every call a live run would make, decided now from the stored snapshot, in the
+    order it makes them (``interleaved``). The creation check and the run use this same
+    plan, so the bound checked up front is the bound the run is held to."""
     candidates = candidates_for(snapshot, allowed_deployments)
-    for key, policy in policies:
+    for sample, key, policy in interleaved(policies, samples, seed):
         attempts = policy.reliability.max_total_attempts
-        for sample in samples:
-            decision = decide_sample(snapshot, policy, sample, candidates)
-            if isinstance(decision, str) or decision.selected is None:
-                yield LiveCall(sample, key, decision, (), Decimal(0))
+        decision = decide_sample(snapshot, policy, sample, candidates)
+        if isinstance(decision, str) or decision.selected is None:
+            yield LiveCall(sample, key, decision, (), Decimal(0))
+            continue
+        width = attempts if policy.reliability.fallback_before_first_byte else 1
+        targets: list[tuple[str, str]] = []
+        dearest = Decimal(0)
+        for alias in decision.ranking[: min(width, MAX_TARGETS)]:
+            entry = snapshot.deployment(alias)
+            evaluation = decision.candidate(alias)
+            if entry is None or entry.deployment_id is None:
                 continue
-            width = attempts if policy.reliability.fallback_before_first_byte else 1
-            targets: list[tuple[str, str]] = []
-            dearest = Decimal(0)
-            for alias in decision.ranking[: min(width, MAX_TARGETS)]:
-                entry = snapshot.deployment(alias)
-                evaluation = decision.candidate(alias)
-                if entry is None or entry.deployment_id is None:
-                    continue
-                targets.append((alias, entry.deployment_id))
-                if evaluation is not None and evaluation.reservation_cost_usd is not None:
-                    dearest = max(dearest, evaluation.reservation_cost_usd)
-            yield LiveCall(sample, key, decision, tuple(targets), dearest * attempts)
+            targets.append((alias, entry.deployment_id))
+            if evaluation is not None and evaluation.reservation_cost_usd is not None:
+                dearest = max(dearest, evaluation.reservation_cost_usd)
+        yield LiveCall(sample, key, decision, tuple(targets), dearest * attempts)
 
 
 def live_row(call: LiveCall, answer: Any, quality_pass: bool | None) -> dict[str, Any]:

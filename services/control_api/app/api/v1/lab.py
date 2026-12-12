@@ -404,11 +404,12 @@ def _live_bound(
     compared: list[Compared],
     samples: list[Sample],
     allowed: frozenset[str],
+    seed: int,
 ) -> tuple[Decimal, int]:
     total = Decimal(0)
     calls = 0
     policies = [(item.key, item.parsed()) for item in compared]
-    for call in live_plan(snapshot, policies, samples, allowed):
+    for call in live_plan(snapshot, policies, samples, allowed, seed):
         if call.targets:
             calls += 1
             total += call.bound_usd
@@ -512,12 +513,13 @@ def create_benchmark(
     if len(samples) * len(compared) > MAX_RESULT_ROWS:
         raise _invalid(f"repetitions: a run holds at most {MAX_RESULT_ROWS} results")
 
+    seed = body.seed if body.seed is not None else secrets.randbelow(2**31)
     answer, snapshot = _snapshot(gateway, project, task_classes)
     allowed = frozenset(str(item) for item in answer.live_allowed)
     if body.kind == "live":
         if not allowed:
             raise _invalid("kind: no deployment of this project is on the operator's Lab list")
-        bound, calls = _live_bound(snapshot, compared, samples, allowed)
+        bound, calls = _live_bound(snapshot, compared, samples, allowed, seed)
         if calls > MAX_LIVE_CALLS:
             raise _invalid(f"repetitions: a live run makes at most {MAX_LIVE_CALLS} calls")
         if max_spend is not None and bound > max_spend:
@@ -525,7 +527,6 @@ def create_benchmark(
                 f"max_spend_usd: below this run's estimated upper bound of {money(bound)} USD"
             )
 
-    seed = body.seed if body.seed is not None else secrets.randbelow(2**31)
     frozen: dict[str, Any] = {
         "document": snapshot.model_dump(mode="json"),
         "live_allowed_deployment_ids": sorted(allowed),

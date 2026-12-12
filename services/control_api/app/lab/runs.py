@@ -292,7 +292,7 @@ def _execute_live(
     by_key = {item.key: item for item in compared}
     limit = Decimal(run.max_spend_usd or 0)
     rows: list[dict[str, Any]] = []
-    for call in live_plan(snapshot, policies, samples, allowed):
+    for call in live_plan(snapshot, policies, samples, allowed, int(run.seed)):
         if not call.targets:
             row = rejected(call.sample, call.key, call.decision, "estimated")
         else:

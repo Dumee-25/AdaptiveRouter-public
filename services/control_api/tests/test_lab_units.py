@@ -253,11 +253,30 @@ def test_a_live_plan_only_reaches_allowed_deployments_and_bounds_each_call() -> 
     snap = snapshot()
     cheap_id = snap.deployments[0].deployment_id
     assert cheap_id is not None
-    calls = list(live_plan(snap, policies(), samples(1), frozenset({cheap_id})))
+    calls = list(live_plan(snap, policies(), samples(1), frozenset({cheap_id}), 7))
     assert calls
     for call in calls:
         assert [alias for alias, _ in call.targets] == ["cheap"]
         assert call.bound_usd > 0
+
+
+def test_a_live_plan_interleaves_policies_sample_by_sample_in_a_seeded_order() -> None:
+    snap = snapshot()
+    allowed = frozenset(d.deployment_id for d in snap.deployments if d.deployment_id)
+    compared = policies()
+    work = samples(2)
+
+    def order(seed: int) -> list[tuple[int, str]]:
+        return [(c.sample.index, c.key) for c in live_plan(snap, compared, work, allowed, seed)]
+
+    first = order(7)
+    # every policy's call for one sample comes before the next sample's
+    assert [index for index, _ in first] == sorted(index for index, _ in first)
+    assert len(first) == len(work) * len(compared)
+    # the order within a sample comes from the seed, and the same seed repeats it
+    assert order(7) == first
+    orders = {tuple(order(seed)) for seed in range(12)}
+    assert len(orders) > 1
 
 
 # --- reports --------------------------------------------------------------------------------
@@ -327,6 +346,41 @@ def test_a_summary_splits_spend_and_counts_refusals_against_a_policy() -> None:
     assert summary["fallback_rate"] == "0.5000"
     assert summary["quality"] == {"samples": 2, "passed": 1, "pass_rate": "0.5000"}
     assert summary["errors"] == {"NOT_ELIGIBLE": 1}
+    assert summary["repetitions"] is None  # one repetition: nothing to spread
+
+
+def test_a_summary_reports_each_repetition_and_the_spread_between_them() -> None:
+    def row(repetition: int, outcome: str, latency: int | None) -> dict[str, Any]:
+        return {
+            "repetition": repetition,
+            "outcome": outcome,
+            "cost_usd": None,
+            "cost_uncertain": False,
+            "latency_ms": latency,
+            "ttfb_ms": None,
+            "attempts": 1,
+            "fallback": False,
+            "selected_alias": "a",
+            "served_alias": "a",
+            "measurement": "simulated",
+            "error_code": None,
+            "quality_pass": None,
+        }
+
+    rows = [
+        row(1, "succeeded", 10),
+        row(1, "succeeded", 20),
+        row(2, "succeeded", 40),
+        row(2, "failed", None),
+    ]
+    spread = policy_summary(rows)["repetitions"]
+    assert [r["latency_ms"]["p50"] for r in spread["runs"]] == [10, 40]
+    assert [r["success_rate"] for r in spread["runs"]] == ["1.0000", "0.5000"]
+    assert spread["spread"] == {
+        "success_rate": {"min": "0.5000", "max": "1.0000"},
+        "p50_ms": {"min": "10", "max": "40"},
+        "p95_ms": {"min": "20", "max": "40"},
+    }
 
 
 def test_a_report_records_its_inputs_and_labels() -> None:

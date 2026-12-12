@@ -68,7 +68,8 @@ function SummaryTable({
       <table className="data">
         <caption>
           Per policy ({label}). Success rate counts refusals (no eligible
-          deployment) against a policy; unknown outcomes are left out.
+          deployment) against a policy; unknown outcomes are left out. With more
+          than one repetition, the range is the lowest and highest repetition.
         </caption>
         <thead>
           <tr>
@@ -118,12 +119,28 @@ function SummaryTable({
                   {s.samples}
                   <span className="row-sub">{counts(s.outcomes)}</span>
                 </td>
-                <td className="num">{ratePercent(s.success_rate)}</td>
+                <td className="num">
+                  {ratePercent(s.success_rate)}
+                  {s.repetitions?.spread.success_rate ? (
+                    <span className="row-sub">
+                      range {ratePercent(s.repetitions.spread.success_rate.min)}
+                      –{ratePercent(s.repetitions.spread.success_rate.max)}
+                    </span>
+                  ) : null}
+                </td>
                 <td className="num">
                   {s.latency_ms.samples === 0
                     ? "no data"
                     : `${formatDuration(s.latency_ms.p50)} / ${formatDuration(s.latency_ms.p95)}`}
                   <span className="row-sub">n={s.latency_ms.samples}</span>
+                  {s.repetitions?.spread.p50_ms ? (
+                    <span className="row-sub">
+                      p50 range{" "}
+                      {formatDuration(Number(s.repetitions.spread.p50_ms.min))}–
+                      {formatDuration(Number(s.repetitions.spread.p50_ms.max))}{" "}
+                      over {s.repetitions.runs.length} repetitions
+                    </span>
+                  ) : null}
                 </td>
                 <td className="num">
                   {s.ttfb_ms.samples === 0

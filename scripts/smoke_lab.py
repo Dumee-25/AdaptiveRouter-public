@@ -269,6 +269,22 @@ def lab_checks(ctx: Context, people: ConnectWorld, register: Register) -> None:
             cost = summary["cost"]
             expect(Decimal(cost["calculated_usd"]) == Decimal(calculated), (key, cost, calculated))
             expect(Decimal(cost["upper_bound_usd"]) == Decimal(upper), (key, cost, upper))
+        # each repetition on its own, as SPEC.md 15.2 asks (variability over repeated runs)
+        per_repetition = ctx.sql(
+            "SELECT policy_key || ' ' || repetition || ' ' "
+            "|| coalesce((percentile_disc(0.5) WITHIN GROUP (ORDER BY latency_ms) "
+            "   FILTER (WHERE outcome = 'succeeded' AND latency_ms IS NOT NULL))::text, '-') "
+            "FROM benchmark_results WHERE run_id = :'rid' "
+            "GROUP BY policy_key, repetition ORDER BY policy_key, repetition",
+            rid=run["id"],
+        ).splitlines()
+        expect(len(per_repetition) == 2 * len(by_key), per_repetition)
+        for line in per_repetition:
+            key, repetition, p50 = line.split()
+            spread = by_key[key]["repetitions"]
+            expect(spread is not None and len(spread["runs"]) == 2, (key, spread))
+            listed = {r["repetition"]: r for r in spread["runs"]}[int(repetition)]
+            expect(str(listed["latency_ms"]["p50"] or "-") == p50, (key, repetition, listed, p50))
         expect(measurements(run["id"]) == {"simulated"}, measurements(run["id"]))
         linked = ctx.sql(
             "SELECT count(*) FROM benchmark_results "
