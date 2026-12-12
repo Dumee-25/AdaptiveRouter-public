@@ -92,6 +92,15 @@ class Settings(BaseSettings):
     # A bearer token shared with the gateway; long and random, never shown to a browser.
     internal_api_token: str | None = Field(default=None, min_length=32)
 
+    # --- retention (python -m app.retention, ADR 0039) ----------------------------------------
+    # Request traces (the ledger, decisions, attempts, usage, cost) older than this are
+    # deleted. At least 35 days, so a month's budget period can be rebuilt from its rows.
+    retention_trace_days: int = Field(default=90, ge=35)
+    # Ended sessions, this long after they ended.
+    retention_session_days: int = Field(default=30, ge=1)
+    # Audit events: kept for ever unless set (then at least a year).
+    retention_audit_days: int | None = Field(default=None, ge=365)
+
     # --- the migrate job (python -m app.db_roles) ------------------------------------------
     # The gateway's database role (tenax_gateway, migration 0010) gets this password, so
     # the gateway connects with only the grants it needs (ADR 0032). Unset: the role
