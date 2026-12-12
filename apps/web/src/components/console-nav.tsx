@@ -178,6 +178,8 @@ export async function ConsoleNav() {
           </button>
         </form>
         <p className="nav-links">
+          <Link href="/console/account">Your account</Link>
+          {" · "}
           <Link href="/">Service status</Link>
         </p>
       </div>

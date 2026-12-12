@@ -1,6 +1,7 @@
 import { ApiError, rawRequest, parseApiError } from "@/lib/api-client";
 import { refuseCrossSite, seeOther, signIn } from "@/lib/auth-flow";
 import { signUpReason } from "@/lib/auth-messages";
+import { clientAddressHeader } from "@/lib/client-address";
 import { controlApiConfig } from "@/lib/config";
 import { isSameOrigin } from "@/lib/origin";
 
@@ -16,11 +17,13 @@ export async function POST(request: Request) {
   const back = (reason: string) => seeOther(`/signup?error=${reason}`);
   if (email === "" || password === "") return back("invalid");
 
+  const relayed = clientAddressHeader(request.headers);
   let created: Response;
   try {
     created = await rawRequest(controlApiConfig(), "/api/v1/auth/signup", {
       method: "POST",
       body: { email, password, display_name: name === "" ? null : name },
+      headers: relayed,
     });
   } catch (error) {
     if (error instanceof ApiError)
@@ -32,7 +35,7 @@ export async function POST(request: Request) {
     return back(signUpReason(error.code, error.status));
   }
 
-  const result = await signIn(email, password);
+  const result = await signIn(email, password, relayed);
   // The account exists; if signing in then fails, the person can do it by hand.
   if (!result.ok) return seeOther("/login");
   return seeOther("/console", result.cookie);

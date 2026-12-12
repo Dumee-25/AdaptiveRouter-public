@@ -756,6 +756,15 @@ export interface OverviewOut {
   window: InsightsWindow;
 }
 
+export interface PasswordChangeOut {
+  other_sessions_revoked: number;
+}
+
+export interface PasswordChangeRequest {
+  current_password: string;
+  new_password: string;
+}
+
 export interface PeriodStatus {
   alert_reached: boolean;
   exhausted: boolean;

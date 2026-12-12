@@ -1,5 +1,6 @@
 import { refuseCrossSite, seeOther, signIn } from "@/lib/auth-flow";
 import { signInReason } from "@/lib/auth-messages";
+import { clientAddressHeader } from "@/lib/client-address";
 import { isSameOrigin } from "@/lib/origin";
 import { safeNextPath } from "@/lib/safe-redirect";
 
@@ -16,7 +17,11 @@ export async function POST(request: Request) {
     seeOther(`/login?error=${reason}&next=${encodeURIComponent(next)}`);
 
   if (email === "" || password === "") return back("invalid");
-  const result = await signIn(email, password);
+  const result = await signIn(
+    email,
+    password,
+    clientAddressHeader(request.headers),
+  );
   if (!result.ok) return back(signInReason(result.error.code));
   return seeOther(next, result.cookie);
 }

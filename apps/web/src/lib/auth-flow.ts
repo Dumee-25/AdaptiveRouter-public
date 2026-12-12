@@ -25,12 +25,17 @@ const DEFAULT_SESSION_SECONDS = 12 * 60 * 60;
 export type SignIn =
   { ok: true; cookie: SessionCookie } | { ok: false; error: ApiError };
 
-export async function signIn(email: string, password: string): Promise<SignIn> {
+export async function signIn(
+  email: string,
+  password: string,
+  relayed: Record<string, string> = {},
+): Promise<SignIn> {
   let response: Response;
   try {
     response = await rawRequest(controlApiConfig(), "/api/v1/auth/login", {
       method: "POST",
       body: { email, password },
+      headers: relayed,
     });
   } catch (error) {
     if (error instanceof ApiError) return { ok: false, error };

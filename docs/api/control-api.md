@@ -1,4 +1,4 @@
-# Control API (Phase 6)
+# Control API (Phase 7)
 
 The management plane: sign-in, organizations and their members, projects, provider
 accounts, deployments, model aliases, virtual keys, routing policies, budgets, the audit
@@ -45,10 +45,27 @@ curl -s -b jar.txt http://127.0.0.1:18081/api/v1/projects/$PROJECT/keys \
 
 | Endpoint | Notes |
 |---|---|
-| `POST /api/v1/auth/signup` | `{email, password, display_name?}`. `403` unless sign-up is enabled (`SIGNUP_ENABLED`; on by default in development only). Passwords are at least 12 characters |
-| `POST /api/v1/auth/login` | `401` for any wrong e-mail, wrong password or disabled account (the same answer, in the same time). `429` with `Retry-After` for a locked account |
+| `POST /api/v1/auth/signup` | `{email, password, display_name?}`. `403` unless sign-up is enabled (`SIGNUP_ENABLED`; on by default in development only). Passwords are at least 12 characters. `429` with `Retry-After` after `SIGNUP_IP_MAX_ATTEMPTS` (10) sign-ups from one client address in `SIGNUP_IP_WINDOW_SECONDS` (an hour) |
+| `POST /api/v1/auth/login` | `401` for any wrong e-mail, wrong password or disabled account (the same answer, in the same time). `429` with `Retry-After` for a locked account (10 failures in a row lock it for 15 minutes), or after `LOGIN_IP_MAX_ATTEMPTS` (30) failures from one client address in `LOGIN_IP_WINDOW_SECONDS` (5 minutes), whatever the accounts |
+| `POST /api/v1/auth/password` | `{current_password, new_password}`. Changes your password and ends every **other** session of yours (`{other_sessions_revoked}`). A wrong current password is `403` and counts as a failed sign-in, so guessing it locks the account and ends all its sessions. Audited as `auth.password_changed` |
 | `POST /api/v1/auth/logout` | Revokes the session (`204`) |
 | `GET /api/v1/me` | The user, a fresh `csrf_token`, and each membership with its role and its `permissions` |
+
+A session ends at its expiry (`SESSION_TTL_SECONDS`, 12 hours) or after
+`SESSION_IDLE_SECONDS` (2 hours) without a request, whichever comes first.
+
+**Whose address?** The control API only ever sees the console's web server, which relays
+the browser's address in `x-tenax-client-ip`. The API believes that header only when
+`TRUST_CLIENT_IP_HEADER=true`, which is safe only where nothing but the web server can
+reach the API; otherwise it uses the connection's peer. IPv6 clients count per `/64`. The
+address is stored only as a SHA-256, and only for the length of its window
+([ADR 0036](../adr/0036-account-security-without-an-e-mail-channel.md)).
+
+**No e-mail, so no reset link.** Tenax sends no e-mail: there are no invitations, password
+reset links or address verification. An operator with database access does those
+things with `python -m app.admin_cli` (`create-user`, `add-member`, `reset-password`,
+`disable`, `enable`, `unlock`, `revoke-sessions`, `list-users`; see
+[the accounts runbook](../operations/runbooks.md#an-account-is-locked-lost-or-compromised)).
 
 ## Conventions
 
@@ -282,16 +299,20 @@ holding identifiers and versions and never secrets or content. Events:
 `alias.updated`, `alias.deleted`, `key.created`, `key.rotated`, `key.revoked`,
 `policy.published`, `policy.activated`, `policy.default_set`, `policy.shadow_set`,
 `policy.shadow_cleared`, `key.limits_updated`, `budget.created`, `budget.updated`,
-`budget.deleted`, `auth.locked`, `lab.benchmark_requested`, `lab.playground_called`,
+`budget.deleted`, `auth.locked`, `auth.password_changed`, `lab.benchmark_requested`, `lab.playground_called`,
 `lab.evaluation_set_created`, `lab.evaluation_set_versioned`, `lab.evaluation_items_purged`,
-`lab.evaluation_run_requested` and `lab.quality_result_recorded`.
+`lab.evaluation_run_requested` and `lab.quality_result_recorded`. The operator's account
+CLI records `auth.password_reset`, `auth.unlocked`, `auth.sessions_revoked`,
+`user.disabled`, `user.enabled` and `member.added` with the actor `cli:<operator>`.
 
 ## Not in this phase
 
-Prometheus metrics (SPEC.md 16.1), rollups of the request records, exports, and alert
-notifications ([ADR 0029](../adr/0029-insights-routes-versus-the-spec.md));
+Rollups of the request records, exports, and alert notifications
+([ADR 0029](../adr/0029-insights-routes-versus-the-spec.md); the gateway's Prometheus
+metrics are in [the gateway reference](gateway.md#metrics));
 organization- and key-level budgets; LLM-judged or human-reviewed evaluation, and
 scheduled benchmark runs (Lab);
-e-mail invitations, password reset, SSO and API tokens for automation. A script can sign
+e-mail invitations and password reset links (an operator does both with the account CLI),
+SSO, multi-factor authentication and API tokens for automation. A script can sign
 in as an ordinary account and send the CSRF token, as above; there is no machine
 credential for this API yet.

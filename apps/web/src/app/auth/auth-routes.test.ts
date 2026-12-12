@@ -336,3 +336,67 @@ describe("POST /auth/signup", () => {
     expect(response.headers.get("set-cookie")).toBeNull();
   });
 });
+
+describe("the browser's address", () => {
+  const headerSent = (index: number) =>
+    (sent[index]!.init.headers as Record<string, string>)["x-tenax-client-ip"];
+
+  it("is relayed to the control API on sign-in, from the closest proxy's entry", async () => {
+    respond = () => session();
+
+    await signIn(
+      post(
+        "/auth/login",
+        { email: "a@b.example", password: "pw" },
+        { "x-forwarded-for": "10.9.9.9, 203.0.113.7" },
+      ),
+    );
+
+    expect(headerSent(0)).toBe("203.0.113.7");
+  });
+
+  it("is relayed on both calls a sign-up makes", async () => {
+    respond = ({ url }) =>
+      url.endsWith("/auth/signup")
+        ? new Response(JSON.stringify({ id: "u" }), { status: 201 })
+        : session();
+
+    await signUp(
+      post(
+        "/auth/signup",
+        { email: "n@b.example", password: "a long enough passphrase" },
+        { "x-forwarded-for": "2001:db8::5" },
+      ),
+    );
+
+    expect(sent).toHaveLength(2);
+    expect(headerSent(0)).toBe("2001:db8::5");
+    expect(headerSent(1)).toBe("2001:db8::5");
+  });
+
+  it("is left out when it is missing or is not an address", async () => {
+    respond = () => apiError(401, "UNAUTHORIZED");
+
+    await signIn(post("/auth/login", { email: "a@b.example", password: "pw" }));
+    await signIn(
+      post(
+        "/auth/login",
+        { email: "a@b.example", password: "pw" },
+        { "x-forwarded-for": "203.0.113.1, not-an-address; x=1" },
+      ),
+    );
+
+    expect(headerSent(0)).toBeUndefined();
+    expect(headerSent(1)).toBeUndefined();
+  });
+
+  it("says a per-address limit plainly", async () => {
+    respond = () => apiError(429, "RATE_LIMITED");
+
+    const response = await signIn(
+      post("/auth/login", { email: "a@b.example", password: "pw" }),
+    );
+
+    expect(response.headers.get("location")).toContain("error=locked");
+  });
+});

@@ -4655,6 +4655,40 @@
         "title": "OverviewOut",
         "type": "object"
       },
+      "PasswordChangeOut": {
+        "properties": {
+          "other_sessions_revoked": {
+            "title": "Other Sessions Revoked",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "other_sessions_revoked"
+        ],
+        "title": "PasswordChangeOut",
+        "type": "object"
+      },
+      "PasswordChangeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "current_password": {
+            "maxLength": 256,
+            "title": "Current Password",
+            "type": "string"
+          },
+          "new_password": {
+            "maxLength": 256,
+            "title": "New Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "title": "PasswordChangeRequest",
+        "type": "object"
+      },
       "PeriodStatus": {
         "properties": {
           "alert_reached": {
@@ -7833,7 +7867,7 @@
                 }
               }
             },
-            "description": "Too many failed attempts; try later"
+            "description": "Too many failed attempts for this account or from this address; try after `Retry-After` seconds"
           }
         },
         "summary": "Sign in",
@@ -7891,6 +7925,78 @@
           }
         },
         "summary": "Sign out",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/password": {
+      "post": {
+        "description": "Needs the current password. Every other session of yours ends; this one stays. Recorded in the audit log of each of your organizations.",
+        "operationId": "change_password_api_v1_auth_password_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordChangeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The new password is too short"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "Change your password",
         "tags": [
           "auth"
         ]

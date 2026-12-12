@@ -14,7 +14,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.models import User, UserSession
@@ -62,10 +62,18 @@ def create_session(
     return token, row
 
 
-def resolve_session(db: Session, token: str, *, now: datetime) -> tuple[UserSession, User] | None:
-    """The live session and its (active) user for a cookie value, or None."""
+def resolve_session(
+    db: Session, token: str, *, now: datetime, idle_seconds: int | None = None
+) -> tuple[UserSession, User] | None:
+    """The live session and its (active) user for a cookie value, or None.
+
+    A session unused for ``idle_seconds`` has ended (its ``last_seen_at`` is kept to the
+    minute, which is the precision of the idle timeout).
+    """
     row = db.scalar(select(UserSession).where(UserSession.token_hash == hash_token(token)))
     if row is None or row.revoked_at is not None or utc(row.expires_at) <= now:
+        return None
+    if idle_seconds is not None and now - utc(row.last_seen_at) > timedelta(seconds=idle_seconds):
         return None
     user = db.get(User, row.user_id)
     if user is None or user.status != "active":
@@ -73,6 +81,19 @@ def resolve_session(db: Session, token: str, *, now: datetime) -> tuple[UserSess
     if now - utc(row.last_seen_at) >= _LAST_SEEN_GRANULARITY:
         row.last_seen_at = now
     return row, user
+
+
+def revoke_other_sessions(db: Session, user_id: UUID, *, keep: UUID | None, now: datetime) -> int:
+    """End every live session of a person except ``keep``. Returns how many."""
+    statement = (
+        update(UserSession)
+        .where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    if keep is not None:
+        statement = statement.where(UserSession.id != keep)
+    result = db.execute(statement.execution_options(synchronize_session=False))
+    return int(result.rowcount or 0)  # type: ignore[attr-defined]
 
 
 def revoke_session(db: Session, token: str, *, now: datetime) -> bool:

@@ -47,6 +47,7 @@ TABLES = {
     "evaluation_run_items",
     "benchmark_runs",
     "benchmark_results",
+    "auth_throttles",
 }
 
 
@@ -70,7 +71,7 @@ def migrated_engine(sqlite_url: str) -> Engine:
 def test_there_is_exactly_one_head() -> None:
     script = ScriptDirectory.from_config(alembic_config())
 
-    assert script.get_heads() == ["0009"]
+    assert script.get_heads() == ["0010"]
 
 
 def test_upgrade_renders_offline_without_a_database() -> None:
@@ -85,6 +86,18 @@ def test_upgrade_renders_offline_without_a_database() -> None:
     assert "CREATE TABLE virtual_api_keys" in sql
     assert "JSONB" in sql  # the PostgreSQL variant is used
     assert "'0008'" in sql
+    # The gateway's own role and exactly its grants (ADR 0032).
+    assert "CREATE ROLE tenax_gateway NOLOGIN" in sql
+    assert "GRANT SELECT, UPDATE (last_used_at) ON virtual_api_keys TO tenax_gateway" in sql
+    granted = {
+        table.strip()
+        for line in sql.splitlines()
+        if line.startswith("GRANT") and " ON " in line and "SCHEMA" not in line
+        for table in line.split(" ON ", 1)[1].split(" TO ", 1)[0].split(",")
+    }
+    assert "virtual_api_keys" in granted
+    assert granted.isdisjoint({"users", "sessions", "audit_events", "organization_memberships"})
+    assert granted.isdisjoint({"evaluation_items", "auth_throttles", "deployment_health"})
 
 
 def test_upgrade_creates_the_tables(migrated_engine: Engine) -> None:
