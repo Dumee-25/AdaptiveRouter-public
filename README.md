@@ -9,7 +9,7 @@ reliability, and records why it chose, so the decision can be inspected later.
 Tenax is **not** a warehouse, ERP or business-operations system. The full
 specification is [`SPEC.md`](SPEC.md) (v2.1).
 
-> **Status: Phase 6, Tenax Lab.** Organizations sign in to a
+> **Status: Phase 7, hardening and pilot readiness.** Organizations sign in to a
 > console, bring their own provider credentials (stored sealed: only the gateway
 > can open them), declare their models, map their project's aliases, publish
 > versioned routing policies and issue API keys. The gateway routes each key's
@@ -27,9 +27,17 @@ specification is [`SPEC.md`](SPEC.md) (v2.1).
 > seed), on the project's recorded traffic (replayed), or through the gateway (live
 > measured, only to hosts the operator allows), each report labelled, reproducible from its
 > stored snapshot and exportable; and it runs labelled evaluation sets whose results decide
-> which deployments a quality-gated policy admits. See [The console](#the-console),
-> [Routing](#routing), [Resilience and spend](#resilience-and-spend), [Insights](#insights),
-> [Lab](#lab) and [Current limitations](#current-limitations).
+> which deployments a quality-gated policy admits. Phase 7 hardened it for a supervised
+> pilot: the gateway on a least-privilege database role and a private port for its
+> internal routes and Prometheus metrics, a decision recorded with every routed request,
+> per-address sign-in limits, idle sessions and password change, retention, backups with a
+> tested restore, security and load tests, dependency and secret scanning, and a
+> production-like staging stack behind TLS. What a pilot may rely on is written down in
+> the [pilot operating envelope](docs/operations/pilot-envelope.md). See
+> [The console](#the-console), [Routing](#routing),
+> [Resilience and spend](#resilience-and-spend), [Insights](#insights), [Lab](#lab),
+> [Hardening and pilot readiness](#hardening-and-pilot-readiness) and
+> [Current limitations](#current-limitations).
 
 ## Prerequisites
 
@@ -143,6 +151,9 @@ for chunk in stream:
     print(chunk.choices[0].delta.content or "", end="")
 ```
 
+The same from TypeScript, with a stream and a structured error, is in
+[`examples/typescript`](examples/typescript) (`npm ci`, then `npm start`).
+
 Aliases, streaming format, the error contract and every status code are in
 [`docs/api/gateway.md`](docs/api/gateway.md). `GET /v1/models` lists what a key
 may use. Three things worth knowing:
@@ -238,6 +249,27 @@ set and the `quality-gated` policy: before a run nothing is eligible, after one 
 answer once. Runs are executed by the `lab-worker` service, off the gateway's request path:
 [`docs/operations/lab.md`](docs/operations/lab.md).
 
+### Hardening and pilot readiness
+
+- **Staging.** `uv run scripts/tasks.py staging init` generates every secret into the
+  git-ignored `deploy/staging/secrets/`; `staging up` starts the production shape behind
+  Caddy on https://localhost:18443 (console) and https://localhost:18444 (gateway), with
+  nothing else published, secrets as files and the gateway on its own database role;
+  `staging check` verifies TLS, headers, grants, sign-in and a request end to end
+  ([ADR 0040](docs/adr/0040-a-production-like-staging-stack.md)).
+- **Operating.** [Onboarding](docs/operations/onboarding.md),
+  [runbooks](docs/operations/runbooks.md) with alerts,
+  [backups](docs/operations/backups.md) (`backup`, `restore-drill`),
+  [retention](docs/operations/retention.md), the
+  [release checklist](docs/operations/release-checklist.md) and the
+  [threat model](docs/operations/threat-model.md).
+- **People.** Tenax sends no e-mail, so an operator creates accounts and recovers them
+  with `python -m app.admin_cli`; everyone can change their password on **Your account**
+  ([ADR 0036](docs/adr/0036-account-security-without-an-e-mail-channel.md)).
+- **Metrics.** The gateway serves Prometheus metrics on its internal port (`9090`, not
+  published): `docker compose exec gateway python -c "import urllib.request;
+  print(urllib.request.urlopen('http://127.0.0.1:9090/metrics').read().decode())"`.
+
 ### A real local model
 
 If Ollama is running on this machine, the seeded `local` alias reaches it through
@@ -268,16 +300,21 @@ uv run scripts/tasks.py <task>
 | `up` | Build and start the Compose stack, wait until every health check passes |
 | `down` | Stop the stack (`--volumes` deletes the database volume) |
 | `migrate` | Apply Alembic migrations (starts Postgres if it is not running) |
-| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, routing (three workloads, a refusal, a policy change, observe mode, decision records read back from PostgreSQL), credentials sent to the provider, then Phase 3: two people each set up an organization (sign-in, provider verified through the gateway, model, policy, key), routed calls use the right credential, nothing crosses between them, roles are enforced, secrets are stored sealed and never shown; then Phase 4: the native Anthropic adapter, fallback across providers before the first byte (streamed and not), every attempt recorded with its cost, a circuit opening, key rate and concurrency limits, budget settlement and refusal, concurrent requests against a budget in PostgreSQL, and a Redis outage failing closed; then Phase 5: every Insights view read back as each organization and role and compared with the same query in PostgreSQL (counts, spend split into calculated and upper bound, exact percentiles, the failover request's attempt waterfall, cost and decision, observe mode), no cross-tenant reads, and the console's Insights pages; then Phase 6: a simulated benchmark run by the Lab worker with its report compared with the stored rows (and each repetition), a rerun giving the same digest and another seed a different one, exports, a replay of the recorded traffic, Lab's role and cross-tenant refusals, an evaluation run whose stored result turns a quality-gated request from refused to served by the deployment that passed (read from the stored decision), a live benchmark and the playground metered as Lab's requests, no evaluation input or prompt anywhere in a dump of the database, and the console's Lab pages; and the official SDK (`--down` tears it down afterwards; `--local-llm` also calls a real local model). It reuses a running stack and its data: run `down --volumes` first for a clean run |
+| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, routing (three workloads, a refusal, a policy change, observe mode, decision records read back from PostgreSQL), credentials sent to the provider, then Phase 3: two people each set up an organization (sign-in, provider verified through the gateway, model, policy, key), routed calls use the right credential, nothing crosses between them, roles are enforced, secrets are stored sealed and never shown; then Phase 4: the native Anthropic adapter, fallback across providers before the first byte (streamed and not), every attempt recorded with its cost, a circuit opening, key rate and concurrency limits, budget settlement and refusal, concurrent requests against a budget in PostgreSQL, and a Redis outage failing closed; then Phase 5: every Insights view read back as each organization and role and compared with the same query in PostgreSQL (counts, spend split into calculated and upper bound, exact percentiles, the failover request's attempt waterfall, cost and decision, observe mode), no cross-tenant reads, and the console's Insights pages; then Phase 6: a simulated benchmark run by the Lab worker with its report compared with the stored rows (and each repetition), a rerun giving the same digest and another seed a different one, exports, a replay of the recorded traffic, Lab's role and cross-tenant refusals, an evaluation run whose stored result turns a quality-gated request from refused to served by the deployment that passed (read from the stored decision), a live benchmark and the playground metered as Lab's requests, no evaluation input or prompt anywhere in a dump of the database, and the console's Lab pages; the official SDK; then Phase 7: the gateway's own database role and its grants, `/internal` and `/metrics` absent from the public port, the private listener's metrics, a decision for every routed request, and the TypeScript example (`--down` tears it down afterwards; `--local-llm` also calls a real local model). It reuses a running stack and its data: run `down --volumes` first for a clean run |
 | `lint` | ruff check and ESLint |
 | `format` | ruff format and Prettier; `--check` changes nothing |
 | `typecheck` | mypy (strict) and `tsc` |
 | `test` | pytest and Vitest, including the OpenAPI drift tests |
 | `openapi` | Regenerate the OpenAPI baselines; `--check` fails on drift |
 | `check` | `lint`, `format --check`, `typecheck`, `test` and `openapi --check` |
+| `scan` | pip-audit of every locked Python project, `npm audit`, and gitleaks over the committed tree (`--no-secrets` skips gitleaks, which needs Docker) |
+| `load` | Load and failure tests against the running stack (`--failures`, `--duration`, `--concurrency`, `--out`); [load tests](docs/operations/load-tests.md) |
+| `backup` | `pg_dump` of the database into `backups/` (`--staging` for the staging stack) |
+| `restore-drill` | Restore a backup into a throwaway database and check it matches (`--file`, `--staging`) |
+| `staging` | `init`, `up`, `check`, `retention`, `down` for the production-like stack in `deploy/staging` |
 
 Run `uv run scripts/tasks.py --help` for the list. CI
-(`.github/workflows/ci.yml`) runs these same tasks, plus `smoke --down`.
+(`.github/workflows/ci.yml`) runs these same tasks, plus `scan` and `smoke --down`.
 
 `smoke` starts the stack if it is not running and **reuses it, with its data, if it is**;
 each run sets up a second organization under a random name. Run
@@ -305,7 +342,9 @@ document, and a web test fails if the two drift.
 SPEC.md                  specification (source of truth)
 AGENTS.md / CLAUDE.md    working rules for coding agents
 docker-compose.yml       the local stack
-scripts/                 task runner, smoke test, SDK check
+deploy/staging/          the production-like stack: Compose file and Caddyfile (secrets git-ignored)
+examples/typescript/     calling the gateway from TypeScript with the OpenAI SDK
+scripts/                 task runner, smoke test, SDK check, staging, backup, load
 services/
   gateway/               FastAPI data plane: auth, aliases, routing, providers, execution
   control_api/           FastAPI control plane: sign-in and roles, Connect, policies,
@@ -335,6 +374,12 @@ docs/                    architecture, ADRs, API and operations notes
 - [`docs/operations/insights.md`](docs/operations/insights.md): reading traffic, cost and traces; alerts; checking a number in SQL
 - [`docs/operations/lab.md`](docs/operations/lab.md): benchmarks and their labels, live spend, evaluation sets and quality gates, the worker
 - [`docs/operations/environment.md`](docs/operations/environment.md): environment variables, and what to change outside development
+- [`docs/operations/pilot-envelope.md`](docs/operations/pilot-envelope.md): what a pilot is supported for, and what it is not
+- [`docs/operations/onboarding.md`](docs/operations/onboarding.md): from nothing to an organization's first routed request
+- [`docs/operations/runbooks.md`](docs/operations/runbooks.md): outages, leaks, accounts, rollback, deletion, alerts
+- [`docs/operations/threat-model.md`](docs/operations/threat-model.md): threats, controls, tests, and the SPEC.md 13.5 checks
+- [`docs/operations/backups.md`](docs/operations/backups.md), [`retention.md`](docs/operations/retention.md), [`load-tests.md`](docs/operations/load-tests.md), [`release-checklist.md`](docs/operations/release-checklist.md)
+- [`CHANGELOG.md`](CHANGELOG.md): what changed, and what operators must do
 
 ## Current limitations
 
@@ -358,21 +403,21 @@ docs/                    architecture, ADRs, API and operations notes
   anywhere in this repository. Providers that need request signing (for example
   cloud-hosted model platforms) have no adapter. Verifying an account needs the server
   to list its models at `/v1/models`.
-- **The keys that open credentials are configuration.** Provider credentials are
-  stored sealed and only the gateway can open them, but its private key is an
-  environment secret: there is no KMS or HSM, and changing the keypair means replacing
-  the credentials sealed to the old one
+- **The keys that open credentials are files.** Provider credentials are stored sealed
+  and only the gateway can open them, but its private key is a secret file on its host:
+  there is no KMS or HSM (ADR 0038), and changing the keypair means replacing the
+  credentials sealed to the old one
   ([`docs/operations/credentials.md`](docs/operations/credentials.md)).
-- **Access is e-mail and password.** There are no invitations (an administrator adds
-  an existing account, so hosted use needs sign-up on while the first accounts are
-  made), password reset, e-mail verification, SSO or MFA. Account lockout is per
-  account; there is no per-IP rate limiting of sign-in.
+- **Access is e-mail and password, without e-mail.** There are no invitation links,
+  self-service password reset, e-mail verification, SSO or MFA; an operator creates and
+  recovers accounts with `app.admin_cli` (ADR 0036). Policy drafts are not stored on the
+  server: a document is validated, then published as an inactive version (ADR 0041).
 - **Insights shows governed requests only, read live.** A request refused before routing
   (a bad key, a malformed body, a key's own limit) has no record, so it is in the gateway's
   log but not in Insights. Views are computed from the rows on every read (no rollups),
   which is exact and fast at pilot volume; a 31-day window of heavy traffic reads every
-  request in it. Alerts are shown, not sent, and there are no exports and no Prometheus
-  metrics (ADR 0029).
+  request in it. Alerts are shown, not sent, and there are no exports. The gateway's
+  Prometheus metrics count everything, refused requests included (ADR 0033).
 - **Lab is deterministic scoring only, run by hand.** Exact match, field match and schema
   validity (SPEC.md 15.3); no rubric, human or LLM-judged scoring, no scheduled runs, and no
   automatic expiry of evaluation items (they are kept until replaced or deleted; ADR 0031).
@@ -381,13 +426,16 @@ docs/                    architecture, ADRs, API and operations notes
 - **`Idempotency-Key` and a client `x-tenax-request-id` are ignored.**
 - **Text only.** No tools, `response_format`, images or other parameters outside
   the documented subset.
-- **Development posture.** The gateway and control API connect to the database as the
-  same superuser, the Postgres password default is a placeholder, and nothing here
-  terminates TLS. The gateway's internal verification route shares its port (a bearer
-  token is the boundary). The console's Content-Security-Policy does not restrict
-  scripts yet. Ports are loopback-only; do not publish them.
-  [`docs/operations/environment.md`](docs/operations/environment.md#running-outside-development)
-  lists what to change first.
+- **The development stack is not the pilot shape.** It uses published placeholder
+  secrets in the environment, plain HTTP and loopback ports; `deploy/staging` is the shape
+  to run ([ADR 0040](docs/adr/0040-a-production-like-staging-stack.md)). The control API
+  and the jobs still share one database role that owns the schema. The console's
+  Content-Security-Policy allows inline scripts, because nonces would turn off static
+  rendering (ADR 0037). `/metrics` has no authentication beyond its unpublished port.
+- **One host, no SLA.** Staging is one machine with Compose: no high availability, backups
+  are daily logical dumps, and the load-test figures are from one development machine
+  ([pilot operating envelope](docs/operations/pilot-envelope.md)). Nothing has been deployed
+  to a hosted environment.
 - **Redis is a dependency of every governed request.** While it is unreachable the
   gateway refuses traffic (it fails closed by design). It runs without persistence.
 - **The real-model check is not in CI.** CI has no Ollama; `smoke --local-llm`

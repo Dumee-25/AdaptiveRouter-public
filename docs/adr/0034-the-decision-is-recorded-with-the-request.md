@@ -33,7 +33,7 @@ row and its decision**, and every other request is in the metrics and the log.
 
 - One more row per request is written synchronously. The insert is small and in a
   transaction the gateway already waited for; the load test measures the overhead with it
-  (`docs/operations/load-test-results.md`).
+  (`docs/operations/load-tests.md`).
 - The gateway's database role needs `INSERT` on `routing_decisions` (ADR 0032), which it
   had.
 - Retention deletes a decision with its request (ADR 0039).
