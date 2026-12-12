@@ -67,7 +67,7 @@ Status = Literal["queued", "running", "succeeded", "failed"]
 # --- shapes ---------------------------------------------------------------------------------
 
 
-class PolicyRef(StrictModel):
+class PolicyChoice(StrictModel):
     name: str = Field(pattern=NAME_PATTERN)
     # Omitted: the policy's active version.
     version: int | None = Field(default=None, ge=1)
@@ -96,7 +96,7 @@ class BenchmarkCreate(StrictModel):
     workload: WorkloadRef | None = None
     # replayed: recorded requests with start <= started_at < end
     window: Window | None = None
-    policies: list[PolicyRef] = Field(min_length=1, max_length=4)
+    policies: list[PolicyChoice] = Field(min_length=1, max_length=4)
     # Derived from the first policy: its pool and hard constraints, another strategy.
     baselines: list[BaselineRef] = Field(default_factory=list, max_length=4)
     # Omitted: chosen at random and recorded, so the run can be repeated.
@@ -284,7 +284,7 @@ def _snapshot(
 
 
 def _policy_version(
-    db: Session, project: Project, ref: PolicyRef, field: str
+    db: Session, project: Project, ref: PolicyChoice, field: str
 ) -> tuple[RoutingPolicy, RoutingPolicyVersion]:
     policy = db.scalar(
         select(RoutingPolicy).where(
@@ -752,13 +752,13 @@ def _playground_policy(
     db: Session, project: Project, name: str | None
 ) -> tuple[RoutingPolicy, RoutingPolicyVersion]:
     if name is not None:
-        return _policy_version(db, project, PolicyRef(name=name), "policy")
+        return _policy_version(db, project, PolicyChoice(name=name), "policy")
     if project.default_policy_id is None:
         raise _invalid("policy: the project has no default policy; name one")
     policy = db.get(RoutingPolicy, project.default_policy_id)
     if policy is None:  # pragma: no cover
         raise _invalid("policy: the project has no default policy; name one")
-    return _policy_version(db, project, PolicyRef(name=policy.name), "policy")
+    return _policy_version(db, project, PolicyChoice(name=policy.name), "policy")
 
 
 @router.post(

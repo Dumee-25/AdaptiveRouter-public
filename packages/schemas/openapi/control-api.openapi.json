@@ -549,7 +549,7 @@
           },
           "policies": {
             "items": {
-              "$ref": "#/components/schemas/PolicyRef-Input"
+              "$ref": "#/components/schemas/PolicyChoice"
             },
             "maxItems": 4,
             "minItems": 1,
@@ -1717,7 +1717,7 @@
           "policy": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/PolicyRef-Output"
+                "$ref": "#/components/schemas/PolicyRef"
               },
               {
                 "type": "null"
@@ -4385,7 +4385,7 @@
           "active_policy": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/PolicyRef-Output"
+                "$ref": "#/components/schemas/PolicyRef"
               },
               {
                 "type": "null"
@@ -4445,7 +4445,7 @@
           "shadow_policy": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/PolicyRef-Output"
+                "$ref": "#/components/schemas/PolicyRef"
               },
               {
                 "type": "null"
@@ -4998,6 +4998,33 @@
         "title": "PolicyBody",
         "type": "object"
       },
+      "PolicyChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "PolicyChoice",
+        "type": "object"
+      },
       "PolicyList": {
         "properties": {
           "data": {
@@ -5086,34 +5113,7 @@
         "title": "PolicyOut",
         "type": "object"
       },
-      "PolicyRef-Input": {
-        "additionalProperties": false,
-        "properties": {
-          "name": {
-            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
-            "title": "Name",
-            "type": "string"
-          },
-          "version": {
-            "anyOf": [
-              {
-                "minimum": 1.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Version"
-          }
-        },
-        "required": [
-          "name"
-        ],
-        "title": "PolicyRef",
-        "type": "object"
-      },
-      "PolicyRef-Output": {
+      "PolicyRef": {
         "description": "A policy version: the name and number the request was routed under.",
         "properties": {
           "id": {
@@ -6174,7 +6174,7 @@
           "policy": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/PolicyRef-Output"
+                "$ref": "#/components/schemas/PolicyRef"
               },
               {
                 "type": "null"
@@ -6926,7 +6926,7 @@
           "policy": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/PolicyRef-Output"
+                "$ref": "#/components/schemas/PolicyRef"
               },
               {
                 "type": "null"
@@ -7040,7 +7040,7 @@
             "type": "integer"
           },
           "policy": {
-            "$ref": "#/components/schemas/PolicyRef-Output"
+            "$ref": "#/components/schemas/PolicyRef"
           }
         },
         "required": [

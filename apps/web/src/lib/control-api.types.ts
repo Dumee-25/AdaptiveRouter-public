@@ -96,7 +96,7 @@ export interface BenchmarkCreate {
   kind: "simulated" | "replayed" | "live";
   max_spend_usd?: number | string | null;
   name: string;
-  policies: Array<PolicyRef-Input>;
+  policies: Array<PolicyChoice>;
   repetitions?: number;
   seed?: number | null;
   window?: Window | null;
@@ -267,7 +267,7 @@ export interface DecisionOut {
   evaluation_ms: string;
   input_tokens: TokenEstimateOut | null;
   margin: MarginOut | null;
-  policy: PolicyRef-Output | null;
+  policy: PolicyRef | null;
   quality_weight_disabled: boolean;
   ranking: Array<string>;
   recorded_at: string;
@@ -705,7 +705,7 @@ export interface MembershipOut {
 }
 
 export interface ObserveModeReport {
-  active_policy: PolicyRef-Output | null;
+  active_policy: PolicyRef | null;
   agreed: number;
   agreement_percent: string | null;
   by_shadow_version: Array<ShadowVersionCount>;
@@ -714,7 +714,7 @@ export interface ObserveModeReport {
   pairs: Array<RoutePair>;
   project: ProjectRef;
   shadow_decisions: number;
-  shadow_policy: PolicyRef-Output | null;
+  shadow_policy: PolicyRef | null;
   window: InsightsWindow;
 }
 
@@ -811,6 +811,11 @@ export interface PolicyBody {
   document: Record<string, unknown>;
 }
 
+export interface PolicyChoice {
+  name: string;
+  version?: number | null;
+}
+
 export interface PolicyList {
   data: Array<PolicyOut>;
   default_policy: string | null;
@@ -824,6 +829,13 @@ export interface PolicyOut {
   latest_version: number;
   name: string;
   versions: Array<VersionOut>;
+}
+
+/** A policy version: the name and number the request was routed under. */
+export interface PolicyRef {
+  id: string;
+  name: string | null;
+  version: number | null;
 }
 
 export interface PriceOut {
@@ -994,7 +1006,7 @@ export interface RequestSummary {
   fallbacks: number;
   key: KeyRef | null;
   origin: "api" | "lab";
-  policy: PolicyRef-Output | null;
+  policy: PolicyRef | null;
   project: ProjectRef;
   request_id: string;
   requested_model: string;
@@ -1115,7 +1127,7 @@ export interface ShadowDecisionOut {
   candidates: Array<CandidateOut>;
   estimated_cost_usd: string | null;
   margin: MarginOut | null;
-  policy: PolicyRef-Output | null;
+  policy: PolicyRef | null;
   predicted_latency_ms: number | null;
   provenance?: "estimated";
   recorded_at: string;
@@ -1132,7 +1144,7 @@ export interface ShadowOut {
 
 export interface ShadowVersionCount {
   count: number;
-  policy: PolicyRef-Output;
+  policy: PolicyRef;
 }
 
 export interface SignupRequest {

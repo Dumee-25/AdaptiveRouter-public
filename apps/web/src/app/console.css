@@ -1193,6 +1193,29 @@ pre.diff {
   border-radius: 0 4px 4px 0;
 }
 
+/* Two series for one row (Lab latency: p50 above p95). */
+.hbar-pair {
+  display: grid;
+  gap: 2px;
+}
+
+.hbar-pair .hbar-track {
+  height: 10px;
+}
+
+/* Text a Lab call returned: shown once, as plain text. */
+.lab-answer {
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+  font-size: 0.875rem;
+}
+
 .hbar-value {
   font-size: 0.875rem;
   font-variant-numeric: tabular-nums;
