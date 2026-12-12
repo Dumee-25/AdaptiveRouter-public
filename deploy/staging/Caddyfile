@@ -1,0 +1,35 @@
+# TLS termination for the staging stack (ADR 0040). Caddy is the only published service.
+{
+	# A certificate authority of its own: HTTPS end to end without a public domain. Its
+	# root certificate is in the caddy-data volume; `staging check` copies it out to
+	# verify the chain instead of turning verification off.
+	local_certs
+	skip_install_trust
+	# No admin endpoint: the configuration changes only by redeploying.
+	admin off
+}
+
+(edge) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	# Caddy is the edge: it replaces any X-Forwarded-For a client sends with the address
+	# it sees, which the console relays to the control API for per-address limits.
+}
+
+# The console.
+https://localhost:18443 {
+	import edge
+	reverse_proxy web:3000
+}
+
+# The gateway: OpenAI-style /v1 and its public health checks. /internal and /metrics
+# are refused by the gateway on this listener; they are only on its private port.
+https://localhost:18444 {
+	import edge
+	reverse_proxy gateway:8080 {
+		# Server-sent events go out as they arrive.
+		flush_interval -1
+	}
+}

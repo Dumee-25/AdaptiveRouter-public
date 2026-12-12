@@ -19,6 +19,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import smoke
+import staging
 
 ROOT = Path(__file__).resolve().parent.parent
 # Every Python project (own pyproject.toml, uv.lock, virtualenv): name -> directory.
@@ -186,6 +187,20 @@ def task_smoke(args: argparse.Namespace) -> bool:
     return smoke.run(bring_down=args.down, local_llm=args.local_llm)
 
 
+def task_staging(args: argparse.Namespace) -> bool:
+    """The production-like stack in deploy/staging (ADR 0040)."""
+    action: str = args.action
+    if action == "init":
+        return staging.init(force=args.force)
+    if action == "up":
+        return staging.up()
+    if action == "check":
+        return staging.check()
+    if action == "retention":
+        return staging.retention(apply=True)
+    return staging.down(volumes=args.volumes)
+
+
 def task_check(args: argparse.Namespace) -> bool:
     """Everything CI runs except the Compose smoke test."""
     steps: list[tuple[str, Callable[[argparse.Namespace], bool]]] = [
@@ -228,6 +243,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--local-llm",
         action="store_true",
         help="also call a real model on this machine (Ollama via host.docker.internal)",
+    )
+    staging_parser = add(
+        "staging", task_staging, "The production-like local stack: init, up, check, retention, down"
+    )
+    staging_parser.add_argument("action", choices=["init", "up", "check", "retention", "down"])
+    staging_parser.add_argument(
+        "--force", action="store_true", help="init: replace existing secrets"
+    )
+    staging_parser.add_argument(
+        "--volumes", action="store_true", help="down: also delete staging's data"
     )
     add("lint", task_lint, "ruff check and ESLint")
     fmt = add("format", task_format, "ruff format and Prettier (write, or --check)")

@@ -1,0 +1,330 @@
+# Tenax staging: a production-like stack on one machine (SPEC.md 17.2, ADR 0040).
+#
+#   uv run scripts/tasks.py staging init     # generate secrets into deploy/staging/secrets/
+#   uv run scripts/tasks.py staging up       # build, start, wait until healthy
+#   uv run scripts/tasks.py staging check    # prove it behaves like production
+#   uv run scripts/tasks.py staging down [--volumes]
+#
+# What differs from the development stack (docker-compose.yml):
+# - APP_ENV=staging: no development placeholder is accepted, sign-up is off, cookies are
+#   Secure, the gateway names no chosen deployment to clients, API docs are off.
+# - Only the TLS proxy (Caddy, with its own local certificate authority) publishes a port:
+#   https://localhost:18443 for the console and https://localhost:18444 for the gateway.
+#   PostgreSQL, Redis, the control API, the gateway's internal listener and the workers
+#   are on a network with no route out and no published port.
+# - Every secret is a file under /run/secrets (Compose secrets), read through SECRETS_DIR
+#   (ADR 0035): nothing secret is in an environment variable or `docker inspect`.
+# - Redis requires a password; the gateway connects to PostgreSQL as tenax_gateway.
+# - There is no seed job and no development key: an operator creates the first account
+#   with `python -m app.admin_cli` (docs/operations/onboarding.md).
+#
+# What it does not reproduce: more than one replica of anything, a managed database, a
+# real certificate authority, an external secret store or KMS, log shipping. The
+# upstreams are the bundled mock and the Ollama on this machine; no paid provider.
+
+name: tenax-staging
+
+x-hardened: &hardened
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
+x-common-env: &common-env
+  APP_ENV: staging
+  SECRETS_DIR: /run/secrets
+  UPSTREAM_ALLOWED_HOSTS: mock-llm,host.docker.internal
+
+x-gateway-build: &gateway-build
+  context: ../..
+  dockerfile: services/gateway/Dockerfile
+
+x-control-api-build: &control-api-build
+  context: ../..
+  dockerfile: services/control_api/Dockerfile
+
+x-healthcheck-timing: &healthcheck-timing
+  interval: 5s
+  timeout: 3s
+  retries: 12
+  start_period: 10s
+
+# Compose mounts each at /run/secrets/<target>. The files are made by `staging init`
+# and are git-ignored; they never leave this machine.
+secrets:
+  postgres_password: { file: secrets/postgres_password }
+  owner_database_url: { file: secrets/owner_database_url }
+  gateway_database_url: { file: secrets/gateway_database_url }
+  gateway_database_password: { file: secrets/gateway_database_password }
+  redis_password: { file: secrets/redis_password }
+  redis_url: { file: secrets/redis_url }
+  internal_api_token: { file: secrets/internal_api_token }
+  credential_public_keys: { file: secrets/credential_public_keys }
+  credential_private_keys: { file: secrets/credential_private_keys }
+  lab_data_public_keys: { file: secrets/lab_data_public_keys }
+  lab_data_private_keys: { file: secrets/lab_data_private_keys }
+  mock_provider_key: { file: secrets/mock_provider_key }
+
+networks:
+  # The proxy, the console and the gateway: the only network with a published port and
+  # a route out (the gateway reaches upstream providers through it).
+  edge: {}
+  # Everything else. `internal`: no route out, nothing published.
+  backend:
+    internal: true
+
+services:
+  caddy:
+    image: caddy:2.10.2-alpine
+    <<: *hardened
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    ports:
+      - "127.0.0.1:18443:18443"
+      - "127.0.0.1:18444:18444"
+    networks: [edge]
+    depends_on:
+      web:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 18443 && nc -z 127.0.0.1 18444"]
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  postgres:
+    image: postgres:18.6-trixie
+    environment:
+      POSTGRES_USER: tenax
+      POSTGRES_DB: tenax
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    networks: [backend]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tenax -d tenax"]
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  redis:
+    image: redis:8.8.3-alpine3.23
+    # The password goes into a config file on a tmpfs, so it is in no process's arguments.
+    command:
+      - sh
+      - -c
+      - >-
+        printf 'requirepass %s\n' "$$(cat /run/secrets/redis_password)" > /tmp/redis.conf &&
+        exec redis-server /tmp/redis.conf --save '' --appendonly no
+    secrets: [redis_password]
+    tmpfs: [/tmp]
+    networks: [backend]
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - REDISCLI_AUTH="$$(cat /run/secrets/redis_password)" redis-cli ping | grep -q PONG
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  # The bundled deterministic upstream, so staging can be checked without a paid
+  # provider. It requires the generated key, which an administrator registers sealed.
+  mock-llm:
+    <<: *hardened
+    build:
+      context: ../../services/mock_llm
+    image: tenax/mock-llm:staging
+    command:
+      - sh
+      - -c
+      - >-
+        MOCK_ACCEPTED_API_KEYS="$$(cat /run/secrets/mock_provider_key)"
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8090 --no-server-header
+    secrets: [mock_provider_key]
+    networks: [backend]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health/ready', timeout=2)"
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  migrate:
+    <<: *hardened
+    restart: "no"
+    build: *control-api-build
+    image: tenax/control-api:staging
+    command: ["sh", "-c", "alembic upgrade head && python -m app.db_roles"]
+    environment:
+      SECRETS_DIR: /run/secrets
+    secrets:
+      - { source: owner_database_url, target: database_url }
+      - gateway_database_password
+    networks: [backend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  gateway:
+    <<: *hardened
+    build: *gateway-build
+    image: tenax/gateway:staging
+    environment:
+      <<: *common-env
+      INTERNAL_PORT: "9090"
+      LAB_LIVE_ALLOWED_HOSTS: mock-llm
+    secrets:
+      - { source: gateway_database_url, target: database_url }
+      - redis_url
+      - internal_api_token
+      - credential_private_keys
+    stop_grace_period: 30s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [edge, backend]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      mock-llm:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=2)"
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  control-api:
+    <<: *hardened
+    build: *control-api-build
+    image: tenax/control-api:staging
+    environment:
+      <<: *common-env
+      GATEWAY_INTERNAL_URL: http://gateway:9090
+      WEB_ORIGINS: https://localhost:18443
+      # Only the console reaches this service (it is on the backend network and
+      # publishes nothing), so the browser address the console relays is believed.
+      TRUST_CLIENT_IP_HEADER: "true"
+      CREDENTIAL_ACTIVE_KEY_ID: s1
+      LAB_DATA_ACTIVE_KEY_ID: s1
+    secrets:
+      - { source: owner_database_url, target: database_url }
+      - internal_api_token
+      - credential_public_keys
+      - lab_data_public_keys
+    networks: [backend]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health/ready', timeout=2)"
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  lab-worker:
+    <<: *hardened
+    build: *control-api-build
+    image: tenax/control-api:staging
+    command: ["python", "-m", "app.lab.worker"]
+    environment:
+      <<: *common-env
+      GATEWAY_INTERNAL_URL: http://gateway:9090
+    secrets:
+      - { source: owner_database_url, target: database_url }
+      - internal_api_token
+      - lab_data_private_keys
+    tmpfs: [/tmp]
+    networks: [backend]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.lab.worker", "--check"]
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  web:
+    <<: *hardened
+    build:
+      context: ../../apps/web
+    image: tenax/web:staging
+    environment:
+      APP_ENV: staging
+      CONTROL_API_INTERNAL_URL: http://control-api:8081
+      GATEWAY_INTERNAL_URL: http://gateway:9090
+      PUBLIC_GATEWAY_BASE_URL: https://localhost:18444
+    networks: [edge, backend]
+    depends_on:
+      control-api:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # Scheduled jobs, run on demand: `staging retention` (daily, from the host's scheduler)
+  # and `staging backup`. The `jobs` profile keeps them out of `up`.
+  retention:
+    <<: *hardened
+    restart: "no"
+    profiles: [jobs]
+    image: tenax/control-api:staging
+    command: ["python", "-m", "app.retention", "--apply"]
+    environment:
+      <<: *common-env
+    secrets:
+      - { source: owner_database_url, target: database_url }
+    networks: [backend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  caddy-data:
+  caddy-config:
