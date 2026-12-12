@@ -9,7 +9,7 @@ reliability, and records why it chose, so the decision can be inspected later.
 Tenax is **not** a warehouse, ERP or business-operations system. The full
 specification is [`SPEC.md`](SPEC.md) (v2.1).
 
-> **Status: Phase 5, Tenax Insights.** Organizations sign in to a
+> **Status: Phase 6, Tenax Lab.** Organizations sign in to a
 > console, bring their own provider credentials (stored sealed: only the gateway
 > can open them), declare their models, map their project's aliases, publish
 > versioned routing policies and issue API keys. The gateway routes each key's
@@ -22,9 +22,14 @@ specification is [`SPEC.md`](SPEC.md) (v2.1).
 > records back: traffic, latency and errors, cost by project and model (calculated cost and
 > upper-bound cost kept apart), request history with each request's attempt waterfall and
 > routing explanation, and the observe-mode comparison, every number computed from the
-> stored rows. See [The console](#the-console), [Routing](#routing),
-> [Resilience and spend](#resilience-and-spend), [Insights](#insights) and
-> [Current limitations](#current-limitations).
+> stored rows. Tenax Lab compares routing policies against fixed, cheapest, fastest and
+> priority baselines on versioned synthetic workloads (simulated from declared priors with a
+> seed), on the project's recorded traffic (replayed), or through the gateway (live
+> measured, only to hosts the operator allows), each report labelled, reproducible from its
+> stored snapshot and exportable; and it runs labelled evaluation sets whose results decide
+> which deployments a quality-gated policy admits. See [The console](#the-console),
+> [Routing](#routing), [Resilience and spend](#resilience-and-spend), [Insights](#insights),
+> [Lab](#lab) and [Current limitations](#current-limitations).
 
 ## Prerequisites
 
@@ -212,6 +217,27 @@ labelled estimates, not savings. Pages refresh themselves (pause with **Pause**)
 chart has a table. Reading and checking the numbers:
 [`docs/operations/insights.md`](docs/operations/insights.md).
 
+### Lab
+
+**Lab → Benchmarks** compares up to four policy versions and four baselines (cheapest,
+fastest, priority, one fixed alias) on the same samples. A run is **simulated** (the
+router's real decisions on the stored catalog snapshot, outcomes drawn from the declared
+priors with a seed: nothing is called), **replayed** (the project's recorded requests of a
+window decided again; measured where the choice matches what was served) or **live
+measured** (calls through the gateway, metered and charged to the project's budgets, only to
+deployments whose host is on `LAB_LIVE_ALLOWED_HOSTS`: the mock by default). The report
+gives success rate, p50/p95 latency and time to first byte, fallback rate, cost (calculated
+and upper bound apart), quality where measured, the range across repetitions, caveats, and
+everything needed to repeat it; a rerun on the same snapshot and seed gives the same
+digest; CSV and JSON exports carry the label on every row. **Lab → Evaluation sets** holds
+labelled examples (sealed: never shown again) and runs them against deployments; the result
+is what a policy's quality gate reads. Try it with the seeded synthetic `support-intents`
+set and the `quality-gated` policy: before a run nothing is eligible, after one the cheaper
+`mock-labeler-noisy` is refused with `QUALITY_GATE_FAILED` and `mock-labeler` serves.
+**Lab → Playground** sends one prompt under a policy and shows the decision, cost and
+answer once. Runs are executed by the `lab-worker` service, off the gateway's request path:
+[`docs/operations/lab.md`](docs/operations/lab.md).
+
 ### A real local model
 
 If Ollama is running on this machine, the seeded `local` alias reaches it through
@@ -242,7 +268,7 @@ uv run scripts/tasks.py <task>
 | `up` | Build and start the Compose stack, wait until every health check passes |
 | `down` | Stop the stack (`--volumes` deletes the database volume) |
 | `migrate` | Apply Alembic migrations (starts Postgres if it is not running) |
-| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, routing (three workloads, a refusal, a policy change, observe mode, decision records read back from PostgreSQL), credentials sent to the provider, then Phase 3: two people each set up an organization (sign-in, provider verified through the gateway, model, policy, key), routed calls use the right credential, nothing crosses between them, roles are enforced, secrets are stored sealed and never shown; then Phase 4: the native Anthropic adapter, fallback across providers before the first byte (streamed and not), every attempt recorded with its cost, a circuit opening, key rate and concurrency limits, budget settlement and refusal, concurrent requests against a budget in PostgreSQL, and a Redis outage failing closed; then Phase 5: every Insights view read back as each organization and role and compared with the same query in PostgreSQL (counts, spend split into calculated and upper bound, exact percentiles, the failover request's attempt waterfall, cost and decision, observe mode), no cross-tenant reads, and the console's Insights pages; and the official SDK (`--down` tears it down afterwards; `--local-llm` also calls a real local model). It reuses a running stack and its data: run `down --volumes` first for a clean run |
+| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, routing (three workloads, a refusal, a policy change, observe mode, decision records read back from PostgreSQL), credentials sent to the provider, then Phase 3: two people each set up an organization (sign-in, provider verified through the gateway, model, policy, key), routed calls use the right credential, nothing crosses between them, roles are enforced, secrets are stored sealed and never shown; then Phase 4: the native Anthropic adapter, fallback across providers before the first byte (streamed and not), every attempt recorded with its cost, a circuit opening, key rate and concurrency limits, budget settlement and refusal, concurrent requests against a budget in PostgreSQL, and a Redis outage failing closed; then Phase 5: every Insights view read back as each organization and role and compared with the same query in PostgreSQL (counts, spend split into calculated and upper bound, exact percentiles, the failover request's attempt waterfall, cost and decision, observe mode), no cross-tenant reads, and the console's Insights pages; then Phase 6: a simulated benchmark run by the Lab worker with its report compared with the stored rows (and each repetition), a rerun giving the same digest and another seed a different one, exports, a replay of the recorded traffic, Lab's role and cross-tenant refusals, an evaluation run whose stored result turns a quality-gated request from refused to served by the deployment that passed (read from the stored decision), a live benchmark and the playground metered as Lab's requests, no evaluation input or prompt anywhere in a dump of the database, and the console's Lab pages; and the official SDK (`--down` tears it down afterwards; `--local-llm` also calls a real local model). It reuses a running stack and its data: run `down --volumes` first for a clean run |
 | `lint` | ruff check and ESLint |
 | `format` | ruff format and Prettier; `--check` changes nothing |
 | `typecheck` | mypy (strict) and `tsc` |
@@ -283,13 +309,14 @@ scripts/                 task runner, smoke test, SDK check
 services/
   gateway/               FastAPI data plane: auth, aliases, routing, providers, execution
   control_api/           FastAPI control plane: sign-in and roles, Connect, policies,
-                         keys, budgets, audit, Insights; SQLAlchemy, Alembic, dev seed
+                         keys, budgets, audit, Insights, Lab and its worker; SQLAlchemy,
+                         Alembic, dev seed
   mock_llm/              deterministic upstream with failure and stream fixtures
 apps/web/                Next.js console (server-rendered; the browser never calls a backend)
 packages/
   adaptive_router/       the pure routing engine and policy schema
   tenax_security/        shared by gateway and control API: egress rules, virtual keys,
-                         the credential vault
+                         the credential vault, Lab data sealing
   schemas/               checked-in OpenAPI baselines
 docs/                    architecture, ADRs, API and operations notes
 ```
@@ -306,6 +333,7 @@ docs/                    architecture, ADRs, API and operations notes
 - [`docs/operations/routing-policies.md`](docs/operations/routing-policies.md): policies, evidence, observe mode
 - [`docs/operations/resilience-and-spend.md`](docs/operations/resilience-and-spend.md): retries, fallback, limits, budgets, circuit breakers, runbooks
 - [`docs/operations/insights.md`](docs/operations/insights.md): reading traffic, cost and traces; alerts; checking a number in SQL
+- [`docs/operations/lab.md`](docs/operations/lab.md): benchmarks and their labels, live spend, evaluation sets and quality gates, the worker
 - [`docs/operations/environment.md`](docs/operations/environment.md): environment variables, and what to change outside development
 
 ## Current limitations
@@ -320,7 +348,9 @@ docs/                    architecture, ADRs, API and operations notes
   as such in every explanation. Verifying a provider proves the credential is
   accepted, not that a model does what was declared. There is no live latency or
   error-rate estimate: attempts are recorded from Phase 4, but the router's priors are
-  not yet learned from them. Real quality evidence arrives with Tenax Lab (Phase 6).
+  not yet learned from them. Lab measures quality on labelled evaluation sets, but the
+  seeded set and the two labelers that pass and fail it are synthetic stand-ins: no real
+  model has been evaluated here, and a simulated benchmark is only as good as the priors.
 - **Two adapters, tested against mocks.** `openai_compatible` (OpenAI-compatible
   servers, Ollama, llama.cpp, vLLM and the mock) and `anthropic` (the Messages API).
   The Anthropic adapter has been run only against fixtures and the mock upstream's
@@ -343,6 +373,11 @@ docs/                    architecture, ADRs, API and operations notes
   which is exact and fast at pilot volume; a 31-day window of heavy traffic reads every
   request in it. Alerts are shown, not sent, and there are no exports and no Prometheus
   metrics (ADR 0029).
+- **Lab is deterministic scoring only, run by hand.** Exact match, field match and schema
+  validity (SPEC.md 15.3); no rubric, human or LLM-judged scoring, no scheduled runs, and no
+  automatic expiry of evaluation items (they are kept until replaced or deleted; ADR 0031).
+  Live runs reach only hosts on `LAB_LIVE_ALLOWED_HOSTS`; none of a paid provider's is added
+  here. A run whose worker stops is failed, not resumed.
 - **`Idempotency-Key` and a client `x-tenax-request-id` are ignored.**
 - **Text only.** No tools, `response_format`, images or other parameters outside
   the documented subset.
@@ -354,8 +389,7 @@ docs/                    architecture, ADRs, API and operations notes
   [`docs/operations/environment.md`](docs/operations/environment.md#running-outside-development)
   lists what to change first.
 - **Redis is a dependency of every governed request.** While it is unreachable the
-  gateway refuses traffic (it fails closed by design). It runs without persistence, and
-  `worker` is not defined.
+  gateway refuses traffic (it fails closed by design). It runs without persistence.
 - **The real-model check is not in CI.** CI has no Ollama; `smoke --local-llm`
   is a local check.
 - **ESLint 9 and TypeScript 5** are used because the current majors are not

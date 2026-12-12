@@ -37,7 +37,7 @@ A phase is done only when its listed checks have been **run** and pass.
 | 3 | Connect and multitenancy: orgs/projects/RBAC, sealed credentials, managed deployment catalog and aliases, provider verification, key and policy UI. **Done.** |
 | 4 | Resilience and governed spend: second native provider, retries, fallback, circuit breakers, rate limits, budgets/reservations. **Done.** |
 | 5 | Insights dashboard on real persisted data: request history, cost by project and model, latency and error charts, traces with the attempt waterfall, decision explanations, observe-mode comparison, alerts. **Done.** |
-| 6 | Lab: playground, benchmarks, baselines, quality-gate evaluation runs |
+| 6 | Lab: playground, benchmarks, baselines, quality-gate evaluation runs. **Done.** |
 | 7 | Hardening and pilot readiness |
 | 8 | Adaptive quality optimisation (optional) |
 
@@ -83,11 +83,13 @@ a third party and must not be used for tests; do not make paid API calls.
 ```text
 services/gateway/      FastAPI data plane (package `app`)
 services/control_api/  FastAPI control plane: identity, Connect, policies, keys, budgets,
-                       audit, Insights, Alembic, dev seed (package `app`)
+                       audit, Insights, Lab (and the `lab-worker` process, `app.lab.worker`),
+                       Alembic, dev seed (package `app`)
 services/mock_llm/     deterministic upstream with a scenario registry
 apps/web/              Next.js console (server-rendered; the browser never calls a backend)
 packages/adaptive_router/  pure routing engine + policy schema (package `adaptive_router`)
-packages/tenax_security/   egress rules, virtual keys, credential vault (package `tenax_security`)
+packages/tenax_security/   egress rules, virtual keys, credential vault, Lab data sealing
+                           (package `tenax_security`)
 packages/schemas/      checked-in OpenAPI baselines
 scripts/               tasks.py (runner), smoke.py (stack smoke test)
 docs/                  architecture/, adr/, api/, operations/
@@ -196,6 +198,29 @@ is an allowlist). Create directories and files only when something uses them.
   missing decision is reported, never hidden. `insights.read`, `spend.read` and
   `traces.read` decide what a role sees; omit spend (`null`) rather than refuse a view.
   The smoke test compares every view with the same query in PostgreSQL; keep it so.
+
+**Lab** (ADR 0030, 0031)
+- Every number says how it was obtained: a run is `simulated`, `replayed` or `live measured`,
+  and every result row is `simulated`, `estimated` or `measured`. Never present a simulated
+  or estimated number as a measurement or a saving; a replay claims an outcome only where
+  the policy chose what was served. Reports carry their caveats.
+- Runs execute in the `lab-worker` process, never in a request handler or on the gateway's
+  request path. A run's routing snapshot is captured from the gateway when the run is
+  created and stored with it; every decision is `decide()` over that stored document.
+  Policies are pinned versions; workloads are versioned synthetic files with a digest;
+  simulated draws are hashes of (seed, purpose, sample, deployment, attempt), never a shared
+  generator, so reruns reproduce the results digest. Keep it that way.
+- Lab never calls a provider itself. Live calls go through the gateway's
+  `/internal/v1/lab/execute`, which applies the policy to live state and runs the ordinary
+  attempt plan and metering, and only to hosts on `LAB_LIVE_ALLOWED_HOSTS` (the mock by
+  default). Adding a paid provider's host is the owner's spend and privacy decision: do not.
+  Live runs need `lab.run_live`, `confirm_billable` and a limit covering the estimated bound.
+- Evaluation items and instructions are sealed with `tenax_security.lab_data` to keys only
+  the worker holds. No route, log, error, audit event or fixture returns an item, an
+  instruction, a workload prompt or an answer; store only outcomes. Lab's calls are ledger
+  rows with `origin = 'lab'` and no content; replays read `origin = 'api'` only.
+- A change to the report's shape updates `apps/web/src/lib/lab.ts` (`readReport`) and the
+  comparison in `scripts/smoke_lab.py`.
 
 **Database**
 - Schema changes are Alembic revisions in `services/control_api/migrations`.

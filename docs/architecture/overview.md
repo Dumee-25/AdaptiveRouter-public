@@ -43,7 +43,7 @@ flowchart TB
 block the inference data plane. The gateway works from cached policy snapshots
 and records telemetry asynchronously; the control plane is allowed to be slow.
 
-## What exists now (Phase 5)
+## What exists now (Phase 6)
 
 Phase 3 made the platform multi-tenant. Organizations sign in to a console, register
 provider accounts whose credentials are sealed so that only the gateway can open them,
@@ -64,6 +64,21 @@ computed when asked, with no copy or rollup in between, so every number on a con
 is the rows ([ADR 0028](../adr/0028-insights-read-model.md)). The gateway is not involved:
 a slow dashboard query reads PostgreSQL, never the data plane.
 
+Phase 6 adds Tenax Lab ([ADR 0030](../adr/0030-lab-runs-and-reports.md)). A benchmark,
+replay or evaluation run is a row in PostgreSQL; a separate `lab-worker` process executes it,
+so nothing long-running touches the gateway's request handlers. When a run is created the
+control API asks the gateway for the project's routing snapshot and stores it with the run;
+every decision in the run is `adaptive_router.decide()` over that stored document, so the run
+can be repeated and checked by its digests. Simulated runs draw outcomes from the declared
+priors with a seed; replays decide the project's recorded requests again; live runs,
+evaluation runs and the playground send their calls through the gateway's internal Lab
+route, which applies the policy to live state and runs the ordinary attempt plan, metering
+included, but only to deployments whose host the operator put on `LAB_LIVE_ALLOWED_HOSTS`
+(the mock by default). Those calls are ledger rows with `origin = lab`. Evaluation items are
+sealed to a key only the worker holds; answers are scored and dropped, and an evaluation run
+records a quality result per deployment that quality gates read on the next request
+([ADR 0031](../adr/0031-lab-evaluation-data.md)).
+
 ```mermaid
 flowchart LR
     client["Application / OpenAI SDK"] -- "virtual key: POST /v1/chat/completions" --> gateway
@@ -78,7 +93,10 @@ flowchart LR
     web -- "server-side, as the signed-in person" --> control[control-api]
     control -- "management; Insights reads the gateway's records" --> pg
     control -- "seals credentials (public key only)" --> vault
-    control -- "POST /internal/v1/probe (bearer token)" --> gateway
+    control -- "POST /internal/v1/probe, /internal/v1/lab/snapshot (bearer token)" --> gateway
+    worker["lab-worker"] -- "claims runs, writes results and quality results" --> pg
+    worker -- "POST /internal/v1/lab/execute (bearer token)" --> gateway
+    worker -. "decides from the stored snapshot" .-> router
     control -. "validates policies with" .-> router
     cli[["policy_cli (operator)"]] --> pg
     migrate[["migrate (one-shot)"]] --> pg
@@ -94,11 +112,11 @@ flowchart LR
 | `providers/` | The typed adapter contract and two adapters, `openai_compatible` and `anthropic` (the native Messages API), each with a free `probe` for verification | Adapters for providers that need request signing |
 | catalog | In PostgreSQL, per organization and project: provider accounts, deployments, capability profiles, rate cards, aliases, verification samples | Live health (circuit state is in Redis from Phase 4) |
 | `mock-llm` | Deterministic upstream with success, streaming, 429, 503, 400, slow, malformed and truncated-stream fixtures, and an Anthropic-style Messages endpoint (including 529 and in-stream errors); can require a key | Unchanged |
-| `control-api` | Management API under `/api/v1`: sign-in and sessions, roles, organizations and members, projects, providers, deployments, aliases, keys, policies, budgets, audit log, Insights (Phase 5); Alembic; `policy_cli`; dev seed | Lab endpoints (Phase 6) |
-| `web` | The console: Connect (providers, deployments, aliases, API keys), policies, budgets, projects, team, audit log; Insights (traffic and latency, usage and cost, the Decision Explorer with each request's trace, observe mode) and an overview that leads with the last 24 hours. Server-rendered, charts included; the browser never calls a backend | Lab (Phase 6) |
-| `postgres` | Tenancy (`organizations`, `projects`, `users`, `organization_memberships`, `sessions`), `virtual_api_keys`, the catalog tables, `routing_policies`, `routing_policy_versions` (immutable), `audit_events`, evidence (`evaluation_sets`, `quality_gate_results`, `output_token_stats`), `routing_decisions`, `shadow_decisions`; from Phase 4 `inference_requests`, `upstream_attempts`, `usage_observations`, `cost_observations`, `budget_accounts`, `budget_periods`, `budget_reservations` | The remaining tables from SPEC.md section 12, added by the phase that uses each |
+| `control-api` | Management API under `/api/v1`: sign-in and sessions, roles, organizations and members, projects, providers, deployments, aliases, keys, policies, budgets, audit log, Insights (Phase 5), Lab benchmarks, evaluation sets and runs, the playground (Phase 6); Alembic; `policy_cli`; dev seed | Scheduled runs; rubric- or human-graded evaluation (Phase 8) |
+| `web` | The console: Connect (providers, deployments, aliases, API keys), policies, budgets, projects, team, audit log; Insights (traffic and latency, usage and cost, the Decision Explorer with each request's trace, observe mode) and an overview that leads with the last 24 hours; Lab (benchmarks and their reports and exports, evaluation sets, the playground). Server-rendered, charts included; the browser never calls a backend | Unchanged |
+| `postgres` | Tenancy (`organizations`, `projects`, `users`, `organization_memberships`, `sessions`), `virtual_api_keys`, the catalog tables, `routing_policies`, `routing_policy_versions` (immutable), `audit_events`, evidence (`evaluation_sets`, `quality_gate_results`, `output_token_stats`), `routing_decisions`, `shadow_decisions`; from Phase 4 `inference_requests`, `upstream_attempts`, `usage_observations`, `cost_observations`, `budget_accounts`, `budget_periods`, `budget_reservations`; from Phase 6 `benchmark_runs`, `benchmark_results`, `evaluation_items` (sealed), `evaluation_runs`, `evaluation_run_items`, and `inference_requests.origin` | The remaining tables from SPEC.md section 12, added by the phase that uses each |
 | `redis` | Key rate limits, concurrency leases, deployment rate caps and circuit breakers, shared by every gateway; no persistence, no spend. The gateway fails closed without it | Immutable policy versions are cached in the gateway's process, so Redis is not needed for that |
-| `worker` | Not present | Added when a phase gives it work |
+| `lab-worker` | Section 17.1's `worker`: executes Lab runs from PostgreSQL (`FOR UPDATE SKIP LOCKED`), keeps a heartbeat, opens evaluation items with the only private key for them; health check on its heartbeat file | Further background work (retention, rollups) when a phase gives it |
 
 Inside the gateway, in request order: `request_validation/body_limit` (size
 cap) -> `auth/` (key to organization and project) -> `request_validation/aliases`
@@ -122,6 +140,7 @@ are operated: [`docs/operations/routing-policies.md`](../operations/routing-poli
 How an organization is set up: [`docs/operations/connect.md`](../operations/connect.md).
 How credentials are protected: [`docs/operations/credentials.md`](../operations/credentials.md).
 How to read what the gateway did: [`docs/operations/insights.md`](../operations/insights.md).
+How to run benchmarks and evaluations: [`docs/operations/lab.md`](../operations/lab.md).
 
 ## Where decisions are recorded
 
@@ -143,4 +162,6 @@ differ from SPEC.md 11.1). Phase 4's are
 [0023](../adr/0023-attempts-retries-and-fallback.md) to
 [0027](../adr/0027-budgets-and-limits-routes-versus-the-spec.md), and Phase 5's are
 [0028](../adr/0028-insights-read-model.md) (Insights reads the ledger) and
-[0029](../adr/0029-insights-routes-versus-the-spec.md) (its routes and what is left).
+[0029](../adr/0029-insights-routes-versus-the-spec.md) (its routes and what is left). Phase 6's
+are [0030](../adr/0030-lab-runs-and-reports.md) (Lab's runs, labels, worker and live
+boundary) and [0031](../adr/0031-lab-evaluation-data.md) (what Lab keeps, and for how long).
