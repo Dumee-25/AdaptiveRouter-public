@@ -98,6 +98,14 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
 
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      # The smoke test runs examples/typescript against the gateway.
+      - name: Install the TypeScript example
+        run: npm ci --no-audit --no-fund --prefix examples/typescript
+
       # Builds the images, starts all six services, waits for their health
       # checks, sends the documented chat request and checks the response. On
       # failure it prints `docker compose ps` and the last log lines.

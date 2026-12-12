@@ -36,6 +36,7 @@ PYTHON_PROJECTS = {
 }
 # The services that expose an OpenAPI document live in OPENAPI_BASELINES below.
 WEB_DIR = ROOT / "apps" / "web"
+TS_EXAMPLE_DIR = ROOT / "examples" / "typescript"
 OPENAPI_DIR = ROOT / "packages" / "schemas" / "openapi"
 # service directory -> checked-in baseline file name
 OPENAPI_BASELINES = {
@@ -97,6 +98,7 @@ def compose(*args: str) -> bool:
 def task_install(_: argparse.Namespace) -> bool:
     results = [run([tool("uv"), "sync", "--frozen"], cwd=service_dir(s)) for s in PYTHON_PROJECTS]
     results.append(npm("ci"))
+    results.append(run([tool("npm"), "ci", "--no-audit", "--no-fund"], cwd=TS_EXAMPLE_DIR))
     return all(results)
 
 
@@ -134,6 +136,7 @@ def task_typecheck(_: argparse.Namespace) -> bool:
             each_python_service("mypy"),
             scripts_tool("mypy", "--strict", "scripts"),
             npm("run", "typecheck"),
+            run([tool("npm"), "run", "typecheck"], cwd=TS_EXAMPLE_DIR),
         ]
     )
 
@@ -308,6 +311,12 @@ def task_scan(args: argparse.Namespace) -> bool:
     steps: list[tuple[str, Callable[[], bool]]] = [
         ("pip-audit", _audit_python),
         ("npm audit", lambda: npm("audit", "--omit=dev", "--audit-level=high")),
+        (
+            "npm audit (examples/typescript)",
+            lambda: run(
+                [tool("npm"), "audit", "--omit=dev", "--audit-level=high"], cwd=TS_EXAMPLE_DIR
+            ),
+        ),
     ]
     if not args.no_secrets:
         steps.append(("gitleaks", _scan_secrets))
