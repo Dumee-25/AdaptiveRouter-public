@@ -18,6 +18,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+import backup
 import smoke
 import staging
 
@@ -201,6 +202,15 @@ def task_staging(args: argparse.Namespace) -> bool:
     return staging.down(volumes=args.volumes)
 
 
+def task_backup(args: argparse.Namespace) -> bool:
+    return backup.backup(staging=args.staging) is not None
+
+
+def task_restore_drill(args: argparse.Namespace) -> bool:
+    dump = Path(args.file).resolve() if args.file else None
+    return backup.restore_drill(staging=args.staging, dump=dump)
+
+
 def task_check(args: argparse.Namespace) -> bool:
     """Everything CI runs except the Compose smoke test."""
     steps: list[tuple[str, Callable[[argparse.Namespace], bool]]] = [
@@ -254,6 +264,15 @@ def build_parser() -> argparse.ArgumentParser:
     staging_parser.add_argument(
         "--volumes", action="store_true", help="down: also delete staging's data"
     )
+    backup_parser = add("backup", task_backup, "Dump the database to backups/ (pg_dump -Fc)")
+    backup_parser.add_argument("--staging", action="store_true", help="the staging stack's")
+    drill = add(
+        "restore-drill",
+        task_restore_drill,
+        "Restore a backup into a throwaway database and check it matches the source",
+    )
+    drill.add_argument("--staging", action="store_true", help="the staging stack's")
+    drill.add_argument("--file", help="a dump to restore (default: take a fresh one)")
     add("lint", task_lint, "ruff check and ESLint")
     fmt = add("format", task_format, "ruff format and Prettier (write, or --check)")
     fmt.add_argument("--check", action="store_true", help="check only; change nothing")
