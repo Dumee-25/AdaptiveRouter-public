@@ -12,6 +12,7 @@ seen plenty of traffic. Standard library only.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -77,8 +78,23 @@ def hardening_checks(ctx: Context, register: Register) -> None:
         ):
             status, _, _ = http(method, f"{ctx.gateway}{path}", {} if method == "POST" else None)
             expect(status == 404, f"{method} {path} on the public port returned {status}")
-        code, _ = ctx.compose("port", "gateway", "9090")
-        expect(code != 0, "the gateway's internal port 9090 is published")
+        # `compose port` prints ":0" and exits 0 for an unpublished port on some Compose
+        # versions, so read what the container actually publishes.
+        code, listed = ctx.compose("ps", "--format", "json", "gateway")
+        expect(code == 0 and listed.strip(), "could not list the gateway container")
+        try:
+            parsed = json.loads(listed)
+            rows = parsed if isinstance(parsed, list) else [parsed]
+        except json.JSONDecodeError:
+            rows = [json.loads(line) for line in listed.splitlines() if line.strip()]
+        published = {
+            publisher.get("TargetPort")
+            for row in rows
+            for publisher in row.get("Publishers") or []
+            if publisher.get("PublishedPort")
+        }
+        expect(8080 in published, f"the gateway's public port is not published: {published}")
+        expect(9090 not in published, "the gateway's internal port 9090 is published")
 
     def metrics_count_traffic() -> None:
         code, text = ctx.compose("exec", "-T", "gateway", "python", "-c", METRICS_PROBE)
