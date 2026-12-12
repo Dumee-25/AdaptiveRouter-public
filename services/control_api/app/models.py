@@ -217,7 +217,11 @@ class AuditEvent(Base):
 
 
 class EvaluationSet(Base):
-    """The current version of a labelled example set (SPEC.md 7.8). Items arrive with Lab."""
+    """The current version of a labelled example set (SPEC.md 7.8).
+
+    Its examples are ``EvaluationItem`` rows, sealed for the Lab worker (ADR 0031). A
+    new version replaces them; the old version's items are deleted.
+    """
 
     __tablename__ = "evaluation_sets"
     __table_args__ = (
@@ -227,6 +231,9 @@ class EvaluationSet(Base):
             name="fk_evaluation_sets_org_id_project_id_projects",
         ),
         sa.UniqueConstraint("project_id", "name", name="uq_evaluation_sets_project_id_name"),
+        sa.UniqueConstraint(
+            "org_id", "project_id", "id", name="uq_evaluation_sets_org_id_project_id_id"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
@@ -240,6 +247,21 @@ class EvaluationSet(Base):
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.func.now()
     )
+    # Phase 6 (Lab). A result passes when its pass rate reaches the bar on at least
+    # min_samples items; policies' gates set their own bar, this one is the set's.
+    pass_bar: Mapped[Decimal | None] = mapped_column(sa.Numeric(6, 5), nullable=True)
+    min_samples: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # Examples written to test Tenax, not taken from anyone's traffic.
+    synthetic: Mapped[bool] = mapped_column(sa.Boolean, server_default=sa.false())
+    # The system message sent with every item, sealed like the items.
+    instructions_sealed: Mapped[bytes | None] = mapped_column(sa.LargeBinary, nullable=True)
+    # SHA-256 of the canonical items and instructions of the current version.
+    content_digest: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    max_output_tokens: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    items_purged_at: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
 
 class QualityGateResult(Base):
@@ -262,6 +284,11 @@ class QualityGateResult(Base):
             ["deployments.org_id", "deployments.id"],
             name="fk_quality_gate_results_org_id_deployment_id_deployments",
         ),
+        sa.ForeignKeyConstraint(
+            ["run_id"],
+            ["evaluation_runs.id"],
+            name="fk_quality_gate_results_run_id_evaluation_runs",
+        ),
         sa.UniqueConstraint(
             "evaluation_set_id",
             "evaluation_set_version",
@@ -283,8 +310,13 @@ class QualityGateResult(Base):
     sample_count: Mapped[int] = mapped_column(sa.Integer)
     pass_rate: Mapped[Decimal] = mapped_column(sa.Numeric(6, 5))
     evaluated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
-    # "seed" until Lab produces results (Phase 6).
+    # "seed" (synthetic development fixtures) or "lab" (an evaluation run, run_id).
     source: Mapped[str] = mapped_column(sa.String(20))
+    run_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    # Against the set's pass bar and minimum samples, when the set has them.
+    passed: Mapped[bool | None] = mapped_column(sa.Boolean, nullable=True)
+    # Items that could not be scored (the call failed). They count as failures.
+    error_count: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
 
 
 class OutputTokenStat(Base):
@@ -736,6 +768,7 @@ class InferenceRequest(Base):
             "'cancelled')",
             name="status_valid",
         ),
+        sa.CheckConstraint("origin IN ('api', 'lab')", name="origin_valid"),
         sa.Index("ix_inference_requests_project_id_started_at", "project_id", "started_at"),
         # Organization-wide Insights (revision 0008).
         sa.Index("ix_inference_requests_org_id_started_at", "org_id", "started_at"),
@@ -752,6 +785,8 @@ class InferenceRequest(Base):
     requested_model: Mapped[str] = mapped_column(sa.String(100))
     task_class: Mapped[str] = mapped_column(sa.String(32))
     streamed: Mapped[bool] = mapped_column(sa.Boolean)
+    # "api": an application's request; "lab": a call Tenax Lab made (no key, no decision).
+    origin: Mapped[str] = mapped_column(sa.String(10), server_default="api")
     status: Mapped[str] = mapped_column(sa.String(20))
     error_code: Mapped[str | None] = mapped_column(sa.String(40), nullable=True)
     # Upstream calls made (skipped targets are attempts rows but not counted here).
@@ -994,3 +1029,208 @@ class BudgetReservation(Base):
     )
     expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
     settled_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+
+# --- Phase 6: Tenax Lab (ADRs 0030, 0031) ----------------------------------------------------
+
+
+def _set_fk(table: str) -> sa.ForeignKeyConstraint:
+    return sa.ForeignKeyConstraint(
+        ["org_id", "project_id", "evaluation_set_id"],
+        ["evaluation_sets.org_id", "evaluation_sets.project_id", "evaluation_sets.id"],
+        name=f"fk_{table}_evaluation_set_id_evaluation_sets",
+    )
+
+
+class EvaluationItem(Base):
+    """One example of an evaluation set version, sealed: only the Lab worker can open it."""
+
+    __tablename__ = "evaluation_items"
+    __table_args__ = (
+        _project_fk("evaluation_items"),
+        _set_fk("evaluation_items"),
+        sa.UniqueConstraint(
+            "evaluation_set_id",
+            "set_version",
+            "ordinal",
+            name="uq_evaluation_items_evaluation_set_id",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    evaluation_set_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    set_version: Mapped[int] = mapped_column(sa.Integer)
+    ordinal: Mapped[int] = mapped_column(sa.Integer)
+    sealed: Mapped[bytes] = mapped_column(sa.LargeBinary)
+    input_chars: Mapped[int] = mapped_column(sa.Integer)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+
+
+class EvaluationRun(Base):
+    """Scoring deployments on one evaluation set version, by calling them (billable)."""
+
+    __tablename__ = "evaluation_runs"
+    __table_args__ = (
+        _project_fk("evaluation_runs"),
+        _set_fk("evaluation_runs"),
+        sa.ForeignKeyConstraint(
+            ["requested_by"], ["users.id"], name="fk_evaluation_runs_requested_by_users"
+        ),
+        sa.UniqueConstraint("org_id", "project_id", "id", name="uq_evaluation_runs_org_id"),
+        sa.CheckConstraint(
+            "status IN ('queued', 'running', 'succeeded', 'failed')", name="status_valid"
+        ),
+        sa.Index("ix_evaluation_runs_status_created_at", "status", "created_at"),
+        sa.Index(
+            "ix_evaluation_runs_evaluation_set_id_created_at", "evaluation_set_id", "created_at"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    evaluation_set_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    set_version: Mapped[int] = mapped_column(sa.Integer)
+    status: Mapped[str] = mapped_column(sa.String(16))
+    targets: Mapped[list[dict[str, Any]]] = mapped_column(JSONType)
+    max_spend_usd: Mapped[Decimal] = mapped_column(Money)
+    spent_usd: Mapped[Decimal] = mapped_column(Money, server_default="0")
+    spent_uncertain: Mapped[bool] = mapped_column(sa.Boolean, server_default=sa.false())
+    summary: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONType, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+
+class EvaluationRunItem(Base):
+    """How one item fared on one deployment. Never the prompt or the answer."""
+
+    __tablename__ = "evaluation_run_items"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["org_id", "project_id", "run_id"],
+            ["evaluation_runs.org_id", "evaluation_runs.project_id", "evaluation_runs.id"],
+            name="fk_evaluation_run_items_run_id_evaluation_runs",
+        ),
+        sa.CheckConstraint("outcome IN ('pass', 'fail', 'error')", name="outcome_valid"),
+    )
+
+    run_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True)
+    deployment_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True)
+    ordinal: Mapped[int] = mapped_column(sa.Integer, primary_key=True)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    outcome: Mapped[str] = mapped_column(sa.String(8))
+    error_code: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    # The req_... id of the ledger row: its trace in Insights.
+    request_id: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    cost_usd: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+
+
+class BenchmarkRun(Base):
+    """Policies compared over one workload, from one stored snapshot (SPEC.md 15)."""
+
+    __tablename__ = "benchmark_runs"
+    __table_args__ = (
+        _project_fk("benchmark_runs"),
+        sa.ForeignKeyConstraint(
+            ["requested_by"], ["users.id"], name="fk_benchmark_runs_requested_by_users"
+        ),
+        sa.ForeignKeyConstraint(
+            ["rerun_of"], ["benchmark_runs.id"], name="fk_benchmark_runs_rerun_of_benchmark_runs"
+        ),
+        sa.UniqueConstraint("org_id", "project_id", "id", name="uq_benchmark_runs_org_id"),
+        sa.CheckConstraint("kind IN ('simulated', 'replayed', 'live')", name="kind_valid"),
+        sa.CheckConstraint(
+            "status IN ('queued', 'running', 'succeeded', 'failed')", name="status_valid"
+        ),
+        sa.Index("ix_benchmark_runs_status_created_at", "status", "created_at"),
+        sa.Index("ix_benchmark_runs_project_id_created_at", "project_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    kind: Mapped[str] = mapped_column(sa.String(10))
+    status: Mapped[str] = mapped_column(sa.String(16))
+    name: Mapped[str] = mapped_column(sa.String(100))
+    workload_name: Mapped[str | None] = mapped_column(sa.String(100), nullable=True)
+    workload_version: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    workload_digest: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    window_start: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    window_end: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    seed: Mapped[int] = mapped_column(sa.BigInteger)
+    repetitions: Mapped[int] = mapped_column(sa.Integer)
+    policies: Mapped[list[dict[str, Any]]] = mapped_column(JSONType)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSONType)
+    snapshot_digest: Mapped[str] = mapped_column(sa.String(64))
+    cases: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONType, nullable=True)
+    max_spend_usd: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    spent_usd: Mapped[Decimal] = mapped_column(Money, server_default="0")
+    spent_uncertain: Mapped[bool] = mapped_column(sa.Boolean, server_default=sa.false())
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
+    results_digest: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    decisions_digest: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    rerun_of: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), server_default=sa.func.now()
+    )
+    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+
+class BenchmarkResult(Base):
+    """One sample under one policy: metrics, how they are known, and a trace link."""
+
+    __tablename__ = "benchmark_results"
+    __table_args__ = (
+        sa.ForeignKeyConstraint(
+            ["org_id", "project_id", "run_id"],
+            ["benchmark_runs.org_id", "benchmark_runs.project_id", "benchmark_runs.id"],
+            name="fk_benchmark_results_run_id_benchmark_runs",
+        ),
+        sa.CheckConstraint(
+            "outcome IN ('succeeded', 'failed', 'rejected', 'unknown')", name="outcome_valid"
+        ),
+        sa.CheckConstraint(
+            "measurement IN ('simulated', 'estimated', 'measured')", name="measurement_valid"
+        ),
+    )
+
+    run_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True)
+    policy_key: Mapped[str] = mapped_column(sa.String(40), primary_key=True)
+    sample: Mapped[int] = mapped_column(sa.Integer, primary_key=True)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    case_id: Mapped[str] = mapped_column(sa.String(100))
+    repetition: Mapped[int] = mapped_column(sa.Integer)
+    task_class: Mapped[str] = mapped_column(sa.String(32))
+    selected_alias: Mapped[str | None] = mapped_column(sa.String(63), nullable=True)
+    selection_reason: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    outcome: Mapped[str] = mapped_column(sa.String(10))
+    error_code: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    served_alias: Mapped[str | None] = mapped_column(sa.String(63), nullable=True)
+    served_deployment_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    attempts: Mapped[int] = mapped_column(sa.Integer)
+    fallback: Mapped[bool] = mapped_column(sa.Boolean)
+    latency_ms: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    ttfb_ms: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    cost_usd: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    cost_uncertain: Mapped[bool] = mapped_column(sa.Boolean)
+    quality_pass: Mapped[bool | None] = mapped_column(sa.Boolean, nullable=True)
+    measurement: Mapped[str] = mapped_column(sa.String(10))
+    # The req_... id of the ledger row: its trace in Insights.
+    request_id: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)

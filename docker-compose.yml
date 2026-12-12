@@ -3,9 +3,9 @@
 #   docker compose up --build      # or: uv run scripts/tasks.py up
 #
 # All host ports are bound to 127.0.0.1 only. Every long-running service has a
-# health check. `worker` and `local-llm` from section 17.1 are not here yet:
-# nothing gives `worker` work, and the gateway reaches the Ollama already running
-# on the developer's machine instead of a ~3.6 GB container.
+# health check. Section 17.1's `worker` is `lab-worker` (Tenax Lab's runs, ADR 0030).
+# `local-llm` is not here: the gateway reaches the Ollama already running on the
+# developer's machine instead of a ~3.6 GB container.
 #
 # The default credentials below are development-only placeholders. Override
 # them in .env (see .env.example); never reuse them anywhere shared.
@@ -40,6 +40,12 @@ x-internal-env: &internal-env
 # Ollama running on the developer's machine.
 x-upstream-env: &upstream-env
   UPSTREAM_ALLOWED_HOSTS: ${UPSTREAM_ALLOWED_HOSTS:-mock-llm,host.docker.internal}
+
+# Evaluation items (Tenax Lab) are sealed to a public key the API holds; only the
+# lab-worker holds the private key that opens them (ADR 0031). In development both
+# are derived from DEV_ENCRYPTION_KEY, like provider credentials; a real deployment
+# sets LAB_DATA_PUBLIC_KEYS and LAB_DATA_ACTIVE_KEY_ID (control API, seed) and
+# LAB_DATA_PRIVATE_KEYS (lab-worker) instead.
 
 # The gateway and control API images depend on packages/adaptive_router by path,
 # so they are built from the repository root. Each Dockerfile.dockerignore is an
@@ -130,6 +136,11 @@ services:
       # Development only: name the chosen deployment in x-tenax-provider and
       # x-tenax-model so a routing choice is visible to a client (SPEC.md 5.5).
       EXPOSE_ROUTE_DETAILS: "true"
+      # The upstream hosts Tenax Lab may call (live benchmarks, evaluation runs, the
+      # playground), a subset of UPSTREAM_ALLOWED_HOSTS. Only the bundled mock by
+      # default: nothing Lab does reaches a billable provider unless the operator
+      # adds its host here (docs/operations/lab.md).
+      LAB_LIVE_ALLOWED_HOSTS: ${LAB_LIVE_ALLOWED_HOSTS:-mock-llm}
     # Docker Desktop provides host.docker.internal; this makes it work on Linux too.
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -209,6 +220,33 @@ services:
         - python
         - -c
         - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health/ready', timeout=2)"
+      <<: *healthcheck-timing
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # Tenax Lab's worker: runs queued benchmark and evaluation runs one at a time,
+  # off the gateway's request path. It reaches models only through the gateway's
+  # internal Lab endpoint, and is the only service that can open evaluation items.
+  lab-worker:
+    <<: *hardened
+    build: *control-api-build
+    image: tenax/control-api:dev
+    command: ["python", "-m", "app.lab.worker"]
+    environment:
+      <<: [*database-env, *credential-env, *internal-env]
+      GATEWAY_INTERNAL_URL: http://gateway:8080
+    # The heartbeat file (a timestamp, nothing else) lives here.
+    tmpfs: [/tmp]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      # The worker touches a heartbeat file on every loop and during a run.
+      test: ["CMD", "python", "-m", "app.lab.worker", "--check"]
       <<: *healthcheck-timing
     deploy:
       resources:

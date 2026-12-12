@@ -13,6 +13,7 @@ from adaptive_router.explain import (
     FlipCondition,
     Ineligible,
     Margin,
+    RequestFeatures,
     SelectionReason,
 )
 from adaptive_router.feature_extraction import (
@@ -73,6 +74,7 @@ __all__ = [
     "QualityGate",
     "QualityResult",
     "RateCard",
+    "RequestFeatures",
     "RoutingInputs",
     "RoutingRequest",
     "SelectionReason",

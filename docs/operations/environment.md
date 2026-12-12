@@ -18,6 +18,7 @@ hosted environment: see [Running outside development](#running-outside-developme
 | `INTERNAL_API_TOKEN` | `tenax-dev-only-internal-api-token-placeholder` | The bearer token the control API uses to ask the gateway to verify a provider account. At least 32 characters. Never sent to a browser | **yes** (outside dev) |
 | `DEV_MOCK_PROVIDER_KEY`, `DEV_MOCK_PROVIDER_KEY_SECOND` | `dev-mock-provider-key-not-a-secret`, `dev-mock-provider-key-second-not-a-secret` | The two credentials the bundled mock upstream accepts. The seed seals the first into the database; the smoke test gives the second to a second organization. Never in the gateway's environment | no (dev only) |
 | `UPSTREAM_ALLOWED_HOSTS` | `mock-llm,host.docker.internal` | The only hosts an organization's provider accounts may name. Passed to the gateway, control API and seed | no |
+| `LAB_LIVE_ALLOWED_HOSTS` | `mock-llm` | The hosts Tenax Lab may call (live benchmarks, evaluation runs, the playground). Passed to the gateway. See [Lab](lab.md) | no |
 | `TENAX_WEB_PORT` | `13000` | Host port for the web app (127.0.0.1 only) | no |
 | `TENAX_GATEWAY_PORT` | `18080` | Host port for the gateway | no |
 | `TENAX_CONTROL_API_PORT` | `18081` | Host port for the control API | no |
@@ -40,7 +41,7 @@ Compose sets the ones marked "set by Compose"; the rest take their defaults.
 | `APP_ENV` | `production` | `development`, `staging`, `production` | Defaults to production so nothing development-only runs by accident |
 | `CREDENTIAL_PRIVATE_KEYS` | none | JSON `{"<key id>": "<base64url 32-byte X25519 private key>"}` | The keys that open sealed provider credentials. Required outside development. A **secret**: give it to the gateway only. [Credentials](credentials.md) |
 | `DEV_ENCRYPTION_KEY` | none | any string | Development placeholder; a startup error unless `APP_ENV=development` |
-| `INTERNAL_API_TOKEN` | none | at least 32 characters | Mounts `/internal/v1/probe`, which the control API uses to verify a provider account. **Unset, the internal routes do not exist.** A **secret** |
+| `INTERNAL_API_TOKEN` | none | at least 32 characters | Mounts `/internal/v1/probe` (the control API verifies a provider account) and `/internal/v1/lab/snapshot` and `/lab/execute` (Tenax Lab). **Unset, the internal routes do not exist.** A **secret** |
 | `UPSTREAM_ALLOWED_HOSTS` | empty | comma-separated host names | The only hosts the gateway may call. **Empty permits none**, so a missing value fails closed. Re-checked each time a deployment is used |
 | `UPSTREAM_REQUIRE_HTTPS` | `false` | `true`, `false` | Require `https://` upstream URLs. Set in hosted environments so a credential is never sent in the clear |
 | `UPSTREAM_CONNECT_TIMEOUT_SECONDS` | `3.0` | number > 0 | Default connect timeout per deployment |
@@ -65,6 +66,7 @@ Compose sets the ones marked "set by Compose"; the rest take their defaults.
 | `RETRY_BACKOFF_SECONDS` | `0.25` | number >= 0 | Wait before retrying the same deployment when the upstream sent no `Retry-After`; doubled each time, capped at 2 s, and never past the request's deadline |
 | `RESERVATION_GRACE_SECONDS` | `60` | number > 0 | How long a budget reservation or concurrency lease outlives the longest request before it is reclaimed as abandoned |
 | `RECONCILE_INTERVAL_SECONDS` | `30` | number > 0 | How often each instance settles expired budget reservations (charging their reserved amount as uncertain) |
+| `LAB_LIVE_ALLOWED_HOSTS` | empty | comma-separated host names | The hosts Tenax Lab's calls may reach, intersected with `UPSTREAM_ALLOWED_HOSTS`. **Empty permits none**: live benchmarks, evaluation runs and the playground are then refused. Compose sets `mock-llm`. Adding a paid provider's host lets Lab runs be billed ([Lab](lab.md)) |
 
 A deployment's timeouts and deadline can be overridden for that deployment in the console or
 API. The effective values must satisfy `connect < first byte <= request deadline`; a
@@ -97,9 +99,24 @@ are stored sealed ([ADR 0017](../adr/0017-credential-vault.md)).
 | `LOGIN_MAX_FAILURES`, `LOGIN_LOCK_SECONDS` | `10`, `900` | integers >= 1 | Consecutive failed sign-ins before an account is locked, and for how long |
 | `ARGON2_TIME_COST`, `ARGON2_MEMORY_KIB`, `ARGON2_PARALLELISM` | `3`, `65536`, `4` | integers | Password hashing cost. Tests lower it |
 | `DEV_SEED_API_KEY`, `DEV_ADMIN_EMAIL`, `DEV_ADMIN_PASSWORD`, `DEV_MOCK_PROVIDER_KEY` | none | | Only the seed job reads them |
+| `LAB_DATA_PUBLIC_KEYS` | none | JSON `{"<key id>": "<base64url 32-byte X25519 public key>"}` | The keys evaluation items are sealed to (control API and seed). Without them, or the development placeholder, creating an evaluation set returns 503 ([ADR 0031](../adr/0031-lab-evaluation-data.md)) |
+| `LAB_DATA_ACTIVE_KEY_ID` | the only key | a key id from the map | Which key seals new items |
 
-The control API holds public keys only and cannot open a credential. Request bodies are
-limited in size and unknown fields are rejected.
+The control API holds public keys only and cannot open a credential or an evaluation item.
+Request bodies are limited in size and unknown fields are rejected.
+
+### `lab-worker`
+
+The same image as the control API, running `python -m app.lab.worker`
+([Lab](lab.md)). It reads `DATABASE_URL`, `APP_ENV`, `DEV_ENCRYPTION_KEY`,
+`GATEWAY_INTERNAL_URL` and `INTERNAL_API_TOKEN` as the control API does, and:
+
+| Variable | Default | Accepted values | Purpose |
+|---|---|---|---|
+| `LAB_DATA_PRIVATE_KEYS` | none | JSON `{"<key id>": "<base64url 32-byte X25519 private key>"}` | The keys that open evaluation items. A **secret**: give it to the worker only. Without it (or the development placeholder) evaluation runs fail with `LAB_DATA_KEYS_MISSING` |
+| `LAB_POLL_SECONDS` | `1.0` | 0 < x <= 60 | How often the worker looks for a queued run when idle |
+| `LAB_STALE_AFTER_SECONDS` | `120` | integer >= 10 | A running run whose heartbeat is older than this is failed with `WORKER_LOST` |
+| `LAB_HEARTBEAT_FILE` | `/tmp/tenax-lab-worker.heartbeat` | a path | Touched on every loop and during a run; `--check` (the health check) reads its age |
 
 ### Web
 
@@ -128,7 +145,9 @@ The defaults are placeholders. Before a shared or hosted environment:
 | `APP_ENV` | `production` (or `staging`). The seed will not run |
 | `DEV_ENCRYPTION_KEY` | **unset**. Setting it is a startup error |
 | `CREDENTIAL_PUBLIC_KEYS` and `CREDENTIAL_ACTIVE_KEY_ID` (control API), `CREDENTIAL_PRIVATE_KEYS` (gateway) | A generated keypair ([credentials](credentials.md)). The private key goes to the gateway only |
-| `INTERNAL_API_TOKEN` | A long random value shared by the control API and the gateway only |
+| `INTERNAL_API_TOKEN` | A long random value shared by the control API, the gateway and the lab-worker only |
+| `LAB_DATA_PUBLIC_KEYS` and `LAB_DATA_ACTIVE_KEY_ID` (control API), `LAB_DATA_PRIVATE_KEYS` (lab-worker) | A keypair of their own, generated like the credential one. The private key goes to the worker only |
+| `LAB_LIVE_ALLOWED_HOSTS` | Only hosts whose calls you are willing to pay for from Lab; empty disables live Lab calls |
 | `UPSTREAM_ALLOWED_HOSTS` | Exactly the provider hosts you approve. Nothing else is reachable |
 | `UPSTREAM_REQUIRE_HTTPS` | `true` |
 | `WEB_ORIGINS` | The web app's public origin(s), exactly |

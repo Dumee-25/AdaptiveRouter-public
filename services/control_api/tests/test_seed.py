@@ -2,10 +2,12 @@ import json
 import shutil
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
+from tenax_security.lab_data import item_context, lab_opener_from_config, lab_sealer_from_config
 from tenax_security.vault import (
     CredentialOpener,
     CredentialSealer,
@@ -22,6 +24,7 @@ from app.models import (
     AliasDeployment,
     CapabilityProfile,
     Deployment,
+    EvaluationItem,
     EvaluationSet,
     ModelAlias,
     Organization,
@@ -41,16 +44,29 @@ from app.seed import (
     DEV_TASK_CLASSES,
     SEED_DATA,
     SeedOptions,
+    SeedSummary,
     deployment_id,
     run,
-    seed_dev_data,
 )
+from app.seed import seed_dev_data as _seed_dev_data
 from app.settings import Settings
 
 DEV_KEY = "tx_test_dev_only_key_for_local_use_0000000000000000000"
 ADMIN_EMAIL = "dev@tenax.local"
 ADMIN_PASSWORD = "dev-only-admin-password"
 MOCK_KEY = "dev-mock-provider-key-0123456789"
+LAB_SEALER = lab_sealer_from_config(
+    public_keys_json=None,
+    active_key_id=None,
+    dev_secret="test-only-placeholder",
+    allow_dev_key=True,
+)
+
+
+def seed_dev_data(*args: Any, **kwargs: Any) -> SeedSummary:
+    """The seed as the Compose job runs it: with Lab data keys (development ones here)."""
+    kwargs.setdefault("lab_sealer", LAB_SEALER)
+    return _seed_dev_data(*args, **kwargs)
 
 
 @pytest.fixture
@@ -233,7 +249,7 @@ def test_seed_registers_accounts_deployments_and_one_alias_each(
 ) -> None:
     summary = seed_dev_data(engine, options(), sealer=sealer, passwords=passwords)
 
-    assert (summary.provider_accounts, summary.deployments) == (3, 16)
+    assert (summary.provider_accounts, summary.deployments) == (3, 18)
     with Session(engine) as session:
         names = set(session.scalars(select(Deployment.name)))
         aliases = set(session.scalars(select(ModelAlias.alias)))
@@ -251,8 +267,8 @@ def test_seed_registers_accounts_deployments_and_one_alias_each(
         assert (claude_account.provider_type, claude_account.vendor) == ("anthropic", "mock")
         assert provider.provider_type == "openai_compatible"
         # every deployment has a profile and a declared price
-        assert count(engine, CapabilityProfile) == 16
-        assert count(engine, RateCard) == 16
+        assert count(engine, CapabilityProfile) == 18
+        assert count(engine, RateCard) == 18
         rate = session.scalars(select(RateCard).where(RateCard.deployment_id == local.id)).one()
         assert rate.source == "admin_declared"
         assert rate.verified is False
@@ -333,6 +349,7 @@ def test_seed_publishes_activates_and_points_the_project_at_its_policies(
         "fastest",
         "escalation",
         "failover",
+        "quality-gated",
     }
     with Session(engine) as session:
         project = session.get(Project, DEV_PROJECT_ID)
@@ -357,8 +374,10 @@ def test_seed_records_the_synthetic_quality_evidence_by_deployment(
     seed_dev_data(engine, options(), sealer=sealer, passwords=passwords)
 
     with Session(engine) as session:
-        evaluation_set = session.scalars(select(EvaluationSet)).one()
-        assert (evaluation_set.name, evaluation_set.version) == ("support-classify-examples", 3)
+        evaluation_set = session.scalars(
+            select(EvaluationSet).where(EvaluationSet.name == "support-classify-examples")
+        ).one()
+        assert evaluation_set.version == 3
         names = {d.id: d.name for d in session.scalars(select(Deployment))}
         results = {
             (names[r.deployment_id], r.evaluation_set_version): (r.pass_rate, r.source)
@@ -384,7 +403,7 @@ def test_reseeding_adds_nothing_and_keeps_operator_choices(
     again = seed_dev_data(engine, options(), sealer=sealer, passwords=passwords)
 
     assert again.evaluation_results == 0
-    assert count(engine, RoutingPolicyVersion) == 5  # no new versions
+    assert count(engine, RoutingPolicyVersion) == 6  # no new versions
     with Session(engine) as session:
         project = session.get(Project, DEV_PROJECT_ID)
         assert project is not None
@@ -494,3 +513,48 @@ def test_run_seeds_and_prints_no_secret(engine: Engine, capsys: pytest.CaptureFi
     for secret in (DEV_KEY, ADMIN_PASSWORD, MOCK_KEY):
         assert secret not in out
     assert count(engine, VirtualApiKey) == 1
+
+
+def test_seed_stores_the_synthetic_evaluation_set_sealed_and_never_overwrites_it(
+    engine: Engine, sealer: CredentialSealer, passwords: PasswordService
+) -> None:
+    summary = seed_dev_data(engine, options(), sealer=sealer, passwords=passwords)
+    assert summary.evaluation_sets == ("support-intents",)
+    data = json.loads((SEED_DATA / "evaluations" / "support-intents.json").read_text("utf-8"))
+
+    with Session(engine) as session:
+        row = session.scalars(
+            select(EvaluationSet).where(EvaluationSet.name == "support-intents")
+        ).one()
+        assert (row.version, row.item_count, row.synthetic) == (1, len(data["items"]), True)
+        assert row.content_digest is not None
+        items = session.scalars(
+            select(EvaluationItem).where(EvaluationItem.evaluation_set_id == row.id)
+        ).all()
+        assert len(items) == len(data["items"])
+        # sealed: the plaintext is not in the stored bytes, and only the opener reads it
+        first = data["items"][0]["input"].encode()
+        assert all(first not in item.sealed for item in items)
+        opener = lab_opener_from_config(
+            private_keys_json=None, dev_secret="test-only-placeholder", allow_dev_key=True
+        )
+        one = next(item for item in items if item.ordinal == 1)
+        opened = json.loads(opener.open(one.sealed, context=item_context(row.org_id, row.id, 1, 1)))
+        assert opened == {
+            "input": data["items"][0]["input"],
+            "expected": data["items"][0]["expected"],
+        }
+
+    with Session(engine) as session, session.begin():
+        row = session.scalars(
+            select(EvaluationSet).where(EvaluationSet.name == "support-intents")
+        ).one()
+        row.version = 7  # an operator uploaded new versions since
+
+    again = seed_dev_data(engine, options(), sealer=sealer, passwords=passwords)
+    assert again.evaluation_sets == ()
+    with Session(engine) as session:
+        row = session.scalars(
+            select(EvaluationSet).where(EvaluationSet.name == "support-intents")
+        ).one()
+        assert row.version == 7

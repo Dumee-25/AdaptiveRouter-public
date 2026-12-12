@@ -144,6 +144,7 @@ def test_requests_are_filtered_by_what_happened_to_them(
         routed = add_request(
             db, **ids(org, project), started_at=hour_ago, policy_version_id=version.id
         )
+        lab = add_request(db, **ids(org, project), started_at=hour_ago, origin="lab")
 
     def matching(**params: Any) -> list[str]:
         body = ok(owner.get(requests_url(org), params=params))
@@ -160,6 +161,10 @@ def test_requests_are_filtered_by_what_happened_to_them(
     assert matching(task_class="classify") == [plain.request_id]
     assert matching(policy="cheapest") == [routed.request_id]
     assert matching(request_id=plain.request_id) == [plain.request_id]
+    assert matching(origin="lab") == [lab.request_id]
+    assert lab.request_id not in matching(origin="api")
+    labelled = ok(owner.get(requests_url(org), params={"request_id": lab.request_id}))
+    assert labelled["data"][0]["origin"] == "lab"
 
 
 def test_requests_sort_with_missing_values_last_and_page(

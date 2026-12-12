@@ -16,6 +16,7 @@ from uuid import UUID
 from fastapi import Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from tenax_security.lab_data import LabDataSealer
 from tenax_security.vault import CredentialSealer
 
 from app.connect import UpstreamProber
@@ -23,6 +24,7 @@ from app.errors import ApiError, ErrorCode, forbidden, not_found
 from app.identity.passwords import PasswordService
 from app.identity.rbac import Permission, Role, can
 from app.identity.sessions import CSRF_HEADER, SESSION_COOKIE, csrf_matches, resolve_session
+from app.lab.gateway import LabGateway
 from app.models import OrganizationMembership, Project, User, UserSession
 from app.settings import Settings
 
@@ -55,6 +57,16 @@ def get_prober(request: Request) -> UpstreamProber:
     return prober
 
 
+def get_lab_gateway(request: Request) -> LabGateway:
+    gateway: LabGateway = request.app.state.lab_gateway
+    return gateway
+
+
+def get_lab_sealer(request: Request) -> LabDataSealer | None:
+    sealer: LabDataSealer | None = request.app.state.lab_sealer
+    return sealer
+
+
 def get_now(request: Request) -> datetime:
     now: datetime = request.app.state.clock()
     return now
@@ -66,6 +78,8 @@ Passwords = Annotated[PasswordService, Depends(get_passwords)]
 Sealer = Annotated[CredentialSealer, Depends(get_sealer)]
 Prober = Annotated[UpstreamProber, Depends(get_prober)]
 Now = Annotated[datetime, Depends(get_now)]
+LabGatewayDep = Annotated[LabGateway, Depends(get_lab_gateway)]
+LabSealer = Annotated[LabDataSealer | None, Depends(get_lab_sealer)]
 
 
 @dataclass(frozen=True, slots=True)

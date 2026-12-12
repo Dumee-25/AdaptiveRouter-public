@@ -22,6 +22,12 @@ limits, budgets under concurrent requests, metering, and a Redis outage.
 Phase 5 adds Insights (``smoke_insights.py``): what the control API and the
 console show about that traffic is read back and compared with the rows in
 PostgreSQL, as each organization and role.
+
+Phase 6 adds Tenax Lab (``smoke_lab.py``): benchmarks run by the Lab worker and read
+back against their rows, reproducibility and the simulated/replayed/live labels, an
+evaluation run whose stored result changes what a quality-gated policy admits (seen
+through a routed request and its stored decision), refusals, and the console's Lab
+pages.
 Standard library only; run it through ``tasks.py smoke``.
 
 Checks use ``expect`` rather than ``assert`` so they still run under
@@ -47,6 +53,8 @@ from smoke_connect import Context as ConnectContext
 from smoke_connect import connect_checks
 from smoke_insights import Context as InsightsContext
 from smoke_insights import insights_checks
+from smoke_lab import Context as LabContext
+from smoke_lab import lab_checks
 from smoke_resilience import Context as ResilienceContext
 from smoke_resilience import resilience_checks
 
@@ -64,6 +72,8 @@ PUBLISHED_PORTS = {
     "postgres": 5432,
     "redis": 6379,
 }
+# Long-running services with a health check that publish no port.
+UNPUBLISHED = ("lab-worker",)
 ONE_SHOTS = ("migrate", "seed")
 UP_TIMEOUT_SECONDS = 300
 FIXED_CONTENT = "This is a deterministic response from mock-llm."
@@ -120,6 +130,24 @@ def sql(query: str, **variables: str) -> str:
     )  # fmt: skip
     expect(result.returncode == 0, f"psql failed: {(result.stdout + result.stderr).strip()}")
     return result.stdout.strip()
+
+
+def stored_anywhere(text: str) -> bool:
+    """Whether a text appears anywhere in the database's data.
+
+    Dumps every table's rows (``pg_dump --data-only``) inside the postgres container
+    and searches them: how the smoke test proves that something was never stored.
+    """
+    # bytes, not text: the dump is UTF-8 whatever this machine's locale is
+    result = subprocess.run(
+        [_docker(), "compose", "exec", "-T", "postgres", "sh", "-c",
+         'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --data-only --no-owner'],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+    )  # fmt: skip
+    expect(result.returncode == 0, f"pg_dump failed: {result.stderr.decode(errors='replace')}")
+    return text.encode() in result.stdout
 
 
 def sql_eventually(
@@ -303,7 +331,7 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
     rows = container_rows()
 
     def services_healthy() -> None:
-        for service in PUBLISHED_PORTS:
+        for service in (*PUBLISHED_PORTS, *UNPUBLISHED):
             row = row_for(rows, service)
             expect(row["State"] == "running", f"{service}: state is {row['State']}")
             expect(row.get("Health") == "healthy", f"{service}: health is {row.get('Health')!r}")
@@ -319,7 +347,7 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
             address = published_address(service, port)
             expect(address.startswith("127.0.0.1:"), f"{service} is published on {address}")
 
-    results.check("all six services are running and healthy", services_healthy)
+    results.check("all seven services are running and healthy", services_healthy)
     results.check("migrate and seed jobs exited 0", one_shots_succeeded)
     results.check("every published port is bound to 127.0.0.1", loopback_only)
 
@@ -870,6 +898,22 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
         InsightsContext(web=web, control_api=control_api, expect=expect, sql=sql),
         people,
         traffic,
+        results.check,
+    )
+
+    # --- Phase 6: Tenax Lab ----------------------------------------------------------------
+    lab_checks(
+        LabContext(
+            web=web,
+            control_api=control_api,
+            gateway=gateway,
+            dev_key=key,
+            expect=expect,
+            http=http,
+            sql=sql,
+            stored_anywhere=stored_anywhere,
+        ),
+        people,
         results.check,
     )
     results.check("the official OpenAI SDK works against the gateway", official_sdk)

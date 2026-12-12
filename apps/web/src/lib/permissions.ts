@@ -29,6 +29,10 @@ export const PERMISSIONS = {
   insightsRead: "insights.read",
   spendRead: "spend.read",
   tracesRead: "traces.read",
+  labRead: "lab.read",
+  labRun: "lab.run",
+  labRunLive: "lab.run_live",
+  evaluationsManage: "evaluations.manage",
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];

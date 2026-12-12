@@ -94,6 +94,30 @@ const GROUPS: ReadonlyArray<{ title: string; items: readonly NavItem[] }> = [
     ],
   },
   {
+    title: "Lab",
+    items: [
+      {
+        href: "/console/lab",
+        label: "Benchmarks",
+        needs: PERMISSIONS.labRead,
+        project: true,
+        exact: true,
+      },
+      {
+        href: "/console/lab/evaluations",
+        label: "Evaluation sets",
+        needs: PERMISSIONS.labRead,
+        project: true,
+      },
+      {
+        href: "/console/lab/playground",
+        label: "Playground",
+        needs: PERMISSIONS.labRun,
+        project: true,
+      },
+    ],
+  },
+  {
     title: "Admin",
     items: [
       {

@@ -1,5 +1,5 @@
 /**
- * Generated from the Tenax Control API OpenAPI baseline (version 0.3.0).
+ * Generated from the Tenax Control API OpenAPI baseline (version 0.4.0).
  * Do not edit: run `npm run generate:api` (or `uv run scripts/tasks.py openapi`).
  */
 
@@ -85,6 +85,88 @@ export interface AuditEventOut {
   subject: string;
 }
 
+export interface BaselineRef {
+  alias?: string | null;
+  strategy: "cheapest" | "fastest" | "priority" | "fixed";
+}
+
+export interface BenchmarkCreate {
+  baselines?: Array<BaselineRef>;
+  confirm_billable?: boolean;
+  kind: "simulated" | "replayed" | "live";
+  max_spend_usd?: number | string | null;
+  name: string;
+  policies: Array<PolicyChoice>;
+  repetitions?: number;
+  seed?: number | null;
+  window?: Window | null;
+  workload?: WorkloadRef | null;
+}
+
+export interface BenchmarkDetail {
+  created_at: string;
+  decisions_digest: string | null;
+  error_code: string | null;
+  finished_at: string | null;
+  id: string;
+  kind: "simulated" | "replayed" | "live";
+  label: string;
+  max_spend_usd: string | null;
+  name: string;
+  policies: Array<ComparedOut>;
+  project_id: string;
+  repetitions: number;
+  report: Record<string, unknown> | null;
+  requested_by: string | null;
+  rerun_of: string | null;
+  results_digest: string | null;
+  sample_size: number;
+  seed: number;
+  snapshot_captured_at: string;
+  snapshot_digest: string;
+  spent_uncertain: boolean;
+  spent_usd: string;
+  started_at: string | null;
+  status: "queued" | "running" | "succeeded" | "failed";
+  window: Record<string, string> | null;
+  workload: Record<string, unknown> | null;
+}
+
+export interface BenchmarkList {
+  data: Array<BenchmarkOut>;
+  limit: number;
+  offset: number;
+  total: number;
+}
+
+export interface BenchmarkOut {
+  created_at: string;
+  decisions_digest: string | null;
+  error_code: string | null;
+  finished_at: string | null;
+  id: string;
+  kind: "simulated" | "replayed" | "live";
+  label: string;
+  max_spend_usd: string | null;
+  name: string;
+  policies: Array<ComparedOut>;
+  project_id: string;
+  repetitions: number;
+  requested_by: string | null;
+  rerun_of: string | null;
+  results_digest: string | null;
+  sample_size: number;
+  seed: number;
+  snapshot_captured_at: string;
+  snapshot_digest: string;
+  spent_uncertain: boolean;
+  spent_usd: string;
+  started_at: string | null;
+  status: "queued" | "running" | "succeeded" | "failed";
+  window: Record<string, string> | null;
+  workload: Record<string, unknown> | null;
+}
+
 export interface BudgetCreate {
   alert_threshold_percent?: number;
   limit_mode?: "hard" | "soft";
@@ -146,6 +228,17 @@ export interface CapabilitiesBody {
 export interface CodeCount {
   code: string;
   count: number;
+}
+
+export interface ComparedOut {
+  derived_from: string | null;
+  document_hash: string;
+  key: string;
+  kind: "published" | "baseline";
+  label: string;
+  name: string;
+  policy_version_id: string | null;
+  version: number | null;
 }
 
 export interface CostOut {
@@ -325,6 +418,96 @@ export interface EstimatedDifference {
   shadow: EstimateSide;
 }
 
+export interface EvaluationRunCreate {
+  confirm_billable?: boolean;
+  deployment_ids: Array<string>;
+  max_spend_usd: number | string;
+}
+
+export interface EvaluationRunList {
+  data: Array<EvaluationRunOut>;
+  limit: number;
+  offset: number;
+  total: number;
+}
+
+export interface EvaluationRunOut {
+  created_at: string;
+  error_code: string | null;
+  evaluation_set_id: string;
+  finished_at: string | null;
+  id: string;
+  label: "live measured";
+  max_spend_usd: string;
+  project_id: string;
+  requested_by: string | null;
+  set_version: number;
+  spent_uncertain: boolean;
+  spent_usd: string;
+  started_at: string | null;
+  status: "queued" | "running" | "succeeded" | "failed";
+  summary: Array<Record<string, unknown>> | null;
+  targets: Array<Record<string, unknown>>;
+}
+
+export interface EvaluationSetCreate {
+  instructions?: string | null;
+  items: Array<ItemIn>;
+  max_output_tokens?: number | null;
+  min_samples?: number | null;
+  name: string;
+  pass_bar?: number | string | null;
+  scoring_method: "exact_match" | "field_match" | "schema_validity";
+  synthetic: boolean;
+  task_class: string;
+}
+
+export interface EvaluationSetDetail {
+  content_digest: string | null;
+  created_at: string;
+  id: string;
+  item_count: number;
+  items_available: boolean;
+  items_purged_at: string | null;
+  max_output_tokens: number;
+  min_samples: number | null;
+  name: string;
+  pass_bar: string | null;
+  project_id: string;
+  results: Array<QualityResultOut>;
+  scoring_method: string;
+  synthetic: boolean;
+  task_class: string;
+  updated_at: string | null;
+  version: number;
+}
+
+export interface EvaluationSetList {
+  data: Array<EvaluationSetOut>;
+  limit: number;
+  offset: number;
+  total: number;
+}
+
+export interface EvaluationSetOut {
+  content_digest: string | null;
+  created_at: string;
+  id: string;
+  item_count: number;
+  items_available: boolean;
+  items_purged_at: string | null;
+  max_output_tokens: number;
+  min_samples: number | null;
+  name: string;
+  pass_bar: string | null;
+  project_id: string;
+  scoring_method: string;
+  synthetic: boolean;
+  task_class: string;
+  updated_at: string | null;
+  version: number;
+}
+
 export interface FlipConditionOut {
   achievable: boolean;
   objective: string;
@@ -364,6 +547,16 @@ export interface IssueOut {
   code: string;
   message: string;
   path: string;
+}
+
+export interface ItemIn {
+  expected: unknown;
+  input: string;
+}
+
+export interface ItemsIn {
+  instructions?: string | null;
+  items: Array<ItemIn>;
 }
 
 export interface KeyCreate {
@@ -575,9 +768,52 @@ export interface PeriodStatus {
   used_percent: string;
 }
 
+export interface PlaygroundCall {
+  alias?: string | null;
+  max_tokens?: number | null;
+  messages: Array<PlaygroundMessage>;
+  policy?: string | null;
+  stream?: boolean;
+  task_class: string;
+}
+
+export interface PlaygroundMessage {
+  content: string;
+  role: "system" | "developer" | "user" | "assistant";
+}
+
+export interface PlaygroundOutcome {
+  attempts: number;
+  code: string | null;
+  cost_uncertain: boolean;
+  cost_usd: string | null;
+  duration_ms: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  reasons: Record<string, Array<string>>;
+  request_id: string | null;
+  served_alias: string | null;
+  status: "succeeded" | "failed" | "refused";
+  ttfb_ms: number | null;
+}
+
+export interface PlaygroundResult {
+  considered: Array<string>;
+  content: string | null;
+  decision: Record<string, unknown>;
+  label: "live measured";
+  outcome: PlaygroundOutcome;
+  policy: Record<string, unknown>;
+}
+
 /** A policy document (SPEC.md section 9.2), exactly as it would be published. */
 export interface PolicyBody {
   document: Record<string, unknown>;
+}
+
+export interface PolicyChoice {
+  name: string;
+  version?: number | null;
 }
 
 export interface PolicyList {
@@ -687,6 +923,20 @@ export interface QualityOut {
   value?: number | null;
 }
 
+export interface QualityResultOut {
+  capability_version: number;
+  deployment_id: string;
+  deployment_name: string | null;
+  error_count: number | null;
+  evaluated_at: string;
+  evaluation_set_version: number;
+  pass_rate: string;
+  passed: boolean | null;
+  run_id: string | null;
+  sample_count: number;
+  source: string;
+}
+
 export interface RateCardBody {
   currency?: "USD";
   input_per_million: number | string;
@@ -755,6 +1005,7 @@ export interface RequestSummary {
   error_code: string | null;
   fallbacks: number;
   key: KeyRef | null;
+  origin: "api" | "lab";
   policy: PolicyRef | null;
   project: ProjectRef;
   request_id: string;
@@ -781,6 +1032,10 @@ export interface RequestTrace {
   spend_visible: boolean;
 }
 
+export interface Rerun {
+  confirm_billable?: boolean;
+}
+
 export interface ReservationOut {
   attempt_ordinal: number;
   created_at: string;
@@ -791,6 +1046,36 @@ export interface ReservationOut {
   state: "reserved" | "settled" | "expired";
 }
 
+export interface ResultList {
+  data: Array<ResultOut>;
+  limit: number;
+  offset: number;
+  total: number;
+}
+
+export interface ResultOut {
+  attempts: number;
+  case_id: string;
+  cost_uncertain: boolean;
+  cost_usd: string | null;
+  error_code: string | null;
+  fallback: boolean;
+  latency_ms: number | null;
+  measurement: "simulated" | "estimated" | "measured";
+  outcome: "succeeded" | "failed" | "rejected" | "unknown";
+  policy_key: string;
+  quality_pass: boolean | null;
+  repetition: number;
+  request_id: string | null;
+  sample: number;
+  selected_alias: string | null;
+  selection_reason: string | null;
+  served_alias: string | null;
+  served_deployment_id: string | null;
+  task_class: string;
+  ttfb_ms: number | null;
+}
+
 export type Role = "owner" | "admin" | "engineer" | "analyst" | "viewer";
 
 /** How often the active policy chose ``served_alias`` while the shadow chose ``shadow_alias``. */
@@ -799,6 +1084,23 @@ export interface RoutePair {
   count: number;
   served_alias: string | null;
   shadow_alias: string | null;
+}
+
+export interface RunItemList {
+  data: Array<RunItemOut>;
+  limit: number;
+  offset: number;
+  total: number;
+}
+
+export interface RunItemOut {
+  cost_usd: string | null;
+  deployment_id: string;
+  duration_ms: number | null;
+  error_code: string | null;
+  ordinal: number;
+  outcome: "pass" | "fail" | "error";
+  request_id: string | null;
 }
 
 /** Requests whose successful attempt went to this deployment through this alias. */
@@ -959,5 +1261,33 @@ export interface VersionOut {
   published_at: string;
   published_by: string;
   shadow: boolean;
+  version: number;
+}
+
+export interface Window {
+  end: string;
+  start: string;
+}
+
+export interface WorkloadList {
+  data: Array<WorkloadOut>;
+  limit: number;
+  offset: number;
+  total: number;
+}
+
+export interface WorkloadOut {
+  cases: number;
+  description: string;
+  digest: string;
+  name: string;
+  samples_per_repetition: number;
+  synthetic: boolean;
+  task_classes: Array<string>;
+  version: number;
+}
+
+export interface WorkloadRef {
+  name: string;
   version: number;
 }

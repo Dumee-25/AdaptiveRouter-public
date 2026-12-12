@@ -10,7 +10,10 @@ It creates, for one organization and project:
 - provider accounts and deployments from ``seed_data/catalog.json``, each
   deployment reachable through an alias of the same name;
 - a virtual key (``DEV_SEED_API_KEY``);
-- synthetic quality evidence and the policies in ``seed_data/policies``.
+- synthetic quality evidence and the policies in ``seed_data/policies``;
+- the synthetic evaluation sets in ``seed_data/evaluations`` (Tenax Lab), their
+  items sealed for the Lab worker like any others, created once and never
+  overwritten, so a version an operator uploads or a purge stays as left.
 
 Re-running never overrides an operator's choices: rows that exist are left as
 they are, a policy that already has an active version keeps it, and a default or
@@ -19,8 +22,8 @@ shadow pointer that has ever been set or cleared stays as left.
 The provider accounts are marked ``active`` without a probe, because this job
 runs before the gateway starts. ``POST /api/v1/providers/{id}/test`` verifies
 them through the real path. The quality results are **synthetic fixtures**, not
-measurements of any model; they exist so the quality gate has evidence to act on
-until Tenax Lab produces real results (SPEC.md section 19, Phase 6).
+measurements of any model, labelled ``source = 'seed'``; Tenax Lab's evaluation runs
+record measured ones (``source = 'lab'``).
 """
 
 import json
@@ -35,6 +38,7 @@ from typing import Any
 
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
+from tenax_security.lab_data import LabDataSealer, lab_sealer_from_config
 from tenax_security.vault import CredentialSealer, VaultError, sealer_from_config
 from tenax_security.virtual_keys import hash_key, is_valid_key_format, key_prefix
 
@@ -42,6 +46,8 @@ from app import policies
 from app.connect import apply_credential, seal_credential
 from app.db import create_db_engine
 from app.identity.passwords import PasswordService
+from app.lab import evaluations as lab_evaluations
+from app.lab.scoring import check_expected
 from app.models import (
     AliasDeployment,
     AuditEvent,
@@ -101,6 +107,7 @@ class SeedSummary:
     deployments: int = 0
     admin_email: str | None = None
     created_admin: bool = False
+    evaluation_sets: tuple[str, ...] = field(default=())
 
 
 @dataclass(frozen=True)
@@ -287,6 +294,10 @@ def _seed_quality(session: Session, project: Project, data: Mapping[str, Any]) -
         if row is None:
             row = EvaluationSet(org_id=project.org_id, project_id=project.id, name=entry["name"])
             session.add(row)
+        elif row.content_digest is not None or row.items_purged_at is not None:
+            # Managed through Tenax Lab since (items uploaded or purged): leave it be.
+            sets[row.name] = row
+            continue
         row.task_class = entry["task_class"]
         row.version = int(entry["version"])
         row.scoring_method = entry["scoring_method"]
@@ -331,6 +342,58 @@ def _seed_quality(session: Session, project: Project, data: Mapping[str, Any]) -
         added += 1
     session.flush()
     return added
+
+
+def _seed_lab_sets(
+    session: Session, project: Project, seed_dir: Path, sealer: LabDataSealer | None
+) -> tuple[str, ...]:
+    """Synthetic evaluation sets with sealed items. Created once, never overwritten."""
+    created: list[str] = []
+    for path in sorted((seed_dir / "evaluations").glob("*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        exists = session.scalar(
+            select(EvaluationSet.id).where(
+                EvaluationSet.project_id == project.id, EvaluationSet.name == data["name"]
+            )
+        )
+        if exists is not None:
+            continue
+        if sealer is None:
+            raise ValueError(
+                "evaluation sets need Lab data keys (DEV_ENCRYPTION_KEY in development)"
+            )
+        items = []
+        for item in data["items"]:
+            check_expected(data["scoring_method"], item["expected"])
+            items.append(lab_evaluations.ItemContent(str(item["input"]), item["expected"]))
+        row = EvaluationSet(
+            org_id=project.org_id,
+            project_id=project.id,
+            name=data["name"],
+            task_class=data["task_class"],
+            version=1,
+            scoring_method=data["scoring_method"],
+            item_count=0,
+            synthetic=bool(data["synthetic"]),
+            pass_bar=Decimal(data["pass_bar"]) if data.get("pass_bar") else None,
+            min_samples=data.get("min_samples"),
+            max_output_tokens=data.get("max_output_tokens"),
+            created_at=EVALUATED_AT,
+        )
+        session.add(row)
+        session.flush()
+        lab_evaluations.store_version(
+            session,
+            sealer,
+            row,
+            version=1,
+            instructions=data.get("instructions"),
+            items=items,
+            now=EVALUATED_AT,
+        )
+        created.append(row.name)
+    session.flush()
+    return tuple(created)
 
 
 def _pointer_was_managed(session: Session, project: Project, *events: str) -> bool:
@@ -418,6 +481,7 @@ def seed_dev_data(
     sealer: CredentialSealer,
     passwords: PasswordService | None = None,
     seed_dir: Path = SEED_DATA,
+    lab_sealer: LabDataSealer | None = None,
 ) -> SeedSummary:
     if not is_valid_key_format(options.api_key):
         raise ValueError("DEV_SEED_API_KEY is not a valid virtual key (tx_<live|test>_<32+ chars>)")
@@ -460,6 +524,7 @@ def seed_dev_data(
         accounts, deployments = _seed_catalog(session, catalog, options, sealer)
         _seed_aliases(session, project, catalog)
         results = _seed_quality(session, project, quality)
+        lab_sets = _seed_lab_sets(session, project, seed_dir, lab_sealer)
         published, not_activated = _seed_policies(session, project, documents)
 
         return SeedSummary(
@@ -474,6 +539,7 @@ def seed_dev_data(
             deployments=deployments,
             admin_email=admin_email,
             created_admin=created_admin,
+            evaluation_sets=lab_sets,
         )
 
 
@@ -494,6 +560,18 @@ def run(settings: Settings, engine: Engine | None = None) -> int:
     except VaultError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    lab_sealer: LabDataSealer | None = None
+    if settings.lab_data_public_keys or settings.dev_encryption_key:
+        try:
+            lab_sealer = lab_sealer_from_config(
+                public_keys_json=settings.lab_data_public_keys,
+                active_key_id=settings.lab_data_active_key_id,
+                dev_secret=settings.dev_encryption_key,
+                allow_dev_key=True,
+            )
+        except VaultError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
 
     passwords = PasswordService(
         time_cost=settings.argon2_time_cost,
@@ -516,7 +594,9 @@ def run(settings: Settings, engine: Engine | None = None) -> int:
         settings.database_url, connect_timeout_seconds=settings.database_connect_timeout_seconds
     )
     try:
-        summary = seed_dev_data(db_engine, options, sealer=sealer, passwords=passwords)
+        summary = seed_dev_data(
+            db_engine, options, sealer=sealer, passwords=passwords, lab_sealer=lab_sealer
+        )
     except (ValueError, policies.PolicyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -531,6 +611,8 @@ def run(settings: Settings, engine: Engine | None = None) -> int:
         f"{summary.provider_accounts} provider accounts and {summary.deployments} deployments "
         f"added; policies: {', '.join(summary.policies)}"
     )
+    if summary.evaluation_sets:
+        print(f"evaluation sets created (synthetic): {', '.join(summary.evaluation_sets)}")
     if summary.admin_email:
         print(f"sign-in: {summary.admin_email} (owner of the development organization)")
     if summary.not_activated:

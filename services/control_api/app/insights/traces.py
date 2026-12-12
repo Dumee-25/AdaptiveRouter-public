@@ -42,6 +42,7 @@ from app.insights.schemas import (
     MarginOut,
     RateCardRef,
     RequestList,
+    RequestOrigin,
     RequestStatus,
     RequestSummary,
     RequestTrace,
@@ -87,6 +88,7 @@ class RequestFilters:
     policy: str | None = None
     request_id: str | None = None
     has_fallback: bool | None = None
+    origin: RequestOrigin | None = None
 
 
 def _sent_attempt(*condition: sa.ColumnElement[bool]) -> sa.Exists:
@@ -121,6 +123,8 @@ def _filter_clauses(scope: Scope, filters: RequestFilters) -> list[sa.ColumnElem
         where.append(R.policy_version_id.in_(versions))
     if filters.request_id is not None:
         where.append(R.request_id == filters.request_id)
+    if filters.origin is not None:
+        where.append(R.origin == filters.origin)
     if filters.has_fallback is True:
         where.append(_sent_attempt(A.kind == "fallback"))
     elif filters.has_fallback is False:
@@ -258,6 +262,7 @@ def _summary(
         task_class=row.task_class,
         requested_model=row.requested_model,
         streamed=row.streamed,
+        origin=row.origin,
         status=row.status,
         error_code=row.error_code,
         served_alias=row.served_alias,

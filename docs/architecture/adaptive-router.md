@@ -121,14 +121,18 @@ choice flipped on a 0.0005 margin once observed outputs were short.)
 ## 5. The explanation
 
 `Decision.to_dict()` is what is stored and returned, with
-`schema_version: 2` (version 1 lacked the Phase 4 reason codes and
+`schema_version: 3`. Version 1 lacked the Phase 4 reason codes and
 `budget_remaining_usd`, the tightest hard budget's remaining amount when the project has
-one; stored version 1 decisions are left as they were). It holds fields the engine
+one. Version 2 lacked `request`, the features the decision was made from (Phase 6): the
+input length in characters, the message roles, `max_tokens`, whether the request streamed
+and the alias it named, if any. Never content. Tenax Lab replays a recorded decision from
+them exactly; for older decisions it infers what it can and says so (ADR 0030). Stored
+decisions of earlier versions are left as they were. It holds fields the engine
 computed, not prose:
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "policy": {"name": "balanced-support", "version": 2},
   "strategy": "weighted",
   "task_class": "classify",
@@ -155,6 +159,8 @@ computed, not prose:
       {"objective": "reliability", "achievable": false, "reason": "REQUIRED_UTILITY_ABOVE_BOUND"}
     ]
   },
+  "request": {"input_chars": 60, "roles": ["user"], "max_tokens": null,
+              "streaming": false, "explicit_alias": null},
   "evaluation_ms": 0.31
 }
 ```
@@ -167,6 +173,18 @@ range; if that exceeds the range, or the weight is 0, it is `achievable: false`.
 It is **not** a confidence or a probability, and is not labelled as one. The
 `ranking` after the selected alias lists the eligible backups, in the order the
 gateway falls back to them before the first byte (ADR 0023).
+
+## Stored snapshots (Phase 6)
+
+`adaptive_router.snapshots.RoutingSnapshotDocument` is the snapshot as a document: the
+catalog's candidates (with deployment ids, names, models and upstream hosts as labels),
+the evidence per task class keyed by deployment (evaluation sets, quality results,
+output-length statistics), circuit state and the remaining budget. `inputs(request,
+policy)` maps the evidence onto aliases exactly as the gateway's `RoutingService` does,
+so a decision made from a stored snapshot equals the one the gateway would have made from
+the same state. Tenax Lab captures one per run, stores it with the run, and makes every
+decision of the run from it; its canonical JSON has a SHA-256 digest that the report
+shows. It holds no credential, no URL beyond the host and no request content.
 
 ## Verification
 

@@ -74,6 +74,9 @@ class RequestStart:
     task_class: str
     streamed: bool
     started_at: datetime
+    # "api": an application's request. "lab": a call Tenax Lab made (a live benchmark,
+    # an evaluation run or the playground); it has no key and no routing decision.
+    origin: str = "api"
 
 
 class RequestStatus(StrEnum):
@@ -205,6 +208,7 @@ class SqlLedger:
                     requested_model=request.requested_model[:100],
                     task_class=request.task_class,
                     streamed=request.streamed,
+                    origin=request.origin,
                     status=RequestStatus.IN_PROGRESS.value,
                     attempt_count=0,
                     cost_uncertain=False,

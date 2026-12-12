@@ -65,6 +65,8 @@ export interface RequestOptions {
   body?: unknown;
   auth?: Auth | null;
   query?: Query;
+  /** Overrides the client's timeout for one slow call (a Lab playground call). */
+  timeoutMs?: number;
 }
 
 function url(config: ClientConfig, path: string, query?: Query): string {
@@ -152,7 +154,9 @@ export async function rawRequest(
         options.body === undefined ? undefined : JSON.stringify(options.body),
       cache: "no-store",
       redirect: "manual",
-      signal: AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      signal: AbortSignal.timeout(
+        options.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      ),
     });
   } catch {
     throw new ApiError(

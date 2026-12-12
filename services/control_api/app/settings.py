@@ -69,6 +69,22 @@ class Settings(BaseSettings):
     # A bearer token shared with the gateway; long and random, never shown to a browser.
     internal_api_token: str | None = Field(default=None, min_length=32)
 
+    # --- Tenax Lab (ADRs 0030, 0031) ------------------------------------------------------------
+    # Evaluation items are sealed to these PUBLIC keys (JSON of key id to base64url key);
+    # only the Lab worker, which holds LAB_DATA_PRIVATE_KEYS, can open them. In development
+    # both derive from DEV_ENCRYPTION_KEY.
+    lab_data_public_keys: str | None = None
+    lab_data_active_key_id: str | None = None
+    # The worker only. Never give these to the API process.
+    lab_data_private_keys: str | None = None
+    # The worker's loop: how often it looks for queued runs, and when a running run
+    # whose heartbeat stopped is declared lost.
+    lab_poll_seconds: float = Field(default=1.0, gt=0, le=60)
+    lab_stale_after_seconds: int = Field(default=120, ge=10)
+    # Where the worker touches a file on every loop; its health check reads the age. It
+    # holds a timestamp and nothing else (Compose mounts /tmp as the worker's tmpfs).
+    lab_heartbeat_file: str = "/tmp/tenax-lab-worker.heartbeat"  # noqa: S108
+
     @property
     def signup_allowed(self) -> bool:
         if self.signup_enabled is not None:

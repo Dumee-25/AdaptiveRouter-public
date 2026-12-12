@@ -12,6 +12,7 @@ measured, not before.
 """
 
 from collections import OrderedDict
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Protocol
@@ -27,11 +28,13 @@ from app.metering.ledger import budget_view
 from app.metering.tables import budget_accounts, budget_periods
 from app.routing.catalog_store import CatalogRow, CatalogRules, build_catalog
 from app.routing.snapshot import (
+    LabState,
     LoadedPolicy,
     OutputStatsRecord,
     PolicyRef,
     QualityRecord,
     RoutingSnapshot,
+    TaskEvidence,
 )
 from app.routing.tables import (
     AGGREGATE_DEPLOYMENT_ID,
@@ -68,6 +71,15 @@ class RoutingStore(Protocol):
 
     async def catalog(self, project_id: UUID) -> Catalog:
         """Just the project's catalog (for ``GET /v1/models``)."""
+        ...
+
+    async def lab_state(
+        self, org_id: UUID, project_id: UUID, task_classes: Sequence[str]
+    ) -> LabState | None:
+        """The catalog and the evidence for these task classes, with no policy (Tenax Lab).
+
+        None when the project does not exist or belongs to another organization.
+        """
         ...
 
     async def ping(self) -> bool:
@@ -155,6 +167,28 @@ class SqlRoutingStore:
     async def catalog(self, project_id: UUID) -> Catalog:
         async with self._engine.connect() as connection:
             return await self._catalog(connection, project_id)
+
+    async def lab_state(
+        self, org_id: UUID, project_id: UUID, task_classes: Sequence[str]
+    ) -> LabState | None:
+        async with self._engine.connect() as connection:
+            owner = (
+                await connection.execute(
+                    sa.select(projects.c.org_id).where(projects.c.id == project_id)
+                )
+            ).scalar_one_or_none()
+            if owner is None or owner != org_id:
+                return None
+            catalog = await self._catalog(connection, project_id)
+            evidence: dict[str, TaskEvidence] = {}
+            for task_class in sorted(set(task_classes)):
+                sets, results = await self._evidence(connection, project_id, task_class)
+                stats = await self._output_stats(connection, project_id, task_class)
+                evidence[task_class] = TaskEvidence(sets, results, stats)
+            budgets = await budget_view(
+                connection, org_id=org_id, project_id=project_id, today=datetime.now(UTC).date()
+            )
+        return LabState(catalog, evidence, budgets.remaining_usd)
 
     # --- the catalog -------------------------------------------------------------
 

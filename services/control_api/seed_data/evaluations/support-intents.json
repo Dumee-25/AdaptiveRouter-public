@@ -1,0 +1,109 @@
+{
+  "_note": "SYNTHETIC evaluation set: invented support tickets with their labels, written to exercise Tenax quality gates. Not anyone's traffic. The seed stores it sealed, like any evaluation set, and never overwrites a set that already exists.",
+  "name": "support-intents",
+  "task_class": "classify",
+  "scoring_method": "exact_match",
+  "synthetic": true,
+  "pass_bar": "0.90",
+  "min_samples": 20,
+  "max_output_tokens": 8,
+  "instructions": "Classify the support ticket as exactly one of: billing, account, technical, other. Answer with the label only.",
+  "items": [
+    {
+      "input": "My card was charged for a plan I cancelled.",
+      "expected": "billing"
+    },
+    {
+      "input": "Please send me a copy of the March invoice.",
+      "expected": "billing"
+    },
+    {
+      "input": "Can I get a refund for the unused months?",
+      "expected": "billing"
+    },
+    {
+      "input": "The payment failed but the order went through.",
+      "expected": "billing"
+    },
+    {
+      "input": "Why is the subscription more expensive than last year?",
+      "expected": "billing"
+    },
+    {
+      "input": "Do you offer a lower price for charities?",
+      "expected": "billing"
+    },
+    {
+      "input": "I forgot my password and the reset link expired.",
+      "expected": "account"
+    },
+    {
+      "input": "How do I change the email on my profile?",
+      "expected": "account"
+    },
+    {
+      "input": "My username shows the wrong spelling.",
+      "expected": "account"
+    },
+    {
+      "input": "I get logged out every time I sign in on my phone.",
+      "expected": "account"
+    },
+    {
+      "input": "Someone else may have access to my account.",
+      "expected": "account"
+    },
+    {
+      "input": "The login code never arrives.",
+      "expected": "account"
+    },
+    {
+      "input": "The page shows an error when I upload a photo.",
+      "expected": "technical"
+    },
+    {
+      "input": "The app is very slow since the last update.",
+      "expected": "technical"
+    },
+    {
+      "input": "Your API returns a timeout for large reports.",
+      "expected": "technical"
+    },
+    {
+      "input": "The install fails with a missing library.",
+      "expected": "technical"
+    },
+    {
+      "input": "The export button is broken in the web version.",
+      "expected": "technical"
+    },
+    {
+      "input": "Charts crash the browser tab on my laptop.",
+      "expected": "technical"
+    },
+    {
+      "input": "What are your opening hours on Saturdays?",
+      "expected": "other"
+    },
+    {
+      "input": "I would like to suggest a new feature for teams.",
+      "expected": "other"
+    },
+    {
+      "input": "Is there a newsletter I can follow?",
+      "expected": "other"
+    },
+    {
+      "input": "Thank you for the quick help yesterday.",
+      "expected": "other"
+    },
+    {
+      "input": "Where is your head office located?",
+      "expected": "other"
+    },
+    {
+      "input": "Do you have any job openings?",
+      "expected": "other"
+    }
+  ]
+}

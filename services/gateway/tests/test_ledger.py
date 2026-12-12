@@ -161,6 +161,7 @@ async def test_a_request_is_opened_attempted_and_closed(
         cost = (await connection.execute(sa.select(cost_observations))).one()
     assert (row.status, row.attempt_count, row.served_alias) == ("succeeded", 1, "mock-ok")
     assert row.request_id == request.request_id
+    assert row.origin == "api"
     assert (attempt_row.request_id, attempt_row.ordinal, attempt_row.outcome) == (
         request.id,
         1,
@@ -173,6 +174,18 @@ async def test_a_request_is_opened_attempted_and_closed(
     )
     assert cost.attempt_id == record.id
     assert cost.source == "calculated_from_reported_usage"
+
+
+async def test_a_lab_request_is_recorded_as_such_with_no_key(
+    engine: AsyncEngine, ledger: SqlLedger
+) -> None:
+    await ledger.begin(
+        start(origin="lab", key_id=None, policy_version_id=None, requested_model="lab/benchmark")
+    )
+
+    async with engine.connect() as connection:
+        row = (await connection.execute(sa.select(inference_requests))).one()
+    assert (row.origin, row.key_id, row.requested_model) == ("lab", None, "lab/benchmark")
 
 
 async def test_no_budget_no_reservation(ledger: SqlLedger) -> None:
