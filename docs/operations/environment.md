@@ -7,6 +7,12 @@ them. `.env` is git-ignored and must never be committed.
 All defaults below are **development-only**. Do not reuse them in a shared or
 hosted environment: see [Running outside development](#running-outside-development).
 
+**Secrets from files.** The gateway, the control API (and its jobs) and the lab-worker
+also read any setting from a file named after it, in lower case, in the directory
+`SECRETS_DIR` names (`/run/secrets/database_url`, `/run/secrets/credential_private_keys`).
+An environment variable wins over a file. This is how the staging stack passes secrets
+without putting them in a container's environment ([ADR 0035](../adr/0035-secrets-from-files.md)).
+
 ## Read by Docker Compose (`.env`)
 
 | Variable | Default | Purpose | Secret |
@@ -28,6 +34,8 @@ hosted environment: see [Running outside development](#running-outside-developme
 | `POSTGRES_USER` | `tenax` | Database user | no |
 | `POSTGRES_PASSWORD` | `tenax-dev-only-password` | Database password; keep it URL-safe because it is placed in `DATABASE_URL` | **yes** |
 | `POSTGRES_DB` | `tenax` | Database name | no |
+| `GATEWAY_DATABASE_PASSWORD` | `tenax-dev-only-gateway-db-password` | The password of `tenax_gateway`, the gateway's own database role ([ADR 0032](../adr/0032-a-least-privilege-database-role-for-the-gateway.md)); the migrate job sets it. URL-safe | **yes** |
+| `LOGIN_IP_MAX_ATTEMPTS`, `SIGNUP_IP_MAX_ATTEMPTS` | `200`, `200` | The development stack's per-address limits, raised so the smoke test's many sign-ins from one address pass. Unset outside development to get the defaults below | no |
 
 ## Read by the services
 
@@ -37,7 +45,9 @@ Compose sets the ones marked "set by Compose"; the rest take their defaults.
 
 | Variable | Default | Accepted values | Purpose |
 |---|---|---|---|
-| `DATABASE_URL` | none (required) | `postgresql+psycopg://...` | Set by Compose. Where virtual keys, each project's catalog, routing policies and evidence are read, and decisions written. Contains the password: a **secret** |
+| `DATABASE_URL` | none (required) | `postgresql+psycopg://...` | Set by Compose, as the `tenax_gateway` role. Where virtual keys, each project's catalog, routing policies and evidence are read, and requests and decisions written. Contains the password: a **secret** |
+| `INTERNAL_PORT` | none | a port number | A second listener for `/internal/v1/...` and `/metrics` ([ADR 0033](../adr/0033-a-private-listener-and-prometheus-metrics.md)). Set, those paths are answered as unknown on the public port. Compose sets `9090` and publishes only the public port |
+| `SHUTDOWN_GRACE_SECONDS` | `20` | 0 < n <= 300 | On SIGTERM, how long requests in progress may finish before they are cancelled |
 | `APP_ENV` | `production` | `development`, `staging`, `production` | Defaults to production so nothing development-only runs by accident |
 | `CREDENTIAL_PRIVATE_KEYS` | none | JSON `{"<key id>": "<base64url 32-byte X25519 private key>"}` | The keys that open sealed provider credentials. Required outside development. A **secret**: give it to the gateway only. [Credentials](credentials.md) |
 | `DEV_ENCRYPTION_KEY` | none | any string | Development placeholder; a startup error unless `APP_ENV=development` |
@@ -88,15 +98,23 @@ are stored sealed ([ADR 0017](../adr/0017-credential-vault.md)).
 | `CREDENTIAL_PUBLIC_KEYS` | none | JSON `{"<key id>": "<base64url 32-byte X25519 public key>"}` | The keys provider credentials are sealed to. The control API can seal and never open. Required outside development |
 | `CREDENTIAL_ACTIVE_KEY_ID` | the only key | a key id from the map | Which key seals new credentials. Required when there are several |
 | `DEV_ENCRYPTION_KEY` | none | any string | Development placeholder; a startup error unless `APP_ENV=development` |
-| `GATEWAY_INTERNAL_URL` | none | `http://gateway:8080` | Where to reach the gateway to verify a provider account. Set by Compose. With this or `INTERNAL_API_TOKEN` unset, verifying returns 503 |
+| `GATEWAY_INTERNAL_URL` | none | `http://gateway:9090` | Where to reach the gateway to verify a provider account. Set by Compose. With this or `INTERNAL_API_TOKEN` unset, verifying returns 503 |
 | `INTERNAL_API_TOKEN` | none | at least 32 characters | Authenticates this service to the gateway. A **secret** |
 | `UPSTREAM_ALLOWED_HOSTS`, `UPSTREAM_REQUIRE_HTTPS` | empty, `false` | as for the gateway | A provider account's address is checked against them when it is saved. Keep them equal to the gateway's |
 | `WEB_ORIGINS` | `http://127.0.0.1:13000,http://localhost:13000` | comma-separated origins | Browser origins allowed to make cookie-authenticated changes. A request with another `Origin` is refused. Set to the web app's public origin(s) |
-| `SESSION_TTL_SECONDS` | `43200` | integer >= 60 | How long a sign-in lasts |
+| `SESSION_TTL_SECONDS` | `43200` | integer >= 60 | How long a sign-in lasts at most |
+| `SESSION_IDLE_SECONDS` | `7200` | integer >= 60 | A session unused for this long ends ([ADR 0036](../adr/0036-account-security-without-an-e-mail-channel.md)) |
 | `SIGNUP_ENABLED` | on in development, off elsewhere | `true`, `false` | Whether anyone may create an account |
 | `SECURE_COOKIES` | on except in development | `true`, `false` | The `Secure` cookie attribute |
 | `PASSWORD_MIN_LENGTH` | `12` | integer >= 8 | Shortest accepted password |
 | `LOGIN_MAX_FAILURES`, `LOGIN_LOCK_SECONDS` | `10`, `900` | integers >= 1 | Consecutive failed sign-ins before an account is locked, and for how long |
+| `LOGIN_IP_MAX_ATTEMPTS`, `LOGIN_IP_WINDOW_SECONDS` | `30`, `300` | integers >= 1 | Failed sign-ins from one address (an IPv6 /64) across all accounts, per window, before that address gets `429` |
+| `SIGNUP_IP_MAX_ATTEMPTS`, `SIGNUP_IP_WINDOW_SECONDS` | `10`, `3600` | integers >= 1 | Sign-ups from one address per window |
+| `TRUST_CLIENT_IP_HEADER` | `false` | `true`, `false` | Use the web server's `x-tenax-client-ip` as the client address. Set it only where the control API is reachable from the web server alone (Compose's private network); otherwise anyone could choose their address |
+| `GATEWAY_DATABASE_PASSWORD` | none | at least 16 characters | Read by `python -m app.db_roles` (the migrate job): gives `tenax_gateway` this password and the right to log in. Unset, the role stays `NOLOGIN`. A **secret** |
+| `RETENTION_TRACE_DAYS` | `90` | integer >= 35 | `python -m app.retention` deletes request metadata (requests, attempts, decisions, usage) older than this ([retention](retention.md)) |
+| `RETENTION_SESSION_DAYS` | `30` | integer >= 1 | Ended sessions are deleted this long after they end |
+| `RETENTION_AUDIT_DAYS` | none (kept) | integer >= 365 | Audit events older than this are deleted; unset keeps them for ever |
 | `ARGON2_TIME_COST`, `ARGON2_MEMORY_KIB`, `ARGON2_PARALLELISM` | `3`, `65536`, `4` | integers | Password hashing cost. Tests lower it |
 | `DEV_SEED_API_KEY`, `DEV_ADMIN_EMAIL`, `DEV_ADMIN_PASSWORD`, `DEV_MOCK_PROVIDER_KEY` | none | | Only the seed job reads them |
 | `LAB_DATA_PUBLIC_KEYS` | none | JSON `{"<key id>": "<base64url 32-byte X25519 public key>"}` | The keys evaluation items are sealed to (control API and seed). Without them, or the development placeholder, creating an evaluation set returns 503 ([ADR 0031](../adr/0031-lab-evaluation-data.md)) |
@@ -155,11 +173,17 @@ The defaults are placeholders. Before a shared or hosted environment:
 | `SECURE_COOKIES` / `TENAX_COOKIE_SECURE` | Leave unset (on) and serve the web app over HTTPS |
 | `EXPOSE_ROUTE_DETAILS` | `false` unless clients may learn which upstream served them |
 | `REDIS_URL` | A Redis reachable only by the gateways, with a password (`redis://:<password>@host:6379/0`) or TLS (`rediss://`) |
-| `POSTGRES_PASSWORD` / `DATABASE_URL` | Strong and secret. The gateway still connects with the same role as the control API; a least-privilege role is Phase 7 |
+| `POSTGRES_PASSWORD` / `DATABASE_URL` | Strong and secret; the control API's and the jobs' |
+| `GATEWAY_DATABASE_PASSWORD` and the gateway's `DATABASE_URL` | A separate strong password; the gateway connects as `tenax_gateway` |
+| `INTERNAL_PORT` | Set (Compose uses `9090`), and never published |
+| `TRUST_CLIENT_IP_HEADER` | `true` only if the control API is reachable from the web server alone |
+| `LOGIN_IP_MAX_ATTEMPTS`, `SIGNUP_IP_MAX_ATTEMPTS` | Unset (the defaults), not the development stack's 200 |
+| Secrets | From files through `SECRETS_DIR`, not the environment |
 
-TLS is not terminated by anything in this repository: put a TLS-terminating proxy in front,
-publish only the web app and the gateway, and keep the control API and the gateway's
-`/internal` routes off the public network.
+TLS: put a TLS-terminating proxy in front and publish only the web app and the gateway
+through it; keep the control API, the gateway's internal port, PostgreSQL and Redis on a
+private network. `deploy/staging` does exactly this with Caddy
+([ADR 0040](../adr/0040-a-production-like-staging-stack.md)).
 
 ## Not defined yet
 
