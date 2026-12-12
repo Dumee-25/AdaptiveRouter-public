@@ -220,7 +220,11 @@ def task_restore_drill(args: argparse.Namespace) -> bool:
 
 def task_load(args: argparse.Namespace) -> bool:
     return load.run(
-        duration=args.duration, concurrency=args.concurrency, failures=args.failures, out=args.out
+        duration=args.duration,
+        concurrency=args.concurrency,
+        rate=args.rate,
+        failures=args.failures,
+        out=args.out,
     )
 
 
@@ -393,7 +397,15 @@ def build_parser() -> argparse.ArgumentParser:
     drill.add_argument("--file", help="a dump to restore (default: take a fresh one)")
     load_parser = add("load", task_load, "Load and failure tests against the running stack")
     load_parser.add_argument("--duration", type=float, default=20.0, help="seconds per phase")
-    load_parser.add_argument("--concurrency", type=int, default=16, help="client connections")
+    load_parser.add_argument(
+        "--concurrency", type=int, default=16, help="client connections when saturating"
+    )
+    load_parser.add_argument(
+        "--rate",
+        type=float,
+        default=10.0,
+        help="requests a second in the paced phase (the pilot envelope's supported rate)",
+    )
     load_parser.add_argument(
         "--failures",
         action="store_true",

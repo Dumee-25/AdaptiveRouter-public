@@ -6,8 +6,17 @@
     uv run scripts/tasks.py load --duration 60 --concurrency 32 --out load.json
 
 Against the development stack and its bundled mock upstream: nothing billable is called.
-Each client thread keeps one HTTP connection open and sends requests back to back, as a
-busy application would. The report has two views of latency:
+Two kinds of load:
+
+- **paced** (open loop): requests arrive at a fixed average rate with random (Poisson)
+  spacing, whether or not earlier ones have finished, as independent users would send
+  them. SPEC.md 16.3's overhead hypothesis is about "representative local load", so it is
+  checked here, at the rate the pilot envelope supports (`--rate`, default 10 a second).
+- **saturating** (closed loop): each client thread keeps one HTTP connection open and
+  sends requests back to back. This finds the process's capacity; past it, requests wait
+  their turn inside the process, so its overhead is reported but is not the hypothesis.
+
+The report has two views of latency:
 
 - **end to end**, measured by the clients: what an application sees, including the mock
   upstream (which answers at once) and the loopback network;
@@ -37,6 +46,8 @@ import http.client
 import json
 import os
 import platform
+import queue
+import random
 import re
 import shutil
 import subprocess
@@ -52,6 +63,8 @@ ROOT = Path(__file__).resolve().parent.parent
 HOST, PORT = "127.0.0.1", 18080
 DEV_KEY = "tx_test_dev_only_key_for_local_use_0000000000000000000"
 MESSAGES = [{"role": "user", "content": "Say hello."}]
+# Enough client threads that a paced phase never waits on its own clients.
+PACED_CLIENTS = 32
 METRICS_PROBE = (
     "import urllib.request;"
     "print(urllib.request.urlopen('http://127.0.0.1:9090/metrics', timeout=5).read().decode())"
@@ -227,6 +240,55 @@ def drive(
     return tally, time.perf_counter() - started
 
 
+def drive_paced(seconds: float, rate: float, *, seed: int = 7) -> tuple[Tally, float]:
+    """Open-loop load: Poisson arrivals at `rate` a second, for `seconds`."""
+    chooser = random.Random(seed)  # noqa: S311 - a reproducible schedule, not a secret
+    arrivals: queue.SimpleQueue[float | None] = queue.SimpleQueue()
+    at = 0.0
+    while True:
+        at += chooser.expovariate(rate)
+        if at >= seconds:
+            break
+        arrivals.put(at)
+    for _ in range(PACED_CLIENTS):
+        arrivals.put(None)
+    tally = Tally()
+    started = time.perf_counter()
+
+    def client() -> None:
+        connection = http.client.HTTPConnection(HOST, PORT, timeout=30)
+        while (at := arrivals.get()) is not None:
+            delay = started + at - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+            sent = time.perf_counter()
+            try:
+                connection.request(
+                    "POST",
+                    "/v1/chat/completions",
+                    body=json.dumps({"model": "tenax/auto", "messages": MESSAGES}),
+                    headers={
+                        "Authorization": f"Bearer {DEV_KEY}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                response = connection.getresponse()
+                tally.add(response.status, time.perf_counter() - sent, response.read())
+            except (OSError, http.client.HTTPException) as exc:
+                with tally.lock:
+                    tally.errors[type(exc).__name__] += 1
+                connection.close()
+                connection = http.client.HTTPConnection(HOST, PORT, timeout=30)
+        connection.close()
+
+    threads = [threading.Thread(target=client, daemon=True) for _ in range(PACED_CLIENTS)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=seconds + 35)
+    return tally, time.perf_counter() - started
+
+
 def _ms(value: float | None) -> float | None:
     return None if value is None else round(value * 1000, 1)
 
@@ -287,7 +349,7 @@ def served_once() -> int:
     return connection.getresponse().status
 
 
-def run(*, duration: float, concurrency: int, failures: bool, out: str | None) -> bool:
+def run(*, duration: float, concurrency: int, rate: float, failures: bool, out: str | None) -> bool:
     if not wait_ready(10):
         print("the gateway is not ready on 127.0.0.1:18080: run `tasks.py up` first")
         return False
@@ -302,15 +364,19 @@ def run(*, duration: float, concurrency: int, failures: bool, out: str | None) -
             "python": platform.python_version(),
             "stack": "docker compose (development), mock upstream, one gateway process",
             "concurrency": concurrency,
+            "paced_rate_per_second": rate,
             "duration_seconds": duration,
         },
         "phases": [],
     }
     checks: list[tuple[str, bool]] = []
 
-    def phase(name: str, **kwargs: Any) -> dict[str, Any]:
+    def phase(name: str, *, paced: bool = False, **kwargs: Any) -> dict[str, Any]:
         before = scrape()
-        tally, elapsed = drive(duration, concurrency, **kwargs)
+        if paced:
+            tally, elapsed = drive_paced(duration, rate)
+        else:
+            tally, elapsed = drive(duration, concurrency, **kwargs)
         after = scrape()
         summary = summarize(name, tally, elapsed, before, after)
         report["phases"].append(summary)
@@ -318,14 +384,25 @@ def run(*, duration: float, concurrency: int, failures: bool, out: str | None) -
         return {"summary": summary, "tally": tally, "before": before, "after": after}
 
     phase("warm-up")
-    steady = phase("steady, non-streaming")["summary"]
-    checks.append(("steady: no failed request", set(steady["statuses"]) == {200}))
-    checks.append(("steady: no client error", not steady["client_errors"]))
+    paced = phase(f"paced, {rate:g} a second", paced=True)["summary"]
+    checks.append(("paced: no failed request", set(paced["statuses"]) == {200}))
+    checks.append(("paced: no client error", not paced["client_errors"]))
+    routing = paced["gateway_routing_p95_le_ms"]
+    overhead = paced["gateway_overhead_le_ms"]["p95"]
+    checks.append(("paced: routing p95 <= 25 ms", routing is not None and routing <= 25))
+    checks.append(("paced: overhead p95 <= 75 ms", overhead is not None and overhead <= 75))
+    steady = phase("saturating, non-streaming")["summary"]
+    checks.append(("saturating: no failed request", set(steady["statuses"]) == {200}))
+    checks.append(("saturating: no client error", not steady["client_errors"]))
     routing = steady["gateway_routing_p95_le_ms"]
-    overhead = steady["gateway_overhead_le_ms"]["p95"]
-    checks.append(("steady: routing p95 <= 25 ms", routing is not None and routing <= 25))
-    checks.append(("steady: overhead p95 <= 75 ms", overhead is not None and overhead <= 75))
-    streamed = phase("steady, streaming", stream=True)["summary"]
+    checks.append(("saturating: routing p95 <= 25 ms", routing is not None and routing <= 25))
+    checks.append(
+        (
+            f"saturating: capacity above the paced rate ({steady['throughput_rps']} a second)",
+            (steady["throughput_rps"] or 0) > rate,
+        )
+    )
+    streamed = phase("saturating, streaming", stream=True)["summary"]
     checks.append(("streaming: no failed request", set(streamed["statuses"]) == {200}))
 
     if failures:
