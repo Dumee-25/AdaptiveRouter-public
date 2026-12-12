@@ -19,7 +19,7 @@ line passes; a line that cannot be run is a stop, not a skip.
 | End to end, fresh data | `uv run scripts/tasks.py down --volumes`, then `uv run scripts/tasks.py smoke --local-llm --down` | "smoke test passed" (the local model needs Ollama; without it, `smoke --down` and say so) |
 | Load and failure | `uv run scripts/tasks.py up`, `uv run scripts/tasks.py load --failures --out load.json`, `uv run scripts/tasks.py down --volumes` | every check `ok`; figures recorded in [load tests](load-tests.md#results) |
 | Backup restores | `uv run scripts/tasks.py up`, `uv run scripts/tasks.py restore-drill` | the drill's report, recorded below |
-| Production shape | `uv run scripts/tasks.py staging init` (once), `staging up`, `staging check`, `staging down --volumes` | "staging check passed" |
+| Production shape | `uv run scripts/tasks.py staging init` (once), `staging up`, `staging check`, `staging down --volumes` | "staging check: N of N passed" |
 
 ## 3. Upgrading a pilot
 
@@ -48,4 +48,9 @@ line passes; a line that cannot be run is a stop, not a skip.
 
 | Date | Commit | check | scan | smoke | load | restore drill | staging check | By |
 |---|---|---|---|---|---|---|---|---|
-| | | | | | | | | |
+| 2026-12-12 | `f3f7ab6` (Phase 7) | passed | no findings | passed, 95 checks, **without the local model** (not run: the host GPU was in use) | **13 of 14**: overhead p95 <= 75 ms fails at saturation ([results](load-tests.md#results)) | passed: dev 35 tables / 34,661 rows, staging 35 / 86 | 10 of 10 | Phase 7 branch, before review |
+
+The first record does not pass in full: the real-model smoke check was not run, and the
+gateway's overhead target is not met under concurrent load. The
+[pilot envelope](pilot-envelope.md#how-much) limits the load accordingly; both are open
+items for the pilot's go-ahead.

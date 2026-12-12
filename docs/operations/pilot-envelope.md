@@ -24,11 +24,14 @@ written down". Anything outside this page is not supported until the owner says 
 
 ## How much
 
-The measured figures are in [load tests](load-tests.md#results). The pilot is supported
-up to **half the sustained throughput measured there** on comparable hardware, with one
-gateway process, which keeps the gateway's own overhead inside the 75 ms p95 hypothesis
-with room to spare. Beyond that: measure first, then add gateway processes (they are
-stateless and share PostgreSQL and Redis).
+Measured in Phase 7 ([load tests](load-tests.md#results)): one gateway process serves about
+34 requests a second on the development machine before it saturates a CPU; at one client
+its overhead is under 50 ms (p95), and at saturation requests queue for hundreds of
+milliseconds. So the pilot is supported up to **15 requests a second per gateway process**,
+less than half the measured ceiling, on comparable hardware. Above that, run more gateway
+processes behind the proxy (they are stateless and share PostgreSQL and Redis) and measure
+again; the SPEC.md 16.3 overhead hypothesis (p95 <= 75 ms) is not yet met under concurrent
+load, and improving it is the first performance task after the pilot starts.
 
 Per-key and per-deployment limits, and project hard budgets, are expected on every
 production key; the defaults are unlimited.

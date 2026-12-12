@@ -383,6 +383,13 @@ docs/                    architecture, ADRs, API and operations notes
 
 ## Current limitations
 
+- **One gateway process serves about 34 requests a second** on the development machine,
+  and its overhead target (p95 <= 75 ms, SPEC.md 16.3) is met for a single client but not
+  under concurrent load: the process saturates a CPU (about 30 ms of CPU per request) and
+  requests queue. The pilot is supported up to 15 requests a second per process
+  ([load tests](docs/operations/load-tests.md#results),
+  [pilot envelope](docs/operations/pilot-envelope.md#how-much)); finding where the time
+  goes comes next.
 - **Fallback is before the first byte only, and only for routed names.** That is by
   design (SPEC.md 8.2): a stream is never continued by another model, and a request
   that names an alias is only served by it. Budgets are per project (no organization-

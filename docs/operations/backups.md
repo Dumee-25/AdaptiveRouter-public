@@ -82,5 +82,13 @@ release checklist.
 
 ## Measured
 
-The drill's output on the development stack is recorded in the Phase 7 report and in the
-release checklist (`docs/operations/release-checklist.md`).
+2026-12-12, on the development machine described in [load tests](load-tests.md#results):
+
+| Stack | Dump | Backup | Restore | Revision | Tables | Rows compared |
+|---|---|---|---|---|---|---|
+| Development, after a smoke run and a load test | 2.5 MB | 1.0 s | 1.8 s | `0010` | 35 | 34,661 |
+| Staging, after its check | 114 KB | 0.6 s | 0.8 s | `0010` | 35 | 86 |
+
+Both drills passed: every table's row count matched the source. A pilot database grows
+with its traffic (the ledger keeps 30 days by default, [retention](retention.md)), so time
+the drill on the pilot's own data before relying on a restore time.

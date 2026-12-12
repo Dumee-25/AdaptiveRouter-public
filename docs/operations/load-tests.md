@@ -56,6 +56,48 @@ enough to accept or reject a 25 ms or 75 ms hypothesis, which are bucket bounds.
 
 ## Results
 
-Recorded by the Phase 7 run; see the end of this section for the environment.
+Phase 7 run, 2026-12-12: `tasks.py load --failures --duration 20 --concurrency 16` on a
+fresh development stack. The machine: Windows 11, AMD Family 25 (16 logical CPUs), Docker
+29.10.1 (Docker Desktop, 16 CPUs and 12 GB given to its VM), Python 3.13.7. Routing and
+overhead are upper bucket bounds from the gateway's histograms; end to end is the clients'
+own timing.
 
-_Not run yet in this branch: the Docker daemon was not reachable while it was written._
+| Phase | Requests | req/s | Statuses | End to end p50 / p95 / p99 (ms) | Routing p95 | Overhead p50 / p95 |
+|---|---|---|---|---|---|---|
+| Steady, non-streaming | 685 | 33.9 | 685 × 200 | 464 / 578 / 647 | <= 0.5 ms | <= 500 / <= 1000 ms |
+| Steady, streaming | 581 | 28.5 | 581 × 200 | 552 / 678 / 733 | <= 0.5 ms | <= 500 / <= 500 ms |
+| A failing upstream (1 in 4) | 720 | 35.6 | 533 × 200, 187 × 503 | 477 / 595 / 670 | <= 0.5 ms | <= 500 / <= 1000 ms |
+| Redis stopped for a third | 620 | 30.5 | 415 × 200, 205 × 503 | 457 / 616 / 737 | <= 0.5 ms | <= 500 / <= 1000 ms |
+| PostgreSQL paused for a third | 430 | 21.2 | 418 × 200, 12 × 503 | 487 / 639 / 721 | <= 0.5 ms | <= 500 / <= 1000 ms |
+
+The same stack with fewer clients (8 s each):
+
+| Clients | req/s | End to end p50 / p95 (ms) | Overhead p95 |
+|---|---|---|---|
+| 1 | 22.4 | 44 / 49 | <= 50 ms |
+| 4 | 34.5 | 111 / 139 | <= 250 ms |
+
+What it shows:
+
+- **Routing p95 <= 25 ms: met** by a wide margin (every decision in the first bucket,
+  under 0.5 ms).
+- **Overhead p95 <= 75 ms: met for one client, not met under concurrent load.** One
+  gateway process saturates at about **34 requests a second**: `docker stats` during the
+  run showed the gateway at 100% of one CPU (about 30 ms of CPU per request) and PostgreSQL
+  at about 70%. Beyond that, requests queue inside the process, and the overhead the
+  histogram measures is mostly that wait. Finding where the 30 ms goes (the per-request
+  catalog and policy reads, the synchronous ledger and decision insert, JSON and
+  validation) is follow-up work; more gateway processes are the immediate remedy.
+- **Failures were refused safely.** Every non-200 in every phase was a structured,
+  retryable `503`; no client error, no hang. The failing deployment's circuit opened and
+  the healthy traffic beside it kept being served. With Redis stopped, governed requests
+  were refused rather than served without limits. With PostgreSQL paused, requests were
+  refused rather than served unrecorded, and the gateway served again within a second of
+  each dependency returning.
+- **Off-path telemetry was dropped under saturation**: 809 records in the steady
+  non-streaming phase (none at 1 or 4 clients). Those are output-token observations, key
+  last-used times and shadow decisions (ADR 0034); requests, attempts, spend and decisions
+  were all written.
+
+The pilot's supported load follows from this: see the
+[pilot operating envelope](pilot-envelope.md#how-much).
