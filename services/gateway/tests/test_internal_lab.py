@@ -238,7 +238,8 @@ def test_a_live_call_is_metered_as_a_lab_request_and_returns_the_text(
     assert record.start.origin == "lab"
     assert record.start.key_id is None
     assert record.start.requested_model == "lab/benchmark"
-    assert str(record.start.id) == payload["request_id"]
+    assert record.start.request_id == payload["request_id"]
+    assert payload["request_id"].startswith("req_")
     assert record.end is not None
     assert record.end.status.value == "succeeded"
     assert len(upstream.requests) == 1

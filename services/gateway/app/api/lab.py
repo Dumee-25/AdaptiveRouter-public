@@ -79,7 +79,8 @@ class ExecuteResponse(BaseModel):
     status: Literal["succeeded", "failed", "refused"]
     code: str | None = None
     reasons: dict[str, list[str]] = Field(default_factory=dict)
-    request_id: UUID | None = None
+    # The req_... id the call is recorded under (its trace in Insights).
+    request_id: str | None = None
     served_alias: str | None = None
     served_deployment_id: UUID | None = None
     attempts: int = 0

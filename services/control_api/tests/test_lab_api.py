@@ -348,7 +348,7 @@ def test_a_live_run_needs_the_permission_a_confirmation_and_a_sufficient_limit(
     assert 0 < summary["quality"]["passed"] < len(gateway.calls)
     results = lab.analyst.get(f"/api/v1/lab/benchmarks/{created.json()['id']}/results").json()
     assert {row["measurement"] for row in results["data"]} == {"measured"}
-    assert all(row["request_id"] for row in results["data"])
+    assert all(row["request_id"].startswith("req_") for row in results["data"])
 
 
 def test_a_live_run_stops_at_its_spend_limit(

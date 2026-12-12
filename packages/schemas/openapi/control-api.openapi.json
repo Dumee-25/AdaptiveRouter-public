@@ -4875,7 +4875,6 @@
           "request_id": {
             "anyOf": [
               {
-                "format": "uuid",
                 "type": "string"
               },
               {
@@ -6792,7 +6791,6 @@
           "request_id": {
             "anyOf": [
               {
-                "format": "uuid",
                 "type": "string"
               },
               {

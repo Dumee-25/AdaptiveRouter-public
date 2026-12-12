@@ -478,5 +478,5 @@ def live_row(call: LiveCall, answer: Any, quality_pass: bool | None) -> dict[str
         cost_uncertain=answer.cost_uncertain,
         quality_pass=quality_pass,
         measurement="measured",
-        request_id=str(answer.request_id) if answer.request_id else None,
+        request_id=answer.request_id,
     )

@@ -162,7 +162,7 @@ def upgrade() -> None:
         sa.Column("outcome", sa.String(length=8), nullable=False),
         sa.Column("error_code", sa.String(length=64), nullable=True),
         # The ledger row of the call (inference_requests.id), when one was made.
-        sa.Column("request_id", sa.Uuid(), nullable=True),
+        sa.Column("request_id", sa.String(64), nullable=True),
         sa.Column("duration_ms", sa.Integer(), nullable=True),
         sa.Column("cost_usd", sa.Numeric(18, 8), nullable=True),
         sa.ForeignKeyConstraint(
@@ -281,7 +281,7 @@ def upgrade() -> None:
         # simulated | estimated | measured: how this row's outcome is known.
         sa.Column("measurement", sa.String(length=10), nullable=False),
         # The ledger row of a live call or of the recorded request (trace link).
-        sa.Column("request_id", sa.Uuid(), nullable=True),
+        sa.Column("request_id", sa.String(64), nullable=True),
         sa.ForeignKeyConstraint(
             ["org_id", "project_id", "run_id"],
             ["benchmark_runs.org_id", "benchmark_runs.project_id", "benchmark_runs.id"],

@@ -228,7 +228,7 @@ class FakeLabGateway:
         target = payload["targets"][0]
         return ExecuteAnswer(
             status="succeeded",
-            request_id=uuid.uuid4(),
+            request_id=f"req_{uuid.uuid4().hex}",
             served_alias=target["alias"],
             served_deployment_id=UUID(target["deployment_id"]),
             attempts=1,

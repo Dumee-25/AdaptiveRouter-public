@@ -183,7 +183,7 @@ def _result(run: BenchmarkRun, row: Mapping[str, Any]) -> BenchmarkResult:
         cost_uncertain=row["cost_uncertain"],
         quality_pass=row["quality_pass"],
         measurement=row["measurement"],
-        request_id=_uuid(row["request_id"]),
+        request_id=row["request_id"],
     )
 
 
@@ -416,7 +416,7 @@ def replay_cases(
                 "count": 1,
                 "inferred": inferred,
                 "recorded": {
-                    "request_id": str(request.id),
+                    "request_id": request.request_id,
                     "selected_alias": decision.selected_alias,
                     "served_alias": request.served_alias,
                     "served_deployment_id": None

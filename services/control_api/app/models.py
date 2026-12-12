@@ -1131,7 +1131,8 @@ class EvaluationRunItem(Base):
     project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
     outcome: Mapped[str] = mapped_column(sa.String(8))
     error_code: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
-    request_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    # The req_... id of the ledger row: its trace in Insights.
+    request_id: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     cost_usd: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
 
@@ -1231,4 +1232,5 @@ class BenchmarkResult(Base):
     cost_uncertain: Mapped[bool] = mapped_column(sa.Boolean)
     quality_pass: Mapped[bool | None] = mapped_column(sa.Boolean, nullable=True)
     measurement: Mapped[str] = mapped_column(sa.String(10))
-    request_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    # The req_... id of the ledger row: its trace in Insights.
+    request_id: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)

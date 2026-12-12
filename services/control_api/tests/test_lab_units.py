@@ -216,7 +216,7 @@ def test_a_baseline_keeps_the_reference_constraints() -> None:
 
 def test_replay_shows_recorded_outcomes_only_where_the_route_matches() -> None:
     recorded = {
-        "request_id": str(uuid4()),
+        "request_id": f"req_{uuid4().hex}",
         "selected_alias": "cheap",
         "served_alias": "cheap",
         "status": "succeeded",

@@ -30,6 +30,7 @@ DEFAULT_TIMEOUT_SECONDS = 330.0
 
 _CODE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 _ALIAS = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
+_TRACE_ID = re.compile(r"req_[0-9a-f]{32}")
 _STATUSES = frozenset({"succeeded", "failed", "refused"})
 
 
@@ -49,7 +50,8 @@ class ExecuteAnswer:
     status: str
     code: str | None = None
     reasons: dict[str, list[str]] = field(default_factory=dict)
-    request_id: UUID | None = None
+    # The req_... id the call is recorded under: its trace in Insights.
+    request_id: str | None = None
     served_alias: str | None = None
     served_deployment_id: UUID | None = None
     attempts: int = 0
@@ -84,6 +86,10 @@ class UnconfiguredLabGateway:
 
 def _int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _trace_id(value: Any) -> str | None:
+    return value if isinstance(value, str) and _TRACE_ID.fullmatch(value) else None
 
 
 def _uuid(value: Any) -> UUID | None:
@@ -125,7 +131,7 @@ def parse_execute(body: Any) -> ExecuteAnswer:
         status=status,
         code=_code(body.get("code")) or (None if status == "succeeded" else "UPSTREAM_ERROR"),
         reasons=reasons,
-        request_id=_uuid(body.get("request_id")),
+        request_id=_trace_id(body.get("request_id")),
         served_alias=served if isinstance(served, str) and _ALIAS.fullmatch(served) else None,
         served_deployment_id=_uuid(body.get("served_deployment_id")),
         attempts=max(0, _int(body.get("attempts")) or 0),

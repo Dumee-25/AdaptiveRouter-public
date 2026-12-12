@@ -75,7 +75,8 @@ class LabOutcome:
     status: str
     code: str | None = None
     reasons: dict[str, list[str]] = field(default_factory=dict)
-    request_id: UUID | None = None  # the ledger row (inference_requests.id)
+    # The ledger row's req_... id: what Insights shows the call's trace under.
+    request_id: str | None = None
     served_alias: str | None = None
     served_deployment_id: UUID | None = None
     attempts: int = 0
@@ -320,7 +321,7 @@ class LabExecutor:
         return LabOutcome(
             status=label,
             code=code,
-            request_id=start.id,
+            request_id=start.request_id,
             served_alias=served.alias if served else None,
             served_deployment_id=served.deployment.deployment_id if served else None,
             attempts=totals.dispatched,

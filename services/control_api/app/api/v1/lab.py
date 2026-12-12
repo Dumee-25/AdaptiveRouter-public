@@ -234,7 +234,8 @@ class PlaygroundOutcome(BaseModel):
     status: Literal["succeeded", "failed", "refused"]
     code: str | None
     reasons: dict[str, list[str]]
-    request_id: UUID | None
+    # The call's trace in Insights (GET /requests/{request_id}).
+    request_id: str | None
     served_alias: str | None
     attempts: int
     cost_usd: str | None
@@ -877,7 +878,7 @@ def playground(
             "policy_version": version.version,
             "alias": body.alias,
             "status": reply.status,
-            "request_id": None if reply.request_id is None else str(reply.request_id),
+            "request_id": reply.request_id,
             "cost_usd": None if reply.cost_usd is None else money(reply.cost_usd),
         },
     )

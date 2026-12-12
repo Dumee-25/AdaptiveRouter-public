@@ -168,7 +168,8 @@ class RunItemOut(BaseModel):
     ordinal: int
     outcome: Literal["pass", "fail", "error"]
     error_code: str | None
-    request_id: UUID | None
+    # The call's trace in Insights.
+    request_id: str | None
     duration_ms: int | None
     cost_usd: str | None
 
