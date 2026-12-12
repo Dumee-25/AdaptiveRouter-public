@@ -63,6 +63,14 @@ from app.metering.ledger import (
     UsageRecord,
     reservation_expiry,
 )
+from app.metrics import (
+    CIRCUIT_CLOSED,
+    CIRCUIT_HALF_OPEN,
+    CIRCUIT_OPEN,
+    GatewayMetrics,
+    code_label,
+    provider_label,
+)
 from app.providers.base import (
     ChatRequest,
     Deployment,
@@ -110,6 +118,17 @@ class SkipReason(StrEnum):
     BUDGET_INSUFFICIENT = "BUDGET_INSUFFICIENT"
     REQUEST_COST_CAP = "REQUEST_COST_CAP"
 
+
+# Which refusals count as spend and which as rate or concurrency (metrics only).
+_BUDGET_SCOPE = {
+    "BUDGET_INSUFFICIENT": "project",
+    "REQUEST_COST_CAP": "request",
+}
+_LIMIT_SKIPS = frozenset({"RATE_CAP", "CONCURRENCY_FULL"})
+_CIRCUIT_GAUGE = {
+    DeploymentVerdict.CIRCUIT_OPEN: CIRCUIT_OPEN,
+    DeploymentVerdict.CIRCUIT_PROBING: CIRCUIT_HALF_OPEN,
+}
 
 _SKIP_FOR_VERDICT = {
     DeploymentVerdict.CIRCUIT_OPEN: SkipReason.CIRCUIT_OPEN,
@@ -288,6 +307,7 @@ class Services:
     default_max_concurrency: int
     lease_ttl_seconds: float
     state_timeout_seconds: float
+    metrics: GatewayMetrics | None = None
 
 
 @dataclass(slots=True)
@@ -302,6 +322,10 @@ class _Held:
     admission: DeploymentAdmission | None = None
     reservation: Reservation | None = None
     first_byte_ms: int | None = None
+    # When the upstream call itself began (after admission and the budget), and how
+    # long the upstream took to answer: the part of the request that is not the gateway.
+    dispatched_at: float | None = None
+    upstream_first_byte_seconds: float | None = None
 
 
 @dataclass(slots=True)
@@ -324,6 +348,8 @@ class Totals:
     tokens: int = 0
     skipped: list[tuple[SkipReason, int]] = field(default_factory=list)
     served: Target | None = None
+    # The served attempt's time from dispatch to its response or first chunk.
+    upstream_first_byte_seconds: float | None = None
 
 
 class AttemptRunner:
@@ -343,6 +369,9 @@ class AttemptRunner:
         self._policy = policy
         self._ordinal = 0
         self._deadline = time.monotonic() + policy.deadline_seconds
+        self._metrics = services.metrics
+        # What made the previous target fail or be skipped (for the fallback metric).
+        self._last_reason: str | None = None
         self.totals = Totals()
 
     # --- public -----------------------------------------------------------------
@@ -413,12 +442,16 @@ class AttemptRunner:
                 break
 
             kind = self._kind(target, last_target)
+            if kind is AttemptKind.FALLBACK and self._metrics is not None:
+                self._metrics.fallbacks.labels(reason=code_label(self._last_reason)).inc()
             outcome = await self._attempt(target, kind, remaining, mode)
             if isinstance(outcome, SkipReason):
+                self._last_reason = outcome.value
                 if kind is AttemptKind.RETRY:
                     break  # the deployment cannot take a retry now; nothing else is left
                 continue
             if isinstance(outcome, ProviderError):
+                self._last_reason = str(outcome.kind)
                 last_error, last_target = outcome, target
                 if not self._transient(outcome):
                     break
@@ -500,6 +533,7 @@ class AttemptRunner:
             chat = replace(self._chat, output_token_bound=target.reservation_output_tokens or None)
             prepared = target.adapter.prepare_request(chat, deployment)
             self.totals.dispatched += 1
+            held.dispatched_at = time.monotonic()
             if mode == "complete":
                 response = await dispatcher.complete(target.adapter, deployment, prepared)
             else:
@@ -551,8 +585,12 @@ class AttemptRunner:
                 )
             raise
 
-        held.first_byte_ms = int((time.monotonic() - held.started) * 1000)
+        answered = time.monotonic()
+        held.first_byte_ms = int((answered - held.started) * 1000)
+        if held.dispatched_at is not None:
+            held.upstream_first_byte_seconds = answered - held.dispatched_at
         self.totals.served = target
+        self.totals.upstream_first_byte_seconds = held.upstream_first_byte_seconds
         if mode == "complete":
             with anyio.CancelScope(shield=True):
                 await self._close(
@@ -591,6 +629,7 @@ class AttemptRunner:
             except (CoordinationUnavailable, TimeoutError) as exc:
                 logger.error("admission state unavailable (%s)", type(exc).__name__)
                 raise unavailable("Admission control is temporarily unavailable.") from exc
+            self._observe_circuit(deployment_id, admission.verdict)
             if admission.verdict is not DeploymentVerdict.ALLOWED:
                 return await self._skip(
                     held, _SKIP_FOR_VERDICT[admission.verdict], admission.retry_after_seconds
@@ -620,8 +659,21 @@ class AttemptRunner:
                 held.reservation = reservation
         return None
 
+    def _observe_circuit(self, deployment_id: UUID, verdict: DeploymentVerdict) -> None:
+        if self._metrics is None:
+            return
+        state = _CIRCUIT_GAUGE.get(verdict, CIRCUIT_CLOSED)
+        self._metrics.circuit_state.labels(deployment_id=str(deployment_id)).set(state)
+
     async def _skip(self, held: _Held, reason: SkipReason, retry_after: int) -> SkipReason:
         self.totals.skipped.append((reason, retry_after))
+        if self._metrics is not None:
+            provider = provider_label(held.target.provider)
+            self._metrics.attempts.labels(provider=provider, error_class=code_label(reason)).inc()
+            if reason.value in _BUDGET_SCOPE:
+                self._metrics.budget_rejections.labels(scope=_BUDGET_SCOPE[reason.value]).inc()
+            elif reason.value in _LIMIT_SKIPS:
+                self._metrics.rate_limit_rejections.labels(scope="deployment").inc()
         await self._write(
             AttemptRecord(
                 id=uuid4(),
@@ -680,6 +732,9 @@ class AttemptRunner:
         if usage_record is not None and usage_record.total_tokens is not None:
             self.totals.tokens += usage_record.total_tokens
         ended = time.monotonic()
+        self._observe_attempt(held, outcome=outcome, error_type=error_type, ended=ended)
+        if cost is not None and self._metrics is not None:
+            self._metrics.add_cost(cost.amount_usd, uncertain=cost.uncertain)
         await self._write(
             AttemptRecord(
                 id=uuid4(),
@@ -708,6 +763,23 @@ class AttemptRunner:
             ),
             held.reservation,
         )
+
+    def _observe_attempt(
+        self, held: _Held, *, outcome: str, error_type: str | None, ended: float
+    ) -> None:
+        if self._metrics is None:
+            return
+        provider = provider_label(held.target.provider)
+        error_class = "none" if outcome == "succeeded" else code_label(error_type or outcome)
+        self._metrics.attempts.labels(provider=provider, error_class=error_class).inc()
+        if held.upstream_first_byte_seconds is not None:
+            self._metrics.first_token_seconds.labels(provider=provider).observe(
+                held.upstream_first_byte_seconds
+            )
+        if held.dispatched_at is not None:
+            self._metrics.upstream_seconds.labels(provider=provider).observe(
+                ended - held.dispatched_at
+            )
 
     def _meter(
         self, target: Target, usage: Usage | None, may_have_used_tokens: bool

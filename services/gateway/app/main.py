@@ -15,14 +15,16 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from tenax_security.egress import parse_allowed_hosts
 from tenax_security.vault import CredentialOpener, opener_from_config
 
-from app.api import health, internal, lab
+from app.api import health, internal, lab, metrics
 from app.api.v1 import chat_completions, models
 from app.auth.store import KeyStore, SqlKeyStore
 from app.coordination.state import CircuitSettings, RedisCoordinator
 from app.errors import register_exception_handlers
 from app.execution.attempts import Services
 from app.lab.execute import LabExecutor
+from app.listeners import ListenerSeparationMiddleware
 from app.metering.ledger import Ledger, SqlLedger
+from app.metrics import GatewayMetrics
 from app.providers.anthropic import AnthropicAdapter
 from app.providers.openai_compatible import OpenAICompatibleAdapter
 from app.request_id import RequestIdMiddleware
@@ -34,7 +36,7 @@ from app.routing.service import RoutingService
 from app.routing.store import RoutingStore, SqlRoutingStore
 from app.settings import Settings
 
-API_VERSION = "0.4.0"
+API_VERSION = "0.7.0"
 
 logger = logging.getLogger("tenax.gateway")
 
@@ -86,6 +88,11 @@ async def _reconcile(ledger: Ledger, *, interval_seconds: float) -> None:
             logger.warning("reconciling expired reservations failed (%s)", type(exc).__name__)
 
 
+def _dropped(app: FastAPI) -> int:
+    recorder: DecisionRecorder | None = getattr(app.state, "recorder", None)
+    return recorder.dropped if recorder is not None else 0
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -106,6 +113,7 @@ def create_app(
     supply their own.
     """
     resolved = settings or Settings()
+    gateway_metrics = GatewayMetrics()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -208,6 +216,7 @@ def create_app(
             default_max_concurrency=resolved.deployment_default_max_concurrency,
             lease_ttl_seconds=resolved.lease_ttl_seconds,
             state_timeout_seconds=resolved.routing_state_timeout_seconds,
+            metrics=gateway_metrics,
         )
         app.state.lab_executor = LabExecutor(
             routing=app.state.routing,
@@ -237,12 +246,17 @@ def create_app(
             if engine is not None:
                 await engine.dispose()
 
+    # The interactive API pages load scripts from a CDN; outside development only the
+    # machine-readable document is served.
+    interactive_docs = resolved.app_env == "development"
     app = FastAPI(
         title="Tenax Gateway",
+        docs_url="/docs" if interactive_docs else None,
+        redoc_url="/redoc" if interactive_docs else None,
         version=API_VERSION,
         description=(
             "Tenax data plane: an OpenAI-compatible Chat Completions endpoint. "
-            "**Phase 4 build:** authenticated, non-streaming and SSE. `tenax/auto` and "
+            "Authenticated, non-streaming and SSE. `tenax/auto` and "
             "`tenax/<task-class>` are routed by AdaptiveRouter under the project's policy "
             "(or the one named in `x-tenax-policy`), among the model aliases of the key's own "
             "project, which are configured in the control plane. Upstreams are OpenAI-style "
@@ -254,14 +268,18 @@ def create_app(
         ),
         lifespan=lifespan,
     )
-    # Added first, so it runs inside the request-id middleware (which is outermost).
+    app.state.metrics = gateway_metrics
+    gateway_metrics.watch_dropped(lambda: _dropped(app))
+    # Added first, so they run inside the request-id middleware (which is outermost).
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=resolved.max_request_body_bytes)
+    app.add_middleware(ListenerSeparationMiddleware, internal_port=resolved.internal_port)
     app.add_middleware(RequestIdMiddleware)
     register_exception_handlers(app)
     _document_error_envelope_only(app)
     app.include_router(health.router)
     app.include_router(chat_completions.router)
     app.include_router(models.router)
+    app.include_router(metrics.router)
     if resolved.internal_api_token:  # without a token the control plane routes do not exist
         app.include_router(internal.router)
         app.include_router(lab.router)

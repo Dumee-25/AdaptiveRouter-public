@@ -14,6 +14,7 @@ from tests.conftest import (
     AUTH,
     USAGE_CHUNK,
     AsgiCall,
+    RecordingLedger,
     RecordingWriter,
     UpstreamLog,
     catalog_of,
@@ -366,7 +367,7 @@ async def test_a_completed_stream_with_reported_usage_feeds_the_average(
 
 
 async def test_a_broken_stream_teaches_nothing(
-    running_app: RunningApp, writer: RecordingWriter
+    running_app: RunningApp, writer: RecordingWriter, ledger: RecordingLedger
 ) -> None:
     async def body() -> AsyncIterator[bytes]:
         yield sse_event(delta_chunk("partial"))
@@ -380,5 +381,5 @@ async def test_a_broken_stream_teaches_nothing(
     await app.state.recorder.drain()
 
     assert writer.observations == []
-    assert len(writer.served) == 1  # the routing decision is still recorded
+    assert len(ledger.decisions) == 1  # the routing decision is still recorded
     await call.close()

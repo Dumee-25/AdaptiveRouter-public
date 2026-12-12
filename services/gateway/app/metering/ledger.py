@@ -1,10 +1,11 @@
 """The durable ledger: requests, attempts, usage, cost, and budget reservations.
 
-Unlike decisions (``app/routing/recorder.py``), none of this is best effort
+Unlike the off-path telemetry (``app/routing/recorder.py``), none of this is best effort
 (SPEC.md sections 12 and 14). It is written on the request path, in short
 transactions at attempt boundaries, never per streamed token:
 
-1. ``begin``: the request row, before anything is sent upstream.
+1. ``begin``: the request row and its routing decision, in one transaction,
+   before anything is sent upstream. A request that is served has its decision.
 2. ``reserve``: before each attempt, the attempt's cost upper bound is added to
    every budget of the project for the current period, in one transaction. For a
    hard budget the update is conditional (``spent + reserved + amount <= limit``),
@@ -44,6 +45,8 @@ from app.metering.tables import (
     upstream_attempts,
     usage_observations,
 )
+from app.routing.decision_record import ServedDecision, decision_values
+from app.routing.tables import routing_decisions
 
 logger = logging.getLogger("tenax.gateway.ledger")
 
@@ -165,7 +168,9 @@ class BudgetView:
 
 
 class Ledger(Protocol):
-    async def begin(self, request: RequestStart) -> None: ...
+    async def begin(
+        self, request: RequestStart, decision: ServedDecision | None = None
+    ) -> None: ...
 
     async def reserve(
         self, request: RequestStart, *, ordinal: int, amount_usd: Decimal, expires_at: datetime
@@ -195,7 +200,7 @@ class SqlLedger:
 
     # --- requests ---------------------------------------------------------------
 
-    async def begin(self, request: RequestStart) -> None:
+    async def begin(self, request: RequestStart, decision: ServedDecision | None = None) -> None:
         async with self._engine.begin() as connection:
             await connection.execute(
                 sa.insert(inference_requests).values(
@@ -215,6 +220,10 @@ class SqlLedger:
                     started_at=request.started_at,
                 )
             )
+            if decision is not None:
+                await connection.execute(
+                    sa.insert(routing_decisions).values(**decision_values(decision))
+                )
 
     async def finish(self, request: RequestStart, end: RequestEnd) -> None:
         async with self._engine.begin() as connection:

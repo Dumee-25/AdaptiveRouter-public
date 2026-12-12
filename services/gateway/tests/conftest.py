@@ -56,10 +56,10 @@ from app.metering.ledger import (
 )
 from app.providers.base import Capabilities, Deployment
 from app.routing.accounts import AccountRecord, AccountStore
+from app.routing.decision_record import ServedDecision
 from app.routing.recorder import (
     KeyUsage,
     OutputObservation,
-    ServedDecision,
     ShadowDecisionRecord,
 )
 from app.routing.snapshot import (
@@ -379,19 +379,13 @@ class FakeAccountStore:
 
 
 class RecordingWriter:
-    """Collects what the recorder would have written."""
+    """Collects what the recorder would have written (the off-path telemetry)."""
 
     def __init__(self) -> None:
-        self.served: list[ServedDecision] = []
         self.shadow: list[ShadowDecisionRecord] = []
         self.observations: list[OutputObservation] = []
         self.key_usage: list[KeyUsage] = []
         self.fail = False
-
-    async def write_served(self, record: ServedDecision) -> None:
-        if self.fail:
-            raise ConnectionError("database is down")
-        self.served.append(record)
 
     async def write_shadow(self, record: ShadowDecisionRecord) -> None:
         if self.fail:
@@ -426,6 +420,8 @@ class RecordingLedger:
 
     def __init__(self, *, budget_usd: Decimal | None = None) -> None:
         self.requests: dict[uuid.UUID, LedgerRequest] = {}
+        # Routing decisions, written with their request (ADR 0034).
+        self.decisions: list[ServedDecision] = []
         self.budget_usd = budget_usd
         self.spent = Decimal(0)
         self.reserved = Decimal(0)
@@ -435,10 +431,12 @@ class RecordingLedger:
         self.fail_reserve = False
         self.fail_record = False
 
-    async def begin(self, request: RequestStart) -> None:
+    async def begin(self, request: RequestStart, decision: ServedDecision | None = None) -> None:
         if self.fail_begin:
             raise ConnectionError("database is down")
         self.requests[request.id] = LedgerRequest(start=request)
+        if decision is not None:
+            self.decisions.append(decision)
 
     async def reserve(
         self, request: RequestStart, *, ordinal: int, amount_usd: Decimal, expires_at: datetime

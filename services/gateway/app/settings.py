@@ -1,5 +1,12 @@
-"""Runtime configuration, read from environment variables."""
+"""Runtime configuration, read from environment variables.
 
+A setting can also come from a file named after it in ``SECRETS_DIR`` (for example
+``/run/secrets/credential_private_keys``), which is how Docker and Kubernetes
+secrets are mounted. An environment variable wins over a file. Secrets in files do
+not show in ``docker inspect`` or a process's environment (ADR 0035).
+"""
+
+import os
 from typing import Literal
 
 from pydantic import Field
@@ -8,7 +15,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     # hide_input_in_errors: a rejected value may be a secret, and must not reach a log.
-    model_config = SettingsConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True)
+    model_config = SettingsConfigDict(
+        frozen=True,
+        extra="ignore",
+        hide_input_in_errors=True,
+        secrets_dir=os.environ.get("SECRETS_DIR") or None,
+    )
 
     # Where keys, policies and each project's catalog are read (SQLAlchemy URL,
     # postgresql+psycopg://...), and decisions written. Required at startup unless
@@ -104,6 +116,16 @@ class Settings(BaseSettings):
     reservation_grace_seconds: float = Field(default=60.0, gt=0)
     # How often each instance reconciles expired reservations.
     reconcile_interval_seconds: float = Field(default=30.0, gt=0)
+
+    # --- Phase 7: listeners and shutdown -------------------------------------------------
+
+    # A second listening port for /internal/... (the control plane) and /metrics. When
+    # set, those paths are refused on the public port and the internal port serves
+    # nothing else but health (ADR 0033). Publish only the public port.
+    internal_port: int | None = Field(default=None, ge=1, le=65535)
+    # On SIGTERM: stop accepting, let requests in progress finish for this long, then
+    # cancel the rest (SPEC.md section 16.4).
+    shutdown_grace_seconds: float = Field(default=20.0, gt=0, le=300)
 
     @property
     def lease_ttl_seconds(self) -> float:

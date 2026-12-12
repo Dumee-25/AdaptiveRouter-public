@@ -25,6 +25,7 @@ from tests.conftest import (
     VALID_REQUEST,
     FakeRoutingStore,
     GatewayFactory,
+    RecordingLedger,
     RecordingWriter,
     UpstreamLog,
     candidate_for,
@@ -202,14 +203,14 @@ def test_the_chosen_deployment_is_named_only_when_the_gateway_is_set_to(
 
 
 def test_the_decision_is_recorded_with_its_explanation(
-    gateway: GatewayFactory, writer: RecordingWriter
+    gateway: GatewayFactory, ledger: RecordingLedger
 ) -> None:
     client = gateway(catalog=catalog(), routing=FakeRoutingStore(cheapest()))
 
     response = post(client)
 
-    wait_until(lambda: len(writer.served) == 1)
-    record = writer.served[0]
+    assert len(ledger.decisions) == 1  # written with the request, before it was served
+    record = ledger.decisions[0]
     assert record.request_id == response.headers["x-tenax-request-id"]
     assert f"rt_{record.route_id.hex}" == response.headers["x-tenax-route-id"]
     assert (record.org_id, record.project_id) == (ORG_ID, PROJECT_ID)
@@ -227,7 +228,7 @@ def test_the_decision_is_recorded_with_its_explanation(
 
 
 def test_a_weighted_decision_records_the_margin_and_what_would_flip_it(
-    gateway: GatewayFactory, writer: RecordingWriter
+    gateway: GatewayFactory, ledger: RecordingLedger
 ) -> None:
     weighted = policy_document(
         ["cheap", "fast"],
@@ -249,8 +250,8 @@ def test_a_weighted_decision_records_the_margin_and_what_would_flip_it(
 
     assert post(client).status_code == 200
 
-    wait_until(lambda: len(writer.served) == 1)
-    margin = writer.served[0].margin
+    assert len(ledger.decisions) == 1  # written with the request, before it was served
+    margin = ledger.decisions[0].margin
     assert margin is not None
     assert margin["score_margin"] >= 0
     assert {flip["objective"] for flip in margin["flip_conditions"]} >= {"cost", "latency"}
@@ -269,9 +270,9 @@ def test_a_request_is_never_failed_by_recording(
 
 
 class StuckWriter(RecordingWriter):
-    """A database that never answers."""
+    """A database that never answers (for the off-path telemetry)."""
 
-    async def write_served(self, record: Any) -> None:
+    async def observe_output(self, observation: Any) -> None:
         await asyncio.sleep(3600)
 
 
@@ -304,7 +305,7 @@ def test_a_stuck_database_neither_delays_nor_fails_responses(
 
 
 def test_nothing_eligible_is_a_422_that_says_why_and_costs_nothing(
-    gateway: GatewayFactory, writer: RecordingWriter
+    gateway: GatewayFactory, ledger: RecordingLedger
 ) -> None:
     upstream = UpstreamLog(upstream_ok)
     too_dear = policy_document(
@@ -329,9 +330,9 @@ def test_nothing_eligible_is_a_422_that_says_why_and_costs_nothing(
     assert "fast: COST_ABOVE_LIMIT" in error["message"]
     assert upstream.requests == []
     # the refusal is a decision too
-    wait_until(lambda: len(writer.served) == 1)
-    assert writer.served[0].selected_alias is None
-    assert writer.served[0].reason == "NO_ELIGIBLE_CANDIDATE"
+    assert len(ledger.decisions) == 1  # written with the request, before it was served
+    assert ledger.decisions[0].selected_alias is None
+    assert ledger.decisions[0].reason == "NO_ELIGIBLE_CANDIDATE"
 
 
 def test_capabilities_are_hard_constraints_for_auto(gateway: GatewayFactory) -> None:
@@ -398,7 +399,7 @@ def test_routing_state_that_cannot_be_read_fails_closed(gateway: GatewayFactory)
 
 
 def test_naming_a_deployment_calls_it_and_is_recorded_as_explicit(
-    gateway: GatewayFactory, writer: RecordingWriter
+    gateway: GatewayFactory, ledger: RecordingLedger
 ) -> None:
     upstream = UpstreamLog(upstream_ok)
     client = gateway(upstream, catalog=catalog(), routing=FakeRoutingStore(cheapest()))
@@ -407,9 +408,9 @@ def test_naming_a_deployment_calls_it_and_is_recorded_as_explicit(
 
     assert response.status_code == 200
     assert host_of(upstream) == "fast.test"  # the policy would have said cheap
-    wait_until(lambda: len(writer.served) == 1)
-    assert writer.served[0].strategy == "explicit"
-    assert writer.served[0].reason == "EXPLICIT_ALIAS"
+    assert len(ledger.decisions) == 1  # written with the request, before it was served
+    assert ledger.decisions[0].strategy == "explicit"
+    assert ledger.decisions[0].reason == "EXPLICIT_ALIAS"
 
 
 def test_a_capability_the_named_deployment_lacks_is_reported_as_such(
@@ -536,7 +537,7 @@ def test_results_for_an_older_evaluation_set_are_stale_and_say_so(
 
 
 def test_observed_output_lengths_reach_the_estimate(
-    gateway: GatewayFactory, writer: RecordingWriter
+    gateway: GatewayFactory, ledger: RecordingLedger
 ) -> None:
     stats = OutputStatsRecord(
         by_deployment={deployment_id_for("cheap"): TokenStat(sample_count=40, average=700.0)}
@@ -545,8 +546,8 @@ def test_observed_output_lengths_reach_the_estimate(
 
     assert post(client).status_code == 200
 
-    wait_until(lambda: len(writer.served) == 1)
-    by_alias = {c["deployment"]: c for c in writer.served[0].explanation["candidates"]}
+    assert len(ledger.decisions) == 1  # written with the request, before it was served
+    by_alias = {c["deployment"]: c for c in ledger.decisions[0].explanation["candidates"]}
     assert by_alias["cheap"]["output_tokens"] == {
         "tokens": 700,
         "source": "deployment_rolling_average",
@@ -572,7 +573,7 @@ def test_completed_requests_with_reported_usage_feed_the_rolling_average(
 
 
 def test_a_response_without_reported_usage_teaches_nothing(
-    gateway: GatewayFactory, writer: RecordingWriter
+    gateway: GatewayFactory, writer: RecordingWriter, ledger: RecordingLedger
 ) -> None:
     no_usage = {k: v for k, v in _completion().items() if k != "usage"}
     client = gateway(
@@ -583,7 +584,7 @@ def test_a_response_without_reported_usage_teaches_nothing(
 
     assert post(client).status_code == 200
 
-    wait_until(lambda: len(writer.served) == 1)
+    assert len(ledger.decisions) == 1  # written with the request, before it was served
     assert writer.observations == []
 
 
@@ -619,14 +620,14 @@ def test_the_shadow_policy_is_evaluated_and_recorded_without_an_upstream_call(
 
 
 def test_a_named_deployment_has_no_routing_choice_to_compare(
-    gateway: GatewayFactory, writer: RecordingWriter
+    gateway: GatewayFactory, writer: RecordingWriter, ledger: RecordingLedger
 ) -> None:
     store = FakeRoutingStore(cheapest(), shadow=fastest())
     client = gateway(catalog=catalog(), routing=store)
 
     assert post(client, {**VALID_REQUEST, "model": "fast"}).status_code == 200
 
-    wait_until(lambda: len(writer.served) == 1)
+    assert len(ledger.decisions) == 1  # written with the request, before it was served
     assert writer.shadow == []
 
 

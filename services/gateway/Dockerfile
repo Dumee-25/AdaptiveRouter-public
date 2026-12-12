@@ -28,5 +28,8 @@ COPY --from=build /app/.venv /app/.venv
 COPY services/gateway/app ./app
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER app
-EXPOSE 8080
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-server-header"]
+# 8080: applications. 9090 (when INTERNAL_PORT is set): the control plane and /metrics,
+# never published (ADR 0033).
+EXPOSE 8080 9090
+STOPSIGNAL SIGTERM
+CMD ["python", "-m", "app.serve"]

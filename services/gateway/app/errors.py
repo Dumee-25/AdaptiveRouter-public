@@ -149,8 +149,24 @@ def _field_path(loc: tuple[int | str, ...]) -> str:
     return ".".join(parts) or "body"
 
 
+def _count_refusal(request: Request, code: ErrorCode) -> None:
+    """A request to the API refused before it was governed (metrics, section 16.1).
+
+    A governed request's outcome is counted by the handler with its strategy, so
+    it is not counted again here. Unknown paths are not requests to the API.
+    """
+    if not request.url.path.startswith("/v1/"):
+        return
+    if request.scope.get("state", {}).get("governed"):
+        return
+    metrics = getattr(request.app.state, "metrics", None)
+    if metrics is not None:
+        metrics.refused.labels(code=code.value.lower()).inc()
+
+
 async def _handle_gateway_error(request: Request, exc: Exception) -> JSONResponse:
     error = cast(GatewayError, exc)  # registered for GatewayError only
+    _count_refusal(request, error.code)
     return error_response(
         request,
         error.code,
@@ -163,6 +179,7 @@ async def _handle_gateway_error(request: Request, exc: Exception) -> JSONRespons
 
 async def _handle_validation_error(request: Request, exc: Exception) -> JSONResponse:
     errors = cast(RequestValidationError, exc).errors()  # registered for it only
+    _count_refusal(request, ErrorCode.INVALID_REQUEST)
     # Report field names and Pydantic's own messages. Never echo `input`: it is
     # the caller's request content, which this service does not log or return.
     if any(err["type"] == "json_invalid" for err in errors):

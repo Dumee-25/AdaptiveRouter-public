@@ -4,6 +4,7 @@ Pure ASGI middleware rather than ``BaseHTTPMiddleware``: the latter wraps the
 response body, which is a poor fit for the SSE relay Phase 1 adds.
 """
 
+import time
 import uuid
 
 from starlette.datastructures import MutableHeaders
@@ -22,6 +23,12 @@ def get_request_id(request: Request) -> str:
     return request_id or new_request_id()
 
 
+def received_at(request: Request, *, default: float) -> float:
+    """When the request reached the gateway (``time.monotonic()``), for overhead metrics."""
+    value = request.scope.get("state", {}).get("received_at")
+    return value if isinstance(value, float) else default
+
+
 class RequestIdMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -32,7 +39,9 @@ class RequestIdMiddleware:
             return
 
         request_id = new_request_id()
-        scope.setdefault("state", {})["request_id"] = request_id
+        state = scope.setdefault("state", {})
+        state["request_id"] = request_id
+        state["received_at"] = time.monotonic()
 
         async def send_with_request_id(message: Message) -> None:
             if message["type"] == "http.response.start":

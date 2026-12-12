@@ -40,7 +40,6 @@ from tests.conftest import (
     FakeRoutingStore,
     GatewayFactory,
     RecordingLedger,
-    RecordingWriter,
     catalog_of,
     delta_chunk,
     deployment_id_for,
@@ -50,7 +49,6 @@ from tests.conftest import (
     policy_document,
     sse_event,
     sse_events,
-    wait_until,
 )
 
 pytestmark = pytest.mark.anyio
@@ -504,7 +502,7 @@ async def test_a_client_that_leaves_before_the_body_is_read_releases_everything(
 
 
 def test_an_open_circuit_takes_a_deployment_out_of_routing(
-    gateway: GatewayFactory, writer: RecordingWriter
+    gateway: GatewayFactory, ledger: RecordingLedger
 ) -> None:
     upstream = Upstream(**{"model-a": status(503), "model-b": ok})
     client = gateway(
@@ -520,8 +518,8 @@ def test_an_open_circuit_takes_a_deployment_out_of_routing(
 
     # Two failures opened a's circuit; the third request was routed straight to b.
     assert upstream.calls == ["model-a", "model-b", "model-a", "model-b", "model-b"]
-    wait_until(lambda: len(writer.served) == 3)  # decisions are written off the request path
-    explanation = writer.served[-1].explanation
+    assert len(ledger.decisions) == 3  # written with the request, before it was served
+    explanation = ledger.decisions[-1].explanation
     a = next(c for c in explanation["candidates"] if c["deployment"] == "a")
     assert a["reasons"] == ["CIRCUIT_OPEN"]
     assert explanation["selected_deployment"] == "b"
@@ -782,8 +780,9 @@ async def test_concurrent_requests_never_overspend_a_hard_budget(
                 limit_mode="hard",
             )
         )
-    # Slow enough that every request reserves before the first one settles.
-    upstream = Upstream(**{"model-a": slow(1.0)})
+    # Slow enough that every request reserves before the first one settles (SQLite
+    # serializes the twelve request records, each written with its decision).
+    upstream = Upstream(**{"model-a": slow(2.5)})
     app: FastAPI = await running_app(
         upstream,
         catalog=two_deployments(),

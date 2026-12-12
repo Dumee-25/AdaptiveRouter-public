@@ -33,6 +33,8 @@ from app.metering.tables import (
     upstream_attempts,
     usage_observations,
 )
+from app.routing.decision_record import ServedDecision
+from app.routing.tables import routing_decisions
 
 pytestmark = pytest.mark.anyio
 
@@ -186,6 +188,86 @@ async def test_a_lab_request_is_recorded_as_such_with_no_key(
     async with engine.connect() as connection:
         row = (await connection.execute(sa.select(inference_requests))).one()
     assert (row.origin, row.key_id, row.requested_model) == ("lab", None, "lab/benchmark")
+
+
+# --- the routing decision, written with its request (ADR 0034) -------------------------------
+
+FAST_ID = uuid.UUID(int=0xFA57)
+
+
+def decision_for(request: RequestStart, **overrides: object) -> ServedDecision:
+    values: dict[str, object] = {
+        "route_id": request.id,
+        "request_id": request.request_id,
+        "org_id": request.org_id,
+        "project_id": request.project_id,
+        "policy_version_id": request.policy_version_id,
+        "task_class": "classify",
+        "strategy": "weighted",
+        "selected_alias": "fast",
+        "selected_deployment_id": FAST_ID,
+        "reason": "HIGHEST_ELIGIBLE_WEIGHTED_SCORE",
+        "schema_version": 1,
+        "explanation": {"selected_deployment": "fast", "candidates": [{"deployment": "fast"}]},
+        "margin": {"runner_up_deployment": "cheap", "score_margin": 0.0625},
+        "evaluation_ms": 0.1234,
+    }
+    return ServedDecision(**{**values, **overrides})  # type: ignore[arg-type]
+
+
+async def test_the_decision_is_stored_with_its_request(
+    engine: AsyncEngine, ledger: SqlLedger
+) -> None:
+    request = start()
+    decision = decision_for(request)
+
+    await ledger.begin(request, decision)
+
+    async with engine.connect() as connection:
+        row = (await connection.execute(sa.select(routing_decisions))).one()
+        request_row = (await connection.execute(sa.select(inference_requests))).one()
+    assert row.id == request_row.id == request.id  # they share their id
+    assert row.request_id == request.request_id
+    assert (row.org_id, row.project_id) == (ORG, PROJECT)
+    assert row.policy_version_id == request.policy_version_id
+    assert (row.strategy, row.selected_alias) == ("weighted", "fast")
+    assert row.selected_deployment_id == FAST_ID
+    assert row.reason == "HIGHEST_ELIGIBLE_WEIGHTED_SCORE"
+    assert row.candidate_snapshot["candidates"] == [{"deployment": "fast"}]
+    assert row.margin == {"runner_up_deployment": "cheap", "score_margin": 0.0625}
+    assert Decimal(row.evaluation_ms) == Decimal("0.123")
+    assert row.created_at is not None
+
+
+async def test_a_refusal_is_stored_without_a_selection(
+    engine: AsyncEngine, ledger: SqlLedger
+) -> None:
+    request = start()
+    await ledger.begin(
+        request,
+        decision_for(request, selected_alias=None, reason="NO_ELIGIBLE_CANDIDATE", margin=None),
+    )
+
+    async with engine.connect() as connection:
+        row = (await connection.execute(sa.select(routing_decisions))).one()
+    assert row.selected_alias is None
+    assert row.margin is None
+
+
+async def test_neither_is_stored_without_the_other(engine: AsyncEngine, ledger: SqlLedger) -> None:
+    """One transaction: a decision that cannot be written takes its request with it."""
+    first = start()
+    await ledger.begin(first, decision_for(first))
+    second = start()
+
+    with pytest.raises(sa.exc.IntegrityError):  # the same decision id again
+        await ledger.begin(second, decision_for(second, route_id=first.id))
+
+    async with engine.connect() as connection:
+        requests = (await connection.execute(sa.select(inference_requests.c.id))).scalars().all()
+        decisions = (await connection.execute(sa.select(routing_decisions.c.id))).scalars().all()
+    assert list(requests) == [first.id]
+    assert list(decisions) == [first.id]
 
 
 async def test_no_budget_no_reservation(ledger: SqlLedger) -> None:
