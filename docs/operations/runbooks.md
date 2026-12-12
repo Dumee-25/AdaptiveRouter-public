@@ -44,10 +44,10 @@ starting set, for a pilot's traffic:
 |---|---|---|
 | Gateway not ready | `GET /health/ready` is not `200` for 1 minute | Redis / database below |
 | Control API not ready | `GET /health/ready` on the control API is not `200` for 5 minutes | [The database is down](#the-database-is-down) |
-| Errors | `sum(rate(tenax_requests_total{status!="succeeded"}[5m])) / sum(rate(tenax_requests_total[5m])) > 0.05` | [A provider is down](#a-provider-is-down) |
+| Errors | `sum(rate(tenax_requests_total{status!="ok"}[5m])) / sum(rate(tenax_requests_total[5m])) > 0.05` (every status but `ok`, client disconnects and budget refusals included) | [A provider is down](#a-provider-is-down) |
 | A circuit is open | `max(tenax_provider_circuit_state) == 1` for 5 minutes | [A provider is down](#a-provider-is-down) |
 | Overhead above the hypothesis | `histogram_quantile(0.95, sum by (le) (rate(tenax_gateway_overhead_seconds_bucket[10m]))) > 0.075` | Check the database's latency and the gateway's CPU |
-| Refusals by Tenax itself | `sum(rate(tenax_requests_refused_total{code="INTERNAL_ERROR"}[5m])) > 0` (outages answer `503 INTERNAL_ERROR`, retryable) | Redis / database below |
+| Refusals by Tenax itself | `sum(rate(tenax_requests_total{status="internal_error"}[5m]) or vector(0)) + sum(rate(tenax_requests_refused_total{code="internal_error"}[5m]) or vector(0)) > 0` (outages answer `503 INTERNAL_ERROR`, retryable) | Redis / database below |
 | Telemetry dropped | `increase(tenax_telemetry_events_dropped_total[15m]) > 0` | [The recorder queue is backing up](#the-recorder-queue-is-backing-up) |
 | Spend uncertain | `rate(tenax_estimated_upstream_cost_total[1h]) > 0` | [Budget reconciliation](#budget-reconciliation) |
 | Lab worker | the `lab-worker` container is unhealthy | [Lab](lab.md#the-worker) |
@@ -191,8 +191,10 @@ and served decisions are written on the request path and are never dropped (ADR 
    with the request id and code, and `tenax_requests_refused_total` counts it.
 2. Was it older than the retention window (`RETENTION_TRACE_DAYS`, default 90)? Then it
    was deleted.
-3. Otherwise it should exist: every request that passed authentication and routing has a
-   ledger row and its decision, written before any provider was called. The smoke test
+3. Was it one of Lab's own calls (`origin = lab` in Insights)? Its decision is in the Lab
+   run that made it, not in the request's trace (ADR 0030).
+4. Otherwise it should exist: every application request that passed authentication and
+   routing has a ledger row and its decision, written before any provider was called. The smoke test
    checks this (`every routed request has its decision`). If one is missing, it is a bug:
    keep the gateway's log lines for that request id and report it.
 

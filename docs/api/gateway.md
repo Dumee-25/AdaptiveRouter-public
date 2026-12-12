@@ -306,9 +306,11 @@ a private network that only the control API, the lab-worker and your Prometheus 
 process counts its own traffic; sum across instances.
 
 Labels come from fixed vocabularies (a status, a strategy, a reason code, a common vendor
-name or `other`, a deployment's id). Nothing an organization names (a policy, an alias, a key, an e-mail)
-and no request content becomes a label. A task class is a label only for the five
-built-in classes; any other is `other`.
+name or `other`, a deployment's id). A request's `status` is `ok` or its error code in
+lower case (`upstream_unavailable`, `budget_exceeded`, `client_disconnected`, ...), and a
+refusal's `code` is the error code in lower case. Nothing an organization names (a policy,
+an alias, a key, an e-mail) and no request content becomes a label. A task class is a
+label only for the five built-in classes; any other is `other`.
 
 | Metric | Type | Labels | What it counts |
 |---|---|---|---|

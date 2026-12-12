@@ -26,8 +26,11 @@ decision records can be dropped.
   no ledger row, by design: they are not governed and cost nothing. They are counted by
   error code in `tenax_requests_refused_total` and logged with their request id.
 
-So the guarantee is: **every request that passed authentication and routing has a ledger
-row and its decision**, and every other request is in the metrics and the log.
+So the guarantee is: **every application request that passed authentication and routing
+has a ledger row and its decision**, and every other request is in the metrics and the log.
+Tenax Lab's own calls (ledger `origin = 'lab'`) are routed by the Lab run that makes them;
+their decision is stored with that run and its digest (ADR 0030), not in
+`routing_decisions`, and playground calls name a deployment with no policy at all.
 
 ## Consequences
 

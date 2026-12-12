@@ -59,7 +59,7 @@ def hardening_checks(ctx: Context, register: Register) -> None:
             "SELECT has_table_privilege('tenax_gateway', 'deployments', 'SELECT'),"
             " has_table_privilege('tenax_gateway', 'inference_requests', 'INSERT'),"
             " has_table_privilege('tenax_gateway', 'users', 'SELECT'),"
-            " has_table_privilege('tenax_gateway', 'user_sessions', 'SELECT'),"
+            " has_table_privilege('tenax_gateway', 'sessions', 'SELECT'),"
             " has_table_privilege('tenax_gateway', 'audit_events', 'SELECT'),"
             " has_table_privilege('tenax_gateway', 'routing_policy_versions', 'UPDATE'),"
             " has_column_privilege('tenax_gateway', 'virtual_api_keys', 'key_hash', 'UPDATE'),"
@@ -84,22 +84,25 @@ def hardening_checks(ctx: Context, register: Register) -> None:
         code, text = ctx.compose("exec", "-T", "gateway", "python", "-c", METRICS_PROBE)
         expect(code == 0, "could not read /metrics on the internal port")
         for needle in (
-            'tenax_requests_total{status="succeeded"',
+            'tenax_requests_total{status="ok"',
             "tenax_gateway_overhead_seconds_bucket",
             "tenax_gateway_routing_seconds_bucket",
             "tenax_requests_refused_total",
         ):
             expect(needle in text, f"/metrics has no {needle}")
         for line in text.splitlines():
-            if line.startswith('tenax_requests_total{status="succeeded"'):
+            if line.startswith('tenax_requests_total{status="ok"'):
                 expect(float(line.rsplit(" ", 1)[1]) > 0, line)
         expect(ctx.dev_key not in text and "tx_test_" not in text, "a key in /metrics")
 
     def every_routed_request_has_its_decision() -> None:
+        # Applications' requests. Lab's own calls (origin 'lab') carry the decision of
+        # the Lab run that made them, stored with the run (ADR 0030), not here.
         counts = sql(
             "SELECT count(*), count(*) FILTER (WHERE d.request_id IS NULL)"
             " FROM inference_requests r"
             " LEFT JOIN routing_decisions d ON d.request_id = r.request_id"
+            " WHERE r.origin = 'api'"
         )
         total, missing = (int(value) for value in counts.split("|"))
         expect(total > 0, "no requests recorded")

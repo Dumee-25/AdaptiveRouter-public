@@ -457,9 +457,7 @@ def check() -> bool:
 
     def metrics_on_the_private_listener() -> None:
         result = compose("exec", "-T", "gateway", "python", "-", capture=True, stdin=INTERNAL_PROBE)
-        expect(
-            'tenax_requests_total{status="succeeded"' in result.stdout, "no served request counted"
-        )
+        expect('tenax_requests_total{status="ok"' in result.stdout, "no served request counted")
         expect("tenax_gateway_overhead_seconds_bucket" in result.stdout, "no overhead histogram")
 
     def retention_runs() -> None:
