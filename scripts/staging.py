@@ -196,11 +196,12 @@ def retention(*, apply: bool = True) -> bool:
 
 
 def _tls_context() -> ssl.SSLContext:
-    """Verify the proxy's certificate against Caddy's own root, never skip verification."""
-    if not CA_FILE.exists():
-        compose(
-            "cp", "caddy:/data/caddy/pki/authorities/local/root.crt", str(CA_FILE), capture=True
-        )
+    """Verify the proxy's certificate against Caddy's own root, never skip verification.
+
+    Copied from the running proxy on every check: `down --volumes` deletes Caddy's local
+    authority, and the next `up` creates a new one.
+    """
+    compose("cp", "caddy:/data/caddy/pki/authorities/local/root.crt", str(CA_FILE), capture=True)
     return ssl.create_default_context(cafile=str(CA_FILE))
 
 
