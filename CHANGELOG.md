@@ -47,7 +47,6 @@ Nothing is released or tagged yet; entries are by phase.
 - One gateway process saturates at about 34 requests a second on the development machine;
   the overhead target is not met under concurrent load. The pilot is supported up to 15
   requests a second per process ([load tests](docs/operations/load-tests.md#results)).
-- The real-model smoke check (`smoke --local-llm`) was not run for this release.
 
 ### Security
 

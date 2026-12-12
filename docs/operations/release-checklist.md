@@ -48,9 +48,8 @@ line passes; a line that cannot be run is a stop, not a skip.
 
 | Date | Commit | check | scan | smoke | load | restore drill | staging check | By |
 |---|---|---|---|---|---|---|---|---|
-| 2026-12-12 | `f3f7ab6` (Phase 7) | passed | no findings | passed, 95 checks, **without the local model** (not run: the host GPU was in use) | **13 of 14**: overhead p95 <= 75 ms fails at saturation ([results](load-tests.md#results)) | passed: dev 35 tables / 34,661 rows, staging 35 / 86 | 10 of 10 | Phase 7 branch, before review |
+| 2026-12-12 | `f3f7ab6` (Phase 7) | passed | no findings | `smoke --local-llm --down` on fresh volumes at `694bae2`: passed, 97 checks, `llama3.2:latest` | **13 of 14**: overhead p95 <= 75 ms fails at saturation ([results](load-tests.md#results)) | passed: dev 35 tables / 34,661 rows, staging 35 / 86 | 10 of 10 | Phase 7 branch, before review |
 
-The first record does not pass in full: the real-model smoke check was not run, and the
-gateway's overhead target is not met under concurrent load. The
-[pilot envelope](pilot-envelope.md#how-much) limits the load accordingly; both are open
-items for the pilot's go-ahead.
+The first record does not pass in full: the gateway's overhead target is not met under
+concurrent load. The [pilot envelope](pilot-envelope.md#how-much) limits the load
+accordingly, and it is an open item for the pilot's go-ahead.
