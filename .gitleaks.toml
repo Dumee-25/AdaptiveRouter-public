@@ -1,0 +1,16 @@
+# Secret scanning for `tasks.py scan` and CI (SPEC.md 13.5). The default rules apply;
+# the allow-list below names only the development placeholders that are published on
+# purpose (AGENTS.md) and fixed test values. Add to it only a value that is not a
+# secret anywhere, never a path that could hide one.
+title = "Tenax"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Published development placeholders and fixed test values"
+regexes = [
+  '''tx_test_dev_only_key_for_local_use_0+''',
+  '''tenax-dev-only-[a-z-]+''',
+  '''dev-mock-provider-key[a-z-]*-not-a-secret''',
+]

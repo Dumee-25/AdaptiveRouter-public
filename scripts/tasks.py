@@ -15,6 +15,8 @@ import argparse
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -42,6 +44,7 @@ OPENAPI_BASELINES = {
 }
 
 INSTALL_HINTS = {
+    "git": "Install Git: https://git-scm.com/",
     "uv": "Install uv: https://docs.astral.sh/uv/",
     "npm": "Install Node.js (which includes npm): https://nodejs.org/",
     "docker": "Install and start Docker Desktop.",
@@ -218,6 +221,105 @@ def task_load(args: argparse.Namespace) -> bool:
     )
 
 
+# Pinned like the images in docker-compose.yml.
+GITLEAKS_IMAGE = "ghcr.io/gitleaks/gitleaks:v8.28.0"
+
+
+def _audit_python() -> bool:
+    """pip-audit over each project's locked runtime dependencies (what ships in images)."""
+    results: list[bool] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for service, directory in PYTHON_PROJECTS.items():
+            requirements = Path(tmp) / f"{service}.txt"
+            exported = subprocess.run(
+                [
+                    tool("uv"),
+                    "export",
+                    "--frozen",
+                    "--no-dev",
+                    "--no-emit-project",
+                    "--no-emit-local",
+                    "--format",
+                    "requirements-txt",
+                    "--quiet",
+                    "--project",
+                    str(directory),
+                    "-o",
+                    str(requirements),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                check=False,
+            )
+            if exported.returncode != 0:
+                print(exported.stderr.decode(errors="replace"))
+                results.append(False)
+                continue
+            print(f"-- {service}", flush=True)
+            results.append(
+                scripts_tool(
+                    "pip-audit",
+                    "--disable-pip",
+                    "--no-deps",
+                    "--progress-spinner",
+                    "off",
+                    "-r",
+                    str(requirements),
+                )
+            )
+    return all(results)
+
+
+def _scan_secrets() -> bool:
+    """gitleaks over the committed tree (HEAD), with the published placeholders allowed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = Path(tmp) / "head.tar"
+        with archive.open("wb") as out:
+            subprocess.run(
+                [tool("git"), "archive", "--format=tar", "HEAD"], cwd=ROOT, stdout=out, check=True
+            )
+        tree = Path(tmp) / "tree"
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(tree, filter="data")
+        return run(
+            [
+                tool("docker"),
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "-v",
+                f"{tree}:/scan:ro",
+                GITLEAKS_IMAGE,
+                "dir",
+                "/scan",
+                "--config",
+                "/scan/.gitleaks.toml",
+                "--redact",
+                "--no-banner",
+                "--exit-code",
+                "1",
+            ]
+        )
+
+
+def task_scan(args: argparse.Namespace) -> bool:
+    """Dependency and secret scanning (SPEC.md 13.5, 17.4)."""
+    steps: list[tuple[str, Callable[[], bool]]] = [
+        ("pip-audit", _audit_python),
+        ("npm audit", lambda: npm("audit", "--omit=dev", "--audit-level=high")),
+    ]
+    if not args.no_secrets:
+        steps.append(("gitleaks", _scan_secrets))
+    failed = []
+    for name, step in steps:
+        print(f"\n==> {name}", flush=True)
+        if not step():
+            failed.append(name)
+    print("\n" + ("no findings" if not failed else f"FINDINGS: {', '.join(failed)}"))
+    return not failed
+
+
 def task_check(args: argparse.Namespace) -> bool:
     """Everything CI runs except the Compose smoke test."""
     steps: list[tuple[str, Callable[[argparse.Namespace], bool]]] = [
@@ -289,6 +391,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="add the failing-upstream, Redis and database phases",
     )
     load_parser.add_argument("--out", help="write the report as JSON to this file")
+    scan = add("scan", task_scan, "Dependency (pip-audit, npm audit) and secret (gitleaks) scans")
+    scan.add_argument("--no-secrets", action="store_true", help="skip gitleaks (needs Docker)")
     add("lint", task_lint, "ruff check and ESLint")
     fmt = add("format", task_format, "ruff format and Prettier (write, or --check)")
     fmt.add_argument("--check", action="store_true", help="check only; change nothing")

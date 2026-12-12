@@ -23,6 +23,7 @@ dev = [
     "fakeredis[lua]>=2.41,<3",
     "mypy>=2.4,<3",
     "openai>=3.29,<4",
+    "pip-audit>=2.9,<3",
     "pytest>=9.1,<10",
     "ruff>=0.17,<1",
 ]
