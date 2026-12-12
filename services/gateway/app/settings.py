@@ -26,6 +26,20 @@ class Settings(BaseSettings):
     # postgresql+psycopg://...), and decisions written. Required at startup unless
     # the stores are injected (tests).
     database_url: str | None = None
+    # Connections kept open to it. A request holds one at a time, and the off-path
+    # recorder holds another, so the pool should cover the requests one process serves
+    # at once; past it, up to `database_max_overflow` more are opened for the moment
+    # and closed again, which costs a connection setup each (PostgreSQL forks a backend).
+    database_pool_size: int = Field(default=20, ge=1, le=200)
+    database_max_overflow: int = Field(default=10, ge=0, le=200)
+    # Test each connection with a round trip before lending it out. Off by default: it
+    # cost about 4 ms a request (a request borrows a connection several times), and
+    # without it a PostgreSQL restart is handled the same way, measured in Phase 7: the
+    # first statement on a dead connection fails, SQLAlchemy discards the whole pool,
+    # and requests meanwhile are refused (retryable 503), never served unrecorded.
+    database_pre_ping: bool = False
+    # Replace connections older than this, so none outlives a server-side idle limit.
+    database_pool_recycle_seconds: int = Field(default=1800, ge=60)
 
     # Defaults to production so nothing development-only runs by accident.
     app_env: Literal["development", "staging", "production"] = "production"

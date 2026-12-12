@@ -60,6 +60,10 @@ def _strings(value: object) -> tuple[str, ...]:
 class SqlKeyStore:
     def __init__(self, engine: AsyncEngine) -> None:
         self._engine = engine
+        # Reads run without a transaction: under READ COMMITTED each statement takes
+        # its own snapshot either way, and this saves a BEGIN and a ROLLBACK round trip
+        # per read. It shares the engine's pool.
+        self._reads = engine.execution_options(isolation_level="AUTOCOMMIT")
 
     async def find(self, key_hash: str) -> KeyRecord | None:
         statement = (
@@ -89,7 +93,7 @@ class SqlKeyStore:
             )
             .where(virtual_api_keys.c.key_hash == key_hash)
         )
-        async with self._engine.connect() as connection:
+        async with self._reads.connect() as connection:
             row = (await connection.execute(statement)).first()
         if row is None:
             return None

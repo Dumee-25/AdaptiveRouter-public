@@ -46,6 +46,10 @@ Compose sets the ones marked "set by Compose"; the rest take their defaults.
 | Variable | Default | Accepted values | Purpose |
 |---|---|---|---|
 | `DATABASE_URL` | none (required) | `postgresql+psycopg://...` | Set by Compose, as the `tenax_gateway` role. Where virtual keys, each project's catalog, routing policies and evidence are read, and requests and decisions written. Contains the password: a **secret** |
+| `DATABASE_POOL_SIZE` | `20` | 1 to 200 | Connections each gateway process keeps open. Cover the requests one process serves at once; past the pool and its overflow, a request waits for a connection ([ADR 0042](../adr/0042-measuring-and-reducing-gateway-overhead.md)) |
+| `DATABASE_MAX_OVERFLOW` | `10` | 0 to 200 | Extra connections opened for a burst and closed again. Pool + overflow, times the gateway processes, must stay under PostgreSQL's `max_connections` |
+| `DATABASE_PRE_PING` | `false` | `true`, `false` | Test each connection with a round trip before lending it out. Off: it cost about 4 ms a request, and a PostgreSQL restart is handled the same way without it (the pool is discarded on the first failure; requests meanwhile are refused, retryable) |
+| `DATABASE_POOL_RECYCLE_SECONDS` | `1800` | 60 or more | Replace connections older than this, so none outlives a server-side idle limit |
 | `INTERNAL_PORT` | none | a port number | A second listener for `/internal/v1/...` and `/metrics` ([ADR 0033](../adr/0033-a-private-listener-and-prometheus-metrics.md)). Set, those paths are answered as unknown on the public port. Compose sets `9090` and publishes only the public port |
 | `SHUTDOWN_GRACE_SECONDS` | `20` | 0 < n <= 300 | On SIGTERM, how long requests in progress may finish before they are cancelled |
 | `APP_ENV` | `production` | `development`, `staging`, `production` | Defaults to production so nothing development-only runs by accident |

@@ -68,6 +68,17 @@ def _document_error_envelope_only(app: FastAPI) -> None:
     app.openapi = openapi  # type: ignore[method-assign]
 
 
+def database_engine(url: str, settings: Settings) -> AsyncEngine:
+    """The gateway's one connection pool, sized and tested as the settings say."""
+    return create_async_engine(
+        url,
+        pool_size=settings.database_pool_size,
+        max_overflow=settings.database_max_overflow,
+        pool_pre_ping=settings.database_pre_ping,
+        pool_recycle=settings.database_pool_recycle_seconds,
+    )
+
+
 def _required(engine: AsyncEngine | None) -> AsyncEngine:
     if engine is None:  # unreachable: an engine is built whenever a store is missing
         raise RuntimeError("no database engine")
@@ -136,7 +147,7 @@ def create_app(
                 raise RuntimeError(
                     "DATABASE_URL is required: keys and routing policies are looked up in it."
                 )
-            engine = create_async_engine(resolved.database_url, pool_pre_ping=True)
+            engine = database_engine(resolved.database_url, resolved)
         store = key_store or SqlKeyStore(_required(engine))
         rules = CatalogRules(
             allowed_hosts=parse_allowed_hosts(resolved.upstream_allowed_hosts),
