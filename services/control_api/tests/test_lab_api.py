@@ -739,3 +739,26 @@ def test_runs_are_claimed_oldest_first_and_fail_cleanly(
     assert lab.engineer.get(f"/api/v1/lab/benchmarks/{benchmark['id']}").json()["status"] == (
         "succeeded"
     )
+
+
+def test_the_worker_loop_runs_one_run_per_turn_and_keeps_a_heartbeat(
+    lab: Lab, engine: Engine, gateway: FakeLabGateway, tmp_path: Any
+) -> None:
+    from app.lab import worker
+
+    beat = tmp_path / "heartbeat"
+    assert not worker.heartbeat_is_fresh(beat)
+    worker.touch(beat)
+    assert worker.heartbeat_is_fresh(beat)
+
+    context = WorkerContext(
+        engine=engine,
+        gateway=gateway,
+        opener=OPENER,
+        clock=lambda: datetime.now(UTC),
+        heartbeat=lambda: worker.touch(beat),
+    )
+    assert worker.run_once(engine, context, timedelta(minutes=2)) is False
+    lab.engineer.post(f"/api/v1/projects/{lab.project_id}/lab/benchmarks", simulated())
+    assert worker.run_once(engine, context, timedelta(minutes=2)) is True
+    assert worker.run_once(engine, context, timedelta(minutes=2)) is False
