@@ -630,6 +630,27 @@ def test_a_dropped_decision_is_shown_as_missing_not_hidden(
     assert body["decisions"] == {"requests": 2, "recorded": 1, "missing": 1, "settle_seconds": 60}
     missing = next(a for a in body["alerts"] if a["code"] == "DECISIONS_NOT_RECORDED")
     assert missing["count"] == 1
+    assert "application requests" in missing["message"]
+
+
+def test_lab_calls_are_not_counted_as_missing_a_decision(
+    owner: Actor, org: dict[str, Any], project: dict[str, Any], engine: Engine, clock: FakeClock
+) -> None:
+    """A Lab call keeps its decision with its run (ADR 0034), so it has none here."""
+    with Session(engine) as db:
+        add_request(db, **ids(org, project), started_at=ago(clock, minutes=10))
+        add_request(
+            db,
+            **ids(org, project),
+            started_at=ago(clock, minutes=10),
+            record_decision=False,
+            origin="lab",
+        )
+
+    body = ok(owner.get(url(org, "overview")))
+
+    assert body["decisions"] == {"requests": 1, "recorded": 1, "missing": 0, "settle_seconds": 60}
+    assert "DECISIONS_NOT_RECORDED" not in {a["code"] for a in body["alerts"]}
 
 
 # --- observe mode -----------------------------------------------------------------------------

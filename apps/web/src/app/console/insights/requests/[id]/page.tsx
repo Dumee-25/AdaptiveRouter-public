@@ -618,11 +618,17 @@ async function Trace({
       >
         {trace.decision ? (
           <Decision decision={trace.decision} />
+        ) : trace.request.origin === "lab" ? (
+          <Notice tone="neutral" title="Made by Tenax Lab">
+            Tenax Lab made this call, so no routing decision is stored with it.
+            A benchmark or evaluation run keeps its decisions with the run, and
+            a playground call names its deployment, so it has none.
+          </Notice>
         ) : (
           <Notice tone="warn" title="Not recorded">
-            Decisions are written off the response path and are dropped when the
-            recorder&apos;s queue is full; the request and its attempts above
-            are always recorded.
+            A decision is written together with its request, so this is an older
+            request whose decision was dropped under load, or a fault worth
+            investigating. The request and its attempts above are recorded.
           </Notice>
         )}
       </Panel>

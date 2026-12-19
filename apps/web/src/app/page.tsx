@@ -34,10 +34,10 @@ export default function Home() {
 
       <p className="lede">
         Tenax sits between an application and its AI model providers and routes
-        each request to an eligible model under policy. In this build, Connect
-        (providers, credentials, models and API keys) and routing policies are
-        managed in the console, and the gateway routes requests among each
-        project&apos;s own models. Insights and Lab arrive in later phases.
+        each request to an eligible model under policy. In the console you
+        manage Connect (providers, credentials, models and API keys) and routing
+        policies, follow every request&apos;s route, cost and latency in
+        Insights, and compare policies in Lab before they take traffic.
       </p>
 
       <p className="btn-row">

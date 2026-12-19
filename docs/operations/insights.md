@@ -52,10 +52,14 @@ first byte is over calls sent. p50 and p95 are exact (nearest rank over every re
 the window or bucket, with the count shown). A bucket with no requests shows no
 percentile, not zero.
 
-**Decisions.** A routing decision, and a shadow decision, is recorded off the response
-path and dropped when the recorder is busy (never the request). A trace says so when its
-decision is missing, and the overview counts how many requests older than a minute have
-none (`DECISIONS_NOT_RECORDED`).
+**Decisions.** An application request's routing decision is written with its record, in
+the same transaction (ADR 0034); a shadow decision is recorded off the response path and
+dropped when the recorder is busy (never the request). Before ADR 0034 served decisions
+could be dropped too, so older requests may have none: a trace says so, and the overview
+counts how many application requests older than a minute have none
+(`DECISIONS_NOT_RECORDED`). Tenax Lab's calls are not counted, and their trace says why: a
+benchmark or evaluation run keeps its decisions with the run, and a playground call names
+its deployment, so it has none.
 
 **The decision margin** is the gap between the selected deployment's score and the
 runner-up's, with what the runner-up would need, on each objective alone, to tie. It is
@@ -80,7 +84,7 @@ Alerts are computed from the records when a page is read; nothing is stored or s
 | `UNCERTAIN_SPEND` | Some calls in the window were charged an upper bound | Usually streams the client closed early. If one deployment accounts for most of it (**Usage and cost** by deployment), its provider is not reporting usage |
 | `RESERVATIONS_EXPIRED` | A budget hold expired before its attempt settled (a gateway stopped mid-request). Its upper bound was charged to the budget but is not in any attempt's cost | Check the gateway's logs around that time |
 | `CIRCUIT_OPEN_SKIPS` | Targets were skipped because their circuit was open | See the runbook in [resilience-and-spend.md](resilience-and-spend.md#runbook-a-deployment-keeps-being-skipped-circuit-open) |
-| `DECISIONS_NOT_RECORDED` | Some requests have no recorded decision | Since Phase 7 a served decision is written with the request's ledger row (ADR 0034), so this should not appear for new traffic; for older rows it meant the recorder queue was full. See the [runbook](runbooks.md#a-request-has-no-trace) |
+| `DECISIONS_NOT_RECORDED` | Some application requests have no recorded decision | Since Phase 7 a served decision is written with the request's ledger row (ADR 0034), so this should not appear for new traffic; for older rows it meant the recorder queue was full. Lab calls are not counted (a Lab run keeps its decisions; a playground call has none). See the [runbook](runbooks.md#a-request-has-no-trace) |
 | `REQUESTS_STUCK` | Requests started over an hour ago are still recorded as in progress | A gateway probably stopped before finishing their record; check its logs. Their budget holds expire on their own |
 
 ## Checking a number by hand
