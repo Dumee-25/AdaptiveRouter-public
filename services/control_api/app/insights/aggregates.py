@@ -71,8 +71,9 @@ from app.models import (
 R, A = InferenceRequest, UpstreamAttempt
 C, U = CostObservation, UsageObservation
 
-# A request's decision is written off the response path, shortly after it is made.
-# Coverage only counts requests older than this, so one in flight is not "missing".
+# An application request's decision is written with its record (ADR 0034); before that it
+# was written off the response path, shortly after. Coverage only counts requests older
+# than this, so one in flight is never "missing".
 DECISION_SETTLE_SECONDS = 60
 # The gateway finishes a request's record within its deadline (minutes); one still in
 # progress after an hour was abandoned, for example by a gateway that stopped.
@@ -311,7 +312,14 @@ def _served_by(db: Session, scope: Scope, where: list[sa.ColumnElement[bool]]) -
 def _decision_coverage(
     db: Session, where: list[sa.ColumnElement[bool]], now: datetime
 ) -> DecisionCoverage:
-    settled = [*where, R.started_at < now - timedelta(seconds=DECISION_SETTLE_SECONDS)]
+    # Application requests only. Tenax Lab's calls have no row in routing_decisions by
+    # design (ADR 0034): a Lab run keeps its decisions with the run, and a playground call
+    # names its deployment, so it has none.
+    settled = [
+        *where,
+        R.origin == "api",
+        R.started_at < now - timedelta(seconds=DECISION_SETTLE_SECONDS),
+    ]
     # A request's id is its routing decision's id (the rt_... route id).
     requests, recorded = db.execute(
         sa.select(sa.func.count(R.id), sa.func.count(RoutingDecision.id))
@@ -435,9 +443,9 @@ def _alerts(
                 code="DECISIONS_NOT_RECORDED",
                 severity="info",
                 message=(
-                    "Some requests have no recorded routing decision. Decisions are written "
-                    "off the response path and are dropped, never the request, when the "
-                    "queue is full."
+                    "Some application requests have no recorded routing decision. A "
+                    "decision is written with its request, so these are older requests "
+                    "whose decision was dropped under load, or a fault worth investigating."
                 ),
                 count=decisions.missing,
             )

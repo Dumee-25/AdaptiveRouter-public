@@ -253,7 +253,7 @@ export interface CredentialRotate {
   secret: string;
 }
 
-/** Routing decisions are recorded off the response path and may be dropped under load. Counts requests in the window that started more than ``settle_seconds`` ago, and how many of them have a recorded decision. */
+/** How many application requests have their routing decision recorded. A decision is written with its request (ADR 0034); requests from before that could lose theirs under load. Counts application requests (origin ``api``) in the window that started more than ``settle_seconds`` ago, and how many of them have a recorded decision. Tenax Lab's calls are not counted: a Lab run keeps its decisions with the run, and a playground call names its deployment and has none. */
 export interface DecisionCoverage {
   missing: number;
   recorded: number;

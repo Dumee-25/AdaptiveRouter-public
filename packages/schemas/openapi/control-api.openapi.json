@@ -1642,7 +1642,7 @@
         "type": "object"
       },
       "DecisionCoverage": {
-        "description": "Routing decisions are recorded off the response path and may be dropped under load.\n\nCounts requests in the window that started more than ``settle_seconds`` ago, and\nhow many of them have a recorded decision.",
+        "description": "How many application requests have their routing decision recorded.\n\nA decision is written with its request (ADR 0034); requests from before that could\nlose theirs under load. Counts application requests (origin ``api``) in the window\nthat started more than ``settle_seconds`` ago, and how many of them have a recorded\ndecision. Tenax Lab's calls are not counted: a Lab run keeps its decisions with the\nrun, and a playground call names its deployment and has none.",
         "properties": {
           "missing": {
             "title": "Missing",
