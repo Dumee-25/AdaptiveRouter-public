@@ -81,8 +81,8 @@ curl http://127.0.0.1:18080/v1/chat/completions \
 
 | To | Do |
 |---|---|
-| Replace a provider's key | *Providers > the account > Replace the credential*, then **Verify**. Used from the next request; nothing restarts |
-| Stop using a provider at once | *Providers > the account > Disable*. Its deployments stop being routed to on the next request. Enabling asks you to verify again |
+| Replace a provider's key | *Providers > the account > Replace the credential*, then **Verify**. Used within 2 s (`CATALOG_CACHE_SECONDS`); nothing restarts |
+| Stop using a provider at once | *Providers > the account > Disable*. Its deployments stop being routed to within 2 s (`CATALOG_CACHE_SECONDS`). Enabling asks you to verify again |
 | Take one model out | *Deployments > the deployment > Disable* (reversible), or **Delete** it once no alias uses it |
 | Destroy a stored credential | Delete the account's deployments, then the account |
 | Change what a model is | Edit the deployment. A new model, capability or limit is a **new capability version**: earlier quality results are stale until re-evaluated, which can make a quality gate refuse it (`QUALITY_EVALUATION_STALE`) |

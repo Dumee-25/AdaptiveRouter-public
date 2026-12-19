@@ -14542,7 +14542,7 @@
     },
     "/api/v1/providers/{provider_id}/rotate-credential": {
       "post": {
-        "description": "The new credential is used from the next request; the gateway is not restarted. Verify it afterwards with `/test`.",
+        "description": "The gateway uses the new credential within its catalog cache time (2 s by default) and is not restarted. Verify it afterwards with `/test`.",
         "operationId": "rotate_credential_api_v1_providers__provider_id__rotate_credential_post",
         "parameters": [
           {

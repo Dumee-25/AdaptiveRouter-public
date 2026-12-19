@@ -161,7 +161,7 @@ Paths are under `/api/v1`. "Needs" is the permission checked on the owning organ
 | `GET /providers`, `GET /providers/{id}` | Accounts: name, vendor, address, status, last verified, last four of the key | `providers.read` |
 | `POST /providers` | `{organization_id, name, vendor, base_url, provider_type?, secret?}`. `provider_type` is `openai_compatible` (the default) or `anthropic` (the native Messages API). The address must be on the operator's allowlist. Starts `pending` | `providers.manage` |
 | `PATCH /providers/{id}` | Rename, disable (`disabled`) or ask to be verified again (`pending`) | `providers.manage` |
-| `POST /providers/{id}/rotate-credential` | `{secret}`: replace the credential; used from the next request | `providers.manage` |
+| `POST /providers/{id}/rotate-credential` | `{secret}`: replace the credential; the gateway uses it within its catalog cache time (2 s by default) | `providers.manage` |
 | `POST /providers/{id}/test` | Verify through the gateway. `{ok, status, latency_ms, error_code, checked_at}`; `503` if the gateway cannot be asked; `409` for a disabled account | `providers.manage` |
 | `DELETE /providers/{id}` | Delete the account and its credential. `409` while a deployment uses it | `providers.manage` |
 

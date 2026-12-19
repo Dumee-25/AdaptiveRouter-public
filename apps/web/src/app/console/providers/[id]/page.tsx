@@ -167,7 +167,7 @@ async function Detail({
 
           <Panel
             title="Replace the credential"
-            description="Takes effect from the next request, with no restart. The old credential is discarded. Verify afterwards."
+            description="Takes effect within a few seconds, with no restart. The old credential is discarded. Verify afterwards."
           >
             <ActionForm
               action={rotateCredential.bind(null, provider.id)}

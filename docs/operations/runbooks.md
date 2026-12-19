@@ -129,7 +129,7 @@ and what `UNCERTAIN_SPEND` means.
 
 | What | Do |
 |---|---|
-| A provider's API key | Disable the provider account in the console (routing stops on the next request), revoke the key at the provider, **Replace** the credential, **Verify**, enable |
+| A provider's API key | Disable the provider account in the console (routing stops within 2 s), revoke the key at the provider, **Replace** the credential, **Verify**, enable |
 | The gateway's credential private key | Generate a new keypair and roll it in ([credentials](credentials.md#rotating-the-keypair)); every organization replaces its credentials; retire the leaked key. A database dump plus this key opens every credential |
 | The Lab worker's private key | The same procedure with `LAB_DATA_*` keys; evaluation sets must be uploaded again |
 | `INTERNAL_API_TOKEN` | Generate a new one, put it in the gateway's, the control API's and the lab-worker's secret, restart all three together (verification and Lab fail for the seconds between) |

@@ -117,7 +117,7 @@ export async function rotateCredential(
   }
   refresh();
   return done(
-    "Credential replaced. The gateway uses it from the next request; verify it to be sure it works.",
+    "Credential replaced. The gateway uses it within a few seconds; verify it to be sure it works.",
   );
 }
 
