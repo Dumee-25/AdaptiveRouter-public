@@ -11,7 +11,7 @@ Two kinds of load:
 - **paced** (open loop): requests arrive at a fixed average rate with random (Poisson)
   spacing, whether or not earlier ones have finished, as independent users would send
   them. SPEC.md 16.3's overhead hypothesis is about "representative local load", so it is
-  checked here, at the rate the pilot envelope supports (`--rate`, default 10 a second).
+  checked here, at the rate the pilot envelope supports (`--rate`, default 12 a second).
 - **saturating** (closed loop): each client thread keeps one HTTP connection open and
   sends requests back to back. This finds the process's capacity; past it, requests wait
   their turn inside the process, so its overhead is reported but is not the hypothesis.

@@ -403,7 +403,7 @@ def build_parser() -> argparse.ArgumentParser:
     load_parser.add_argument(
         "--rate",
         type=float,
-        default=10.0,
+        default=12.0,
         help="requests a second in the paced phase (the pilot envelope's supported rate)",
     )
     load_parser.add_argument(

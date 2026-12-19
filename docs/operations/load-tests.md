@@ -8,7 +8,7 @@ load are refused safely.
 
 ```bash
 uv run scripts/tasks.py up
-uv run scripts/tasks.py load --failures --duration 20 --rate 10 --concurrency 16 --out load.json
+uv run scripts/tasks.py load --failures --duration 20 --rate 12 --concurrency 16 --out load.json
 ```
 
 Nothing billable is called: the traffic goes to the bundled mock upstream through the
@@ -72,7 +72,56 @@ enough to accept or reject a 25 ms or 75 ms hypothesis, which are bucket bounds.
 
 ## Results
 
-### Phase 7, after the efficiency changes (2026-12-12)
+### Phase 7, with the catalog cache (2026-12-19)
+
+`tasks.py load --failures --duration 20 --rate 12 --concurrency 16`, on the same machine
+as below, with `CATALOG_CACHE_SECONDS` at its default of 2 (ADR 0043). All 18 checks
+passed.
+
+| Phase | Requests | req/s | Statuses | End to end p50 / p95 / p99 (ms) | Routing p95 | Overhead p50 / p95 |
+|---|---|---|---|---|---|---|
+| Paced, 12 a second | 247 | 12.4 | 247 × 200 | 40 / 77 / 118 | <= 0.5 ms | <= 50 / **<= 75 ms** |
+| Saturating, non-streaming | 1,169 | 58.0 | 1,169 × 200 | 269 / 327 / 372 | <= 0.5 ms | <= 250 / <= 500 ms |
+| Saturating, streaming | 1,095 | 54.3 | 1,095 × 200 | 287 / 356 / 373 | <= 0.5 ms | <= 250 / <= 250 ms |
+| A failing upstream (1 in 4) | 1,366 | 67.9 | 1,014 × 200, 352 × 503 | 257 / 305 / 356 | <= 0.5 ms | <= 250 / <= 500 ms |
+| Redis stopped for a third | 887 | 44.0 | 621 × 200, 266 × 503 | 291 / 415 / 456 | <= 0.5 ms | <= 500 / <= 500 ms |
+| PostgreSQL paused for a third | 800 | 39.7 | 789 × 200, 11 × 503 | 254 / 338 / 378 | <= 0.5 ms | <= 250 / <= 500 ms |
+
+Paced runs of 60 s each, interleaved so that noise on the host falls on every rate (share
+of requests with overhead <= 75 ms; the hypothesis holds where it is at least 95%):
+
+| Rate | Mean overhead | <= 75 ms |
+|---|---|---|
+| 10 a second (two runs) | 33 to 34 ms | 99.0%, 98.4% |
+| 12 a second (three runs) | 35 to 37 ms | 98.5%, 98.5%, 96.6% |
+| 15 a second (three runs) | 38 ms | 97.3%, 95.9%, 96.6% |
+
+Shorter runs (30 s) gave 92.7% at 20 a second and 89.0% at 25, which fail, and at 15 a
+second 94.9%, 95.8%, 96.6% and once 84.8% (that run's mean was 60 ms against 38 in the
+others, so probably something else on the host).
+
+The cache measured on its own, on one stack, the gateway restarted with
+`CATALOG_CACHE_SECONDS=0` in between:
+
+| | Cache off | Cache 2 s |
+|---|---|---|
+| One client: mean gateway overhead | 30.4 ms | 25.3 ms |
+| 16 saturating clients | 56.5 req/s | 64.3 req/s |
+| Paced 15 a second, 30 s: mean overhead / <= 75 ms | 46.5 ms / 90.1% | 37.3 ms / 95.8% |
+
+What it shows:
+
+- **Overhead p95 <= 75 ms: met up to about 15 requests a second per process** (it was
+  about 12 without the cache), not at 20. The pilot envelope supports 12.
+- **Capacity**: one process serves 58 to 64 requests a second.
+- Failures were refused safely, as in the run below. In this run's database pause no
+  request was held for long (p99 378 ms), but the hold described below has not been
+  fixed: it happens only to a request caught closing its ledger row as the database
+  stops.
+- Off-path telemetry was dropped at saturation (841 records in the saturating phase),
+  none in the paced phase.
+
+### Phase 7, after the efficiency changes, before the catalog cache (2026-12-12)
 
 `tasks.py load --failures --duration 20 --rate 10 --concurrency 16` on the development
 stack. The machine: Windows 11, AMD Family 25 (16 logical CPUs), Docker 29.10.1 (Docker
@@ -139,10 +188,10 @@ time with 16 saturating clients:
 
 (The load test's own figures are lower than these, which come from a lighter client.)
 
-Left for later, in order of expected effect: caching each project's catalog for a short
-time (ADR 0019 reads it on every request on purpose, so that is the owner's decision);
-fewer, combined reads in the routing snapshot and fewer write transactions per request;
-building the remaining statements once.
+The next step, caching each project's catalog for a short time, was the owner's decision
+against ADR 0019; it is ADR 0043, measured above. Left for later: fewer, combined reads in
+the routing snapshot, fewer write transactions per request, building the remaining
+statements once.
 
 ### Phase 7, first run (before the efficiency changes)
 

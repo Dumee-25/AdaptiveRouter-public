@@ -21,6 +21,10 @@ Nothing is released or tagged yet; entries are by phase.
 - Sessions also end after `SESSION_IDLE_SECONDS` (2 hours) unused.
 - Sign-in and sign-up are limited per client address (`429` with `Retry-After`).
 - The console sends a complete Content-Security-Policy and related headers.
+- A change to a provider account, deployment, alias, credential or rate card reaches the
+  gateway within 2 seconds, not on the very next request: each gateway process keeps a
+  project's catalog that long (ADR 0043). Keys, policies and budgets still apply on the
+  next request.
 
 ### Operators must
 
@@ -46,17 +50,19 @@ Nothing is released or tagged yet; entries are by phase.
   `DATABASE_PRE_PING` (off) and `DATABASE_POOL_RECYCLE_SECONDS` (1800). One process now
   holds up to 30 database connections; keep the total under PostgreSQL's
   `max_connections`.
+- Gateway setting `CATALOG_CACHE_SECONDS` (2; 0 to 10, 0 turns the cache off).
 
 ### Performance
 
-- One gateway process serves 53 to 61 requests a second, up from about 34: a pool sized to
-  the process, reads without a transaction, the catalog statement built once, and no
-  connection test on every checkout (ADR 0042).
+- One gateway process serves 58 to 64 requests a second, up from about 34: a pool sized to
+  the process, reads without a transaction, the catalog statement built once, no
+  connection test on every checkout (ADR 0042), and each project's catalog kept for 2 s
+  (ADR 0043).
 
 ### Known limits
 
-- The overhead hypothesis (p95 <= 75 ms) holds up to about 12 requests a second per
-  gateway process, not beyond; the pilot is supported up to 10
+- The overhead hypothesis (p95 <= 75 ms) holds up to about 15 requests a second per
+  gateway process, not at 20; the pilot is supported up to 12
   ([load tests](docs/operations/load-tests.md#results)).
 - A database stall can hold a request already in flight for about 7 s before it is
   answered.

@@ -24,10 +24,10 @@ written down". Anything outside this page is not supported until the owner says 
 
 ## How much
 
-Measured in Phase 7 ([load tests](load-tests.md#results)): one gateway process serves 53
-to 61 requests a second on the development machine before it saturates a CPU, and keeps
-its overhead within SPEC.md 16.3's hypothesis (p95 <= 75 ms) up to about 12 requests a
-second of independent traffic. So the pilot is supported up to **10 requests a second per
+Measured in Phase 7 ([load tests](load-tests.md#results)): one gateway process serves 58
+to 64 requests a second on the development machine before it saturates a CPU, and keeps
+its overhead within SPEC.md 16.3's hypothesis (p95 <= 75 ms) up to about 15 requests a
+second of independent traffic. So the pilot is supported up to **12 requests a second per
 gateway process** on comparable hardware. Above that, run more gateway processes behind
 the proxy (they are stateless and share PostgreSQL and Redis; each holds up to 30
 database connections by default) and measure again with `tasks.py load --rate`.
@@ -64,6 +64,7 @@ production key; the defaults are unlimited.
 |---|---|
 | TLS at the proxy, HSTS, a Content-Security-Policy | Nonce-based script CSP (ADR 0037) |
 | Provider credentials sealed; only the gateway opens them | A KMS or HSM holding the private key (ADR 0038): it is a file on the gateway's host |
+| A revoked key or a policy rollback applies on the next request; disabling a provider account or replacing its credential within 2 s (ADR 0043) | Pushing catalog changes to the gateways at once |
 | Gateway on its own least-privilege database role (ADR 0032) | Separate schema-owner and runtime roles for the control API |
 | Internal routes and metrics on an unpublished port (ADR 0033) | Authentication on `/metrics` beyond network reachability |
 | Passwords hashed, lockout, per-address limits, idle sessions, password change | MFA, SSO, e-mail invitations, self-service password reset (ADR 0036) |
