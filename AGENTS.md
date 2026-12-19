@@ -191,6 +191,13 @@ is an allowlist). Create directories and files only when something uses them.
   and run `smoke` against real PostgreSQL, which reads the decision, catalog, attempt
   and budget tables back.
 - Readiness depends on the gateway's own database and Redis, never provider health.
+- A request waits out one database timeout at most (ADR 0044). The pool's connections
+  are `app.database.CloseOnCancelConnection`, which closes a cancelled query's connection
+  at once instead of letting psycopg try for up to 10 s to cancel it, so `asyncio.timeout`
+  is the most a call waits. After one timeout the runner's `database_timed_out` skips the
+  request's later records and refuses a reservation it still needs. After a psycopg
+  upgrade, re-read `AsyncConnection.wait` and run `tasks.py load --failures`, whose
+  database pause checks this.
 - Reads on the request path go through the store's autocommit view (`self._reads`, ADR
   0042): no `BEGIN`/`ROLLBACK` round trips. Writes stay in `engine.begin()`. A request
   makes about 25 round trips to PostgreSQL and Redis, and each one costs latency for every

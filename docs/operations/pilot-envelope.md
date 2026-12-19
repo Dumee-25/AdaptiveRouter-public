@@ -48,6 +48,10 @@ production key; the defaults are unlimited.
   their period rolls over after a restore.
 - Without Redis or PostgreSQL the gateway refuses requests (retryable `503`) rather than
   serve them unlimited or unrecorded. Applications must retry with backoff.
+- If PostgreSQL stalls rather than stops, a request waits out one database timeout
+  (2 s) at most before it is answered or refused (ADR 0044). A request caught that way
+  can be left `in_progress` without its attempt records; its budget hold is charged at
+  its upper bound when it expires.
 
 ## What is kept
 

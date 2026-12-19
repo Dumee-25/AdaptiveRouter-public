@@ -52,6 +52,13 @@ Nothing is released or tagged yet; entries are by phase.
   `max_connections`.
 - Gateway setting `CATALOG_CACHE_SECONDS` (2; 0 to 10, 0 turns the cache off).
 
+### Resilience
+
+- When PostgreSQL stops answering, a request waits out one database timeout (2 s) at
+  most, served or refused (ADR 0044). Before, a request already in flight could be held
+  about 7 s, and up to about 20 s when psycopg's cancellation of a timed-out query also
+  had to time out. Readiness answers within its probes' timeouts too.
+
 ### Performance
 
 - One gateway process serves 58 to 64 requests a second, up from about 34: a pool sized to
@@ -64,8 +71,6 @@ Nothing is released or tagged yet; entries are by phase.
 - The overhead hypothesis (p95 <= 75 ms) holds up to about 15 requests a second per
   gateway process, not at 20; the pilot is supported up to 12
   ([load tests](docs/operations/load-tests.md#results)).
-- A database stall can hold a request already in flight for about 7 s before it is
-  answered.
 
 ### Security
 

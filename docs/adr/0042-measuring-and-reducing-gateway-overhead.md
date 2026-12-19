@@ -68,9 +68,9 @@ about 12 a second; the pilot envelope supports 10 a second per process.
   once; relaxing that was the owner's decision, made in ADR 0043), fewer and combined
   reads in the routing snapshot, fewer write transactions per request, the remaining
   statements built once.
-- A database stall can hold a request already in flight for about 7 s: closing it in the
-  ledger waits its 2 s limit, then the driver tries for up to 5 s to cancel the query on
-  the stalled server. Measured the same with pre-ping on, so not caused by this change;
-  bounding it is follow-up work.
+- A database stall could hold a request already in flight for about 7 s. Measured the
+  same with pre-ping on, so not caused by this change; ADR 0044 found the causes (two
+  timeouts in a row, and psycopg's cancellation running inside each) and bounded it to
+  one timeout.
 - Each gateway process holds up to 30 connections; with several processes, PostgreSQL's
   `max_connections` (100 by default) has to cover them, the control API and the jobs.

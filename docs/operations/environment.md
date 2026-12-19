@@ -64,7 +64,7 @@ Compose sets the ones marked "set by Compose"; the rest take their defaults.
 | `UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS` | `30.0` | number > 0 | Default maximum gap between stream chunks |
 | `REQUEST_DEADLINE_SECONDS` | `25.0` | number > 0 | Default overall deadline for a non-streaming request |
 | `STREAM_MAX_SECONDS` | `120.0` | number > 0 | Longest a single stream may run |
-| `ROUTING_STATE_TIMEOUT_SECONDS` | `2.0` | number > 0 | Budget for reading the catalog, policy and evidence per request. If it is exceeded the request is refused with a retryable 503: a governed request is never served ungoverned |
+| `ROUTING_STATE_TIMEOUT_SECONDS` | `2.0` | number > 0 | Budget for reading the catalog, policy and evidence per request. If it is exceeded the request is refused with a retryable 503: a governed request is never served ungoverned. Each of the request's records (opened, budget reserved, attempt written, closed) has the same budget, and a request waits out at most one of them (ADR 0044) |
 | `DECISION_QUEUE_SIZE` | `1000` | integer >= 1 | Decisions, usage observations and key last-use times are written off the response path through this bounded queue. When full, new items are dropped and counted, never the request |
 | `DECISION_FLUSH_SECONDS` | `5.0` | number > 0 | How long shutdown waits for queued records to be written |
 | `EXPOSE_ROUTE_DETAILS` | `false` | `true`, `false` | Send `x-tenax-provider` and `x-tenax-model` naming the chosen deployment. Compose turns it on for development; leave it off where the upstream must not be revealed. Stands in for a per-project privacy setting that does not exist yet |

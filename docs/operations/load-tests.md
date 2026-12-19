@@ -55,7 +55,7 @@ enough to accept or reject a 25 ms or 75 ms hypothesis, which are bucket bounds.
 | Saturating, streaming | `stream: true` | every request `200` |
 | A failing upstream (`--failures`) | one request in four names `mock-503`, a deployment that always answers 503 | healthy traffic is still served; every refusal is retryable; the failing deployment's circuit opens |
 | Redis outage | Redis is stopped for the middle third, then started | requests are refused (not served without limits), every refusal is retryable, the gateway serves again afterwards |
-| Database pause | PostgreSQL is paused for the middle third | requests are refused (not served unrecorded), every refusal is retryable, the gateway serves again afterwards |
+| Database pause | PostgreSQL is paused for the middle third | requests are refused (not served unrecorded), every refusal is retryable, no request takes longer than 3 s (one database timeout and its other work, ADR 0044), the gateway serves again afterwards |
 
 ## Limits of this test
 
@@ -71,6 +71,63 @@ enough to accept or reject a 25 ms or 75 ms hypothesis, which are bucket bounds.
   pilot's hardware before quoting a number.
 
 ## Results
+
+### Phase 7, a request waits out one database timeout (2026-12-19)
+
+ADR 0044. First, one request at a time against a 60 s pause (`docker compose pause
+postgres`), on the same machine as below: a stream from `mock-stream-slow` begun before
+the pause (its records are written after `[DONE]`), a request whose attempt fails while
+the database is paused (`mock-slow`, past its 1 s first-byte timeout), a new request sent
+during the pause, and a readiness probe.
+
+| During the pause | Before | After |
+|---|---|---|
+| Stream: from `[DONE]` to the end of the response | 7.0 s | 2.0 s |
+| A request whose attempt failed, refused after | 20.3 s | 3.4 s (about 1.3 s of it the upstream) |
+| A new request, refused after | 2.0 to 12.0 s | 2.0 s |
+| Readiness, answered after | 4.0 to 14.0 s | 4.0 s (two probes of 2 s each) |
+
+"Before" ranges over two runs: whether psycopg's cancellation added its 10 s depended on
+which pooled connection a call was given. The gateway served normally as soon as
+PostgreSQL resumed.
+
+Then `tasks.py load --failures --duration 20 --rate 12 --concurrency 16`. All 19 checks
+passed, the new one included.
+
+| Phase | Requests | req/s | Statuses | End to end p50 / p95 / p99 (ms) | Slowest (ms) | Overhead p50 / p95 |
+|---|---|---|---|---|---|---|
+| Paced, 12 a second | 247 | 12.4 | 247 × 200 | 37 / 79 / 130 | 151 | <= 50 / **<= 75 ms** |
+| Saturating, non-streaming | 1,423 | 70.7 | 1,423 × 200 | 220 / 273 / 340 | 353 | <= 250 / <= 250 ms |
+| Saturating, streaming | 1,204 | 59.9 | 1,204 × 200 | 262 / 311 / 335 | 357 | <= 250 / <= 250 ms |
+| A failing upstream (1 in 4) | 1,477 | 73.6 | 1,104 × 200, 373 × 503 | 229 / 282 / 315 | 669 | <= 250 / <= 500 ms |
+| Redis stopped for a third | 1,064 | 52.9 | 785 × 200, 279 × 503 | 227 / 307 / 485 | 580 | <= 250 / <= 500 ms |
+| PostgreSQL paused for a third | 947 | 47.0 | 912 × 200, 35 × 503 | 225 / 298 / 2,184 | **2,241** | <= 250 / <= 500 ms |
+
+Routing p95 was under 0.5 ms in every phase. The database pause's p99 is now about one
+timeout (2.2 s) where it was 7.3 s, and the slowest request of any status took 2.24 s.
+
+A first version ran every database call in a task of its own (ADR 0044, "Not chosen"). It
+bounded the waits as well, and failed the overhead check in both of its full load runs.
+Each version was measured against the code before ADR 0044 on the same stack, swapping
+the gateway image between runs: a 20 s saturating warm-up, then 20 s paced at 12 a
+second, three alternating pairs each.
+
+| Gateway | Overhead <= 75 ms | Mean overhead |
+|---|---|---|
+| Before ADR 0044 | 97.2%, 96.0%, 97.6% | 35.7, 40.5, 35.5 ms |
+| A task per database call (not chosen) | 96.4%, 93.9%, 96.0% | 38.4, 41.4, 39.6 ms |
+| Before ADR 0044 | 95.1%, 96.0%, 95.1% | 38.1, 37.0, 38.1 ms |
+| A connection that closes on cancel (chosen) | 96.4%, 93.5%, 96.4% | 37.2, 39.9, 38.7 ms |
+
+The task-per-call runs were slower than the run before each of them, by 2.6 ms on
+average. The chosen version runs the old code unless a query is cancelled; it measured
+0.9 ms slower on average, one pair faster and two slower, which is within what this host
+varies by. Two 60 s paced runs at 12 a second on it gave 98.5% and 96.7% under 75 ms
+(35 and 37 ms mean), as before the change (below).
+
+The original code was also close to the threshold in this short phase right after a
+saturating warm-up (95.1% to 97.6%), so a single `tasks.py load` run can fail its overhead
+check on noise alone. The 60 s paced runs are the steadier measure.
 
 ### Phase 7, with the catalog cache (2026-12-19)
 
@@ -115,9 +172,8 @@ What it shows:
   about 12 without the cache), not at 20. The pilot envelope supports 12.
 - **Capacity**: one process serves 58 to 64 requests a second.
 - Failures were refused safely, as in the run below. In this run's database pause no
-  request was held for long (p99 378 ms), but the hold described below has not been
-  fixed: it happens only to a request caught closing its ledger row as the database
-  stops.
+  request was held for long (p99 378 ms); the hold described below was fixed afterwards
+  (ADR 0044, above).
 - Off-path telemetry was dropped at saturation (841 records in the saturating phase),
   none in the paced phase.
 
@@ -164,10 +220,10 @@ What it shows:
   Redis was down rather than served without limits, and requests that could not be
   recorded were refused.
 - **A database stall can hold a request already in flight for about 7 s** (the p99 of
-  the pause phase). Such a request has been served by the upstream; closing it in the
-  ledger waits for its 2 s limit, and then the driver spends up to 5 s trying to cancel
-  the query on the stalled server before giving up. The same happens with connection
-  pre-ping on (measured), so it is not new; bounding it is follow-up work.
+  the pause phase). The same happens with connection pre-ping on (measured), so it is not
+  new. ADR 0044 later found the cause: the attempt record's 5 s limit and the ledger
+  close's 2 s in a row, with psycopg's cancellation able to add up to 10 s to each. It
+  now waits out one 2 s timeout at most (above).
 - **Off-path telemetry is dropped at saturation** (660 records in the saturating phase,
   none in the paced one). Those are output-token observations, key last-used times and
   shadow decisions (ADR 0034); requests, attempts, spend and decisions were all written.
