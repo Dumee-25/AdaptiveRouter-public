@@ -19,7 +19,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, NoReturn
 
 import fakeredis
 import httpx2
@@ -401,6 +401,13 @@ class RecordingWriter:
         if self.fail:
             raise ConnectionError("database is down")
         self.key_usage.append(usage)
+
+
+async def stalled_query() -> NoReturn:
+    """A query on a database that has stopped answering: no result, and when cancelled it
+    ends at once, as the gateway's connections make it (ADR 0044)."""
+    await asyncio.sleep(3600)
+    raise AssertionError("unreachable")
 
 
 @dataclass

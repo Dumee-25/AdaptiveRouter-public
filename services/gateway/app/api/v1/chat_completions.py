@@ -226,9 +226,24 @@ async def _begin(
 
 
 async def _finish(
-    ledger: Ledger, start: RequestStart, end: RequestEnd, *, timeout_seconds: float
+    ledger: Ledger,
+    start: RequestStart,
+    end: RequestEnd,
+    *,
+    timeout_seconds: float,
+    runner: attempts.AttemptRunner | None = None,
 ) -> None:
-    """Close the request's record. A failure here is logged; the response stands."""
+    """Close the request's record. A failure here is logged; the response stands.
+
+    Not tried when one of the request's attempt records already timed out: the
+    database is not answering, and a request waits out at most one database timeout
+    (ADR 0044). The record stays in progress, as for any request the database lost."""
+    if runner is not None and runner.database_timed_out:
+        logger.error(
+            "request_id=%s was not closed in the ledger: the database did not answer",
+            start.request_id,
+        )
+        return
     try:
         with anyio.CancelScope(shield=True):
             async with asyncio.timeout(timeout_seconds):
@@ -585,6 +600,7 @@ async def _serve(
                 error_code=error.code.value,
             ),
             timeout_seconds=state_timeout,
+            runner=runner,
         )
         await hold.release(
             tokens_used=totals.tokens if totals is not None else 0,
@@ -603,6 +619,7 @@ async def _serve(
             start,
             _end(RequestStatus.CANCELLED, start, totals, error_code=None),
             timeout_seconds=state_timeout,
+            runner=runner,
         )
         with anyio.CancelScope(shield=True):
             await hold.release(
@@ -618,6 +635,7 @@ async def _serve(
             start,
             _end(RequestStatus.SUCCEEDED, start, totals),
             timeout_seconds=state_timeout,
+            runner=runner,
         )
         _observe_output(
             recorder,
@@ -667,6 +685,7 @@ async def _serve(
                 error_code=None if outcome.completed else ErrorCode.STREAM_INTERRUPTED.value,
             ),
             timeout_seconds=state_timeout,
+            runner=committed_runner,
         )
         if outcome.completed:
             # Only a stream that ran to its end has usage worth learning from.

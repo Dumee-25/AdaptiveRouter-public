@@ -85,7 +85,9 @@ class Settings(BaseSettings):
 
     # Routing state (policies, quality evidence, output statistics) is read per
     # request. When it cannot be read within this budget the request is refused:
-    # a governed request is never served ungoverned.
+    # a governed request is never served ungoverned. Each of a request's records
+    # (opened, budget reserved, attempt written, closed) has the same budget, and a
+    # request waits out at most one of them (ADR 0044).
     routing_state_timeout_seconds: float = Field(default=2.0, gt=0)
     # Decisions and usage observations are written off the response path through
     # a bounded queue. When it is full the oldest-first rule is "drop the new

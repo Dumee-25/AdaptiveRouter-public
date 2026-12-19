@@ -26,6 +26,9 @@ The rules:
   that ever moves to another model (ADR 0012): the stream relay ends it instead.
 
 Every attempt, skipped or made, is written to the ledger with its usage and cost.
+A request waits out at most one database timeout: once one of its database calls has
+timed out, its later records are not attempted and a reservation it still needs is
+refused at once (ADR 0044).
 """
 
 import asyncio
@@ -91,7 +94,7 @@ logger = logging.getLogger("tenax.gateway.attempts")
 # Below this much time left there is no point starting an attempt.
 MIN_ATTEMPT_SECONDS = 0.05
 MAX_BACKOFF_SECONDS = 2.0
-# Cleanup after a call (releasing a slot, recording the attempt) may take this long.
+# Releasing a deployment's slot after a call (Redis) may take this long.
 CLEANUP_SECONDS = 5.0
 
 _FAILURE_KINDS = frozenset(
@@ -373,6 +376,9 @@ class AttemptRunner:
         # What made the previous target fail or be skipped (for the fallback metric).
         self._last_reason: str | None = None
         self.totals = Totals()
+        # Set when one of this request's database calls timed out: the database is not
+        # answering, and nothing more in this request waits for it (ADR 0044).
+        self.database_timed_out = False
 
     # --- public -----------------------------------------------------------------
 
@@ -638,6 +644,8 @@ class AttemptRunner:
 
         if target.reservation_usd is not None:
             try:
+                if self.database_timed_out:
+                    raise TimeoutError
                 async with asyncio.timeout(self._services.state_timeout_seconds):
                     reservation = await self._services.ledger.reserve(
                         self._request,
@@ -648,6 +656,8 @@ class AttemptRunner:
                         ),
                     )
             except Exception as exc:
+                if isinstance(exc, TimeoutError):
+                    self.database_timed_out = True
                 logger.error("budget reservation failed (%s)", type(exc).__name__)
                 await self._release_admission(held)
                 raise unavailable("Budgets are temporarily unavailable.") from exc
@@ -840,10 +850,19 @@ class AttemptRunner:
     async def _write(self, attempt: AttemptRecord, reservation: Reservation | None) -> None:
         """Record an attempt. A failure here never fails the response: an unsettled
         reservation is reconciled at its upper bound when it expires."""
+        if self.database_timed_out:
+            logger.error(
+                "request_id=%s attempt=%d was not recorded: the database did not answer",
+                self._request.request_id,
+                attempt.ordinal,
+            )
+            return
         try:
-            async with asyncio.timeout(CLEANUP_SECONDS):
+            async with asyncio.timeout(self._services.state_timeout_seconds):
                 await self._services.ledger.record_attempt(attempt, reservation)
         except Exception as exc:
+            if isinstance(exc, TimeoutError):
+                self.database_timed_out = True
             logger.error(
                 "request_id=%s attempt=%d could not be recorded (%s)",
                 self._request.request_id,

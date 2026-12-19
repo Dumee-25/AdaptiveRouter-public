@@ -34,8 +34,9 @@ Failure phases, each under the same steady load:
   beside it must keep being served;
 - Redis outage: the gateway must refuse governed traffic (retryable 503) rather than serve
   it without rate limits, and recover when Redis returns;
-- database pause: requests that cannot be recorded must be refused (retryable 503) within
-  the routing-state timeout, never served unrecorded, and the gateway must recover.
+- database pause: requests that cannot be recorded must be refused (retryable 503), never
+  served unrecorded; no request, served or refused, may wait out more than one database
+  timeout (ADR 0044); and the gateway must recover.
 
 Standard library only. Exit status is non-zero if a phase fails its checks.
 """
@@ -65,6 +66,10 @@ DEV_KEY = "tx_test_dev_only_key_for_local_use_0000000000000000000"
 MESSAGES = [{"role": "user", "content": "Say hello."}]
 # Enough client threads that a paced phase never waits on its own clients.
 PACED_CLIENTS = 32
+# The most a request may take while the database is paused: the gateway's routing-state
+# timeout (ROUTING_STATE_TIMEOUT_SECONDS, 2 s by default), which a request waits out at
+# most once (ADR 0044), and 1 s for the rest of its work under load.
+STALL_BOUND_MS = 3000
 METRICS_PROBE = (
     "import urllib.request;"
     "print(urllib.request.urlopen('http://127.0.0.1:9090/metrics', timeout=5).read().decode())"
@@ -156,11 +161,14 @@ class Tally:
     statuses: Counter[int] = field(default_factory=Counter)
     retryable_refusals: int = 0
     errors: Counter[str] = field(default_factory=Counter)
+    # The slowest answer of any status, refusals included.
+    slowest: float = 0.0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def add(self, status: int, seconds: float, body: bytes) -> None:
         with self.lock:
             self.statuses[status] += 1
+            self.slowest = max(self.slowest, seconds)
             if status == 200:
                 self.latencies.append(seconds)
             elif status in (429, 502, 503, 504):
@@ -313,6 +321,7 @@ def summarize(name: str, tally: Tally, elapsed: float, before: Any, after: Any) 
             "p95": _ms(percentile(tally.latencies, 0.95)),
             "p99": _ms(percentile(tally.latencies, 0.99)),
         },
+        "slowest_ms": _ms(tally.slowest) if total else None,
         "gateway_routing_p95_le_ms": _ms(routing_p95),
         "gateway_routing_observations": routed,
         "gateway_overhead_le_ms": {"p50": _ms(overhead_p50), "p95": _ms(overhead_p95)},
@@ -454,6 +463,14 @@ def run(*, duration: float, concurrency: int, rate: float, failures: bool, out: 
         checks.append(("database pause: refused, not served unrecorded", refused > 0))
         checks.append(
             ("database pause: every refusal is retryable", tally.retryable_refusals == refused)
+        )
+        slowest = paused["summary"]["slowest_ms"] or 0
+        checks.append(
+            (
+                f"database pause: no request waits out more than one database timeout "
+                f"(slowest {slowest} ms <= {STALL_BOUND_MS} ms)",
+                slowest <= STALL_BOUND_MS,
+            )
         )
         checks.append(("database pause: recovers", wait_ready(60) and served_once() == 200))
 

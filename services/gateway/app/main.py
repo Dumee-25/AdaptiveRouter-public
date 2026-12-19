@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from tenax_security.egress import parse_allowed_hosts
 from tenax_security.vault import CredentialOpener, opener_from_config
 
+from app import database
 from app.api import health, internal, lab, metrics
 from app.api.v1 import chat_completions, models
 from app.auth.store import KeyStore, SqlKeyStore
@@ -69,9 +70,11 @@ def _document_error_envelope_only(app: FastAPI) -> None:
 
 
 def database_engine(url: str, settings: Settings) -> AsyncEngine:
-    """The gateway's one connection pool, sized and tested as the settings say."""
+    """The gateway's one connection pool, sized and tested as the settings say, whose
+    connections give up on a cancelled query at once (ADR 0044)."""
     return create_async_engine(
         url,
+        connect_args=database.connect_args(url),
         pool_size=settings.database_pool_size,
         max_overflow=settings.database_max_overflow,
         pool_pre_ping=settings.database_pre_ping,
