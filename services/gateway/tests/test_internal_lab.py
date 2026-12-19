@@ -244,7 +244,7 @@ def test_a_live_call_is_metered_as_a_lab_request_and_returns_the_text(
     assert record.end.status.value == "succeeded"
     assert len(upstream.requests) == 1
     # A measurement never teaches the router, and records no routing decision.
-    assert writer.served == []
+    assert ledger.decisions == []
     assert writer.shadow == []
     assert writer.observations == []
 

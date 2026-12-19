@@ -1,0 +1,84 @@
+# Changelog
+
+What changed for applications calling the gateway (`/v1`), for people using the console
+and control API (`/api/v1`), and for operators. The API versioning rule is in
+[the gateway API](docs/api/gateway.md#versioning): within `v1`, changes are additive.
+Nothing is released or tagged yet; entries are by phase.
+
+## Phase 7: hardening and pilot readiness
+
+### Applications (`/v1`)
+
+- No change to the request or response contract.
+- Every request that passed authentication and routing now has its routing decision,
+  written with its ledger row before any provider is called (ADR 0034).
+- A TypeScript example (`examples/typescript`) joins the Python one.
+
+### Console and control API (`/api/v1`)
+
+- `POST /api/v1/auth/password` and the **Your account** page: change your password; your
+  other sessions end.
+- Sessions also end after `SESSION_IDLE_SECONDS` (2 hours) unused.
+- Sign-in and sign-up are limited per client address (`429` with `Retry-After`).
+- The console sends a complete Content-Security-Policy and related headers.
+- A change to a provider account, deployment, alias, credential or rate card reaches the
+  gateway within 2 seconds, not on the very next request: each gateway process keeps a
+  project's catalog that long (ADR 0043). Keys, policies and budgets still apply on the
+  next request.
+
+### Operators must
+
+- Set `GATEWAY_DATABASE_PASSWORD`: the gateway now connects as `tenax_gateway`, a role the
+  migrate job creates and grants (ADR 0032). The gateway's `DATABASE_URL` names that role.
+- Point `GATEWAY_INTERNAL_URL` at the gateway's internal port (`http://gateway:9090` in
+  Compose) and set the gateway's `INTERNAL_PORT`; `/internal` and `/metrics` are no longer
+  on the public port (ADR 0033).
+- If the control API is reachable only from the web server, set `TRUST_CLIENT_IP_HEADER`
+  so per-address limits see real clients.
+- Schedule `python -m app.retention --apply` (ADR 0039) and backups (`tasks.py backup`).
+
+### Added for operators
+
+- `deploy/staging`: a production-like stack behind a TLS proxy, with secrets as files
+  (`SECRETS_DIR`, ADR 0035) and `tasks.py staging init|up|check|retention|down`.
+- `python -m app.admin_cli`: create people, reset passwords, unlock, disable, end sessions.
+- Prometheus metrics on the gateway's internal port.
+- `tasks.py backup`, `restore-drill`, `load` (paced and saturating phases, `--rate`),
+  `scan`.
+- Runbooks, threat model, onboarding guide, release checklist, pilot operating envelope.
+- Gateway settings `DATABASE_POOL_SIZE` (20), `DATABASE_MAX_OVERFLOW` (10),
+  `DATABASE_PRE_PING` (off) and `DATABASE_POOL_RECYCLE_SECONDS` (1800). One process now
+  holds up to 30 database connections; keep the total under PostgreSQL's
+  `max_connections`.
+- Gateway setting `CATALOG_CACHE_SECONDS` (2; 0 to 10, 0 turns the cache off).
+
+### Resilience
+
+- When PostgreSQL stops answering, a request waits out one database timeout (2 s) at
+  most, served or refused (ADR 0044). Before, a request already in flight could be held
+  about 7 s, and up to about 20 s when psycopg's cancellation of a timed-out query also
+  had to time out. Readiness answers within its probes' timeouts too.
+
+### Performance
+
+- One gateway process serves 58 to 64 requests a second, up from about 34: a pool sized to
+  the process, reads without a transaction, the catalog statement built once, no
+  connection test on every checkout (ADR 0042), and each project's catalog kept for 2 s
+  (ADR 0043).
+
+### Known limits
+
+- The overhead hypothesis (p95 <= 75 ms) holds up to about 15 requests a second per
+  gateway process, not at 20; the pilot is supported up to 12
+  ([load tests](docs/operations/load-tests.md#results)).
+
+### Security
+
+- `cryptography` 47 → 50 and `opentelemetry-api` 1.45 → 1.46 for published advisories.
+- The egress check refuses numeric and IPv4-mapped spellings of blocked addresses and
+  non-ASCII host names.
+
+## Phases 0 to 6
+
+The gateway, AdaptiveRouter, Connect and multitenancy, resilience and governed spend,
+Insights and Lab; see the README and ADRs 0001 to 0031.

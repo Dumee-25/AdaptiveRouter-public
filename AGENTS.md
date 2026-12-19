@@ -38,7 +38,7 @@ A phase is done only when its listed checks have been **run** and pass.
 | 4 | Resilience and governed spend: second native provider, retries, fallback, circuit breakers, rate limits, budgets/reservations. **Done.** |
 | 5 | Insights dashboard on real persisted data: request history, cost by project and model, latency and error charts, traces with the attempt waterfall, decision explanations, observe-mode comparison, alerts. **Done.** |
 | 6 | Lab: playground, benchmarks, baselines, quality-gate evaluation runs. **Done.** |
-| 7 | Hardening and pilot readiness |
+| 7 | Hardening and pilot readiness: gateway database role, private listener and metrics, decision with every routed request, account hardening, retention, backups and restore drill, security and load tests, scanning, staging behind TLS, runbooks and the pilot envelope. **Done** (on branch `phase-7-hardening-pilot-readiness` until merged). |
 | 8 | Adaptive quality optimisation (optional) |
 
 Tenant-owned tables carry `org_id` and `project_id` from Phase 2, so Phase 3
@@ -57,16 +57,24 @@ uv run scripts/tasks.py smoke --local-llm  # ...and call the real local model (h
 uv run scripts/tasks.py check        # lint, format --check, typecheck, test, openapi --check
 uv run scripts/tasks.py migrate      # alembic upgrade head via the migrate service
 uv run scripts/tasks.py openapi      # regenerate OpenAPI baselines after an API change
+uv run scripts/tasks.py scan         # pip-audit, npm audit, gitleaks
+uv run scripts/tasks.py load --failures --rate 12   # paced + saturating load, failures (stack up)
+uv run scripts/tasks.py restore-drill      # back up, restore into a throwaway database, compare
+uv run scripts/tasks.py staging init|up|check|down  # the production-like stack (deploy/staging)
 ```
 
-`lint`, `format [--check]`, `typecheck`, `test`, `down [--volumes]` also exist.
+`lint`, `format [--check]`, `typecheck`, `test`, `down [--volumes]`, `backup` also exist.
 Before reporting work as done, run `check` **and** `smoke` and state the real
 results; if something could not be run, say so and why. Docker Desktop must be
 running; if the daemon is not reachable, stop and ask rather than shipping an
 unverified change.
 
 Host ports (all 127.0.0.1): web 13000, gateway 18080, control API 18081,
-mock-llm 18090, Postgres 15432, Redis 16379. In PowerShell use `curl.exe`.
+mock-llm 18090, Postgres 15432, Redis 16379. In PowerShell use `curl.exe`. The gateway's
+internal port (9090: `/internal`, `/metrics`) is not published. Staging publishes only
+Caddy: console https://localhost:18443, gateway https://localhost:18444; its generated
+secrets are in the git-ignored `deploy/staging/secrets/` and must never be printed or
+committed.
 The development key is `tx_test_dev_only_key_for_local_use_0000000000000000000`
 (a published placeholder; the seed job registers it). The console's seeded owner is
 `admin@tenax.local` (password in `.env.example`, also a published placeholder). Never
@@ -91,8 +99,11 @@ packages/adaptive_router/  pure routing engine + policy schema (package `adaptiv
 packages/tenax_security/   egress rules, virtual keys, credential vault, Lab data sealing
                            (package `tenax_security`)
 packages/schemas/      checked-in OpenAPI baselines
-scripts/               tasks.py (runner), smoke.py (stack smoke test)
-docs/                  architecture/, adr/, api/, operations/
+scripts/               tasks.py (runner), smoke*.py (stack smoke test), staging.py, backup.py,
+                       load.py
+deploy/staging/        production-like Compose file and Caddyfile (secrets/ is git-ignored)
+examples/typescript/   the OpenAI SDK for Node against the gateway (run by smoke)
+docs/                  architecture/, adr/, api/, operations/; CHANGELOG.md at the root
 ```
 
 Each Python service is its own uv project (`pyproject.toml`, `uv.lock`,
@@ -169,12 +180,37 @@ is an allowlist). Create directories and files only when something uses them.
   stay ordinary JSON errors. After that, failures are an in-stream
   `STREAM_INTERRUPTED` event and no `[DONE]` (ADR 0012). Never fall back to
   another model after the first chunk.
-- Keys and the project's catalog are looked up on every request and not cached
-  (ADR 0010, 0019). The gateway's table definitions in `app/auth/tables.py`,
-  `app/routing/tables.py` and `app/metering/tables.py` mirror the control API's
-  migrations; change them together and run `smoke` against real PostgreSQL, which
-  reads the decision, catalog, attempt and budget tables back.
+- Keys, policy pointers, evidence and budgets are read on every request and not
+  cached (ADR 0010). The project's catalog is kept per gateway process for at most
+  `CATALOG_CACHE_SECONDS` (2 s by default, ADR 0043), keyed by project only, never
+  served past that time, and immutable once built; anything that must apply at once
+  (a revoked key, a policy rollback, a budget) stays out of it. A smoke check that edits
+  a catalog in the database waits out the cache (`smoke_connect.wait_for_the_catalog`).
+  The gateway's table definitions in `app/auth/tables.py`, `app/routing/tables.py` and
+  `app/metering/tables.py` mirror the control API's migrations; change them together
+  and run `smoke` against real PostgreSQL, which reads the decision, catalog, attempt
+  and budget tables back.
 - Readiness depends on the gateway's own database and Redis, never provider health.
+- A request waits out one database timeout at most (ADR 0044). The pool's connections
+  are `app.database.CloseOnCancelConnection`, which closes a cancelled query's connection
+  at once instead of letting psycopg try for up to 10 s to cancel it, so `asyncio.timeout`
+  is the most a call waits. After one timeout the runner's `database_timed_out` skips the
+  request's later records and refuses a reservation it still needs. After a psycopg
+  upgrade, re-read `AsyncConnection.wait` and run `tasks.py load --failures`, whose
+  database pause checks this.
+- Reads on the request path go through the store's autocommit view (`self._reads`, ADR
+  0042): no `BEGIN`/`ROLLBACK` round trips. Writes stay in `engine.begin()`. A request
+  makes about 25 round trips to PostgreSQL and Redis, and each one costs latency for every
+  request it overlaps, so do not add one without a reason; check `tasks.py load --rate 12`
+  still passes.
+- The gateway connects as `tenax_gateway` (ADR 0032). A new table the gateway reads or
+  writes needs a `GRANT ... TO tenax_gateway` in the migration that creates it (as
+  `0010_hardening.py` does, PostgreSQL only); `test_database_grants` and the smoke test
+  check them. Never grant it `users`, `sessions`, `audit_events` or DDL.
+- `/internal/...` and `/metrics` are served only on `INTERNAL_PORT` (ADR 0033). A metric
+  label takes values from a fixed vocabulary, never a name a tenant chose.
+- A routed request's decision is written with its ledger row (ADR 0034); only off-path
+  telemetry may go through the bounded queue.
 
 **Control API**
 - Every route that touches tenant data derives the organization from the resource it
@@ -237,6 +273,8 @@ is an allowlist). Create directories and files only when something uses them.
   composite foreign keys, so a row cannot point at another organization's parent.
   Deleting something that others reference means deleting the dependents first;
   `smoke` proves the order against real PostgreSQL.
+- A new table of request metadata belongs in `app/retention.py`'s deletion order
+  (ADR 0039), and the restore drill compares every table's rows.
 
 **API contracts**
 - OpenAPI baselines in `packages/schemas/openapi/` are checked in and guarded by
@@ -275,6 +313,12 @@ is an allowlist). Create directories and files only when something uses them.
   non-root with `cap_drop: [ALL]`.
 - Line endings are LF everywhere (`.gitattributes`); CRLF breaks scripts inside
   Linux containers.
+- Settings can come from files in `SECRETS_DIR` (ADR 0035); staging uses that for every
+  secret, so a new secret setting needs a file written by `staging.init` in
+  `scripts/staging.py` and a `secrets:` entry in `deploy/staging/compose.yml`. A new setting goes into
+  `docs/operations/environment.md`.
+- A dependency with a published advisory fails `tasks.py scan` (and CI); upgrade it.
+  `.gitleaks.toml` allows only the published development placeholders.
 
 **Git**
 - Logical commits with clear messages. Never commit `.env` or any secret; check

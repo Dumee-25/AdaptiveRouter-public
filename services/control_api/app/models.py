@@ -484,6 +484,22 @@ class UserSession(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
 
+class AuthThrottle(Base):
+    """Sign-in and sign-up attempts from one client address in the current window.
+
+    The address is stored only as a SHA-256; rows expire with their window
+    (``app.retention``). Not tenant data: an attempt comes before anyone is known.
+    """
+
+    __tablename__ = "auth_throttles"
+    __table_args__ = (sa.Index("ix_auth_throttles_window_start", "window_start"),)
+
+    scope: Mapped[str] = mapped_column(sa.String(16), primary_key=True)
+    key_hash: Mapped[str] = mapped_column(sa.String(64), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(sa.Integer)
+
+
 # --- Connect: providers, deployments and the project catalog (Phase 3) -----------------------
 
 # The aggregate row of output_token_stats uses this deployment id.

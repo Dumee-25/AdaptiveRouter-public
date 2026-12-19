@@ -1,4 +1,8 @@
-"""The decision recorder and its SQL writer: best effort, bounded, and never in the way."""
+"""The off-path recorder and its SQL writer: best effort, bounded, and never in the way.
+
+Served routing decisions are not queued: they are written with the request's ledger
+row (``tests/test_ledger.py``).
+"""
 
 import asyncio
 import uuid
@@ -20,7 +24,6 @@ from app.routing.recorder import (
     DecisionRecorder,
     KeyUsage,
     OutputObservation,
-    ServedDecision,
     ShadowEvaluation,
     SqlDecisionWriter,
 )
@@ -28,7 +31,6 @@ from app.routing.snapshot import PolicyRef
 from app.routing.tables import (
     AGGREGATE_DEPLOYMENT_ID,
     output_token_stats,
-    routing_decisions,
     shadow_decisions,
 )
 from tests.conftest import (
@@ -45,26 +47,6 @@ ORG = uuid.UUID(int=1)
 PROJECT = uuid.UUID(int=2)
 FAST_ID = uuid.UUID(int=0xFA57)
 CHEAP_ID = uuid.UUID(int=0xC4EA)
-
-
-def served(request_id: str = "req_1", **overrides: Any) -> ServedDecision:
-    values: dict[str, Any] = {
-        "route_id": uuid.uuid4(),
-        "request_id": request_id,
-        "org_id": ORG,
-        "project_id": PROJECT,
-        "policy_version_id": uuid.uuid4(),
-        "task_class": "classify",
-        "strategy": "weighted",
-        "selected_alias": "fast",
-        "selected_deployment_id": FAST_ID,
-        "reason": "HIGHEST_ELIGIBLE_WEIGHTED_SCORE",
-        "schema_version": 1,
-        "explanation": {"selected_deployment": "fast", "candidates": [{"deployment": "fast"}]},
-        "margin": {"runner_up_deployment": "cheap", "score_margin": 0.0625},
-        "evaluation_ms": 0.1234,
-    }
-    return ServedDecision(**{**values, **overrides})
 
 
 def observation(
@@ -115,20 +97,20 @@ async def test_items_are_written_in_the_order_they_were_submitted() -> None:
     recorder.start()
 
     for number in range(3):
-        assert recorder.submit(served(f"req_{number}")) is True
+        assert recorder.submit(observation(number)) is True
     await recorder.drain()
     await recorder.aclose()
 
-    assert [r.request_id for r in writer.served] == ["req_0", "req_1", "req_2"]
+    assert [o.output_tokens for o in writer.observations] == [0, 1, 2]
 
 
 async def test_a_full_queue_sheds_new_items_and_counts_them() -> None:
     gate = asyncio.Event()
 
     class Slow(RecordingWriter):
-        async def write_served(self, record: ServedDecision) -> None:
+        async def observe_output(self, observation: OutputObservation) -> None:
             await gate.wait()
-            await super().write_served(record)
+            await super().observe_output(observation)
 
     writer = Slow()
     recorder = DecisionRecorder(writer, queue_size=2)
@@ -136,14 +118,14 @@ async def test_a_full_queue_sheds_new_items_and_counts_them() -> None:
 
     # Submitted back to back, so the worker has not run yet: the queue takes two
     # and the rest are shed immediately rather than waiting for room.
-    accepted = [recorder.submit(served(f"req_{n}")) for n in range(6)]
+    accepted = [recorder.submit(observation(n)) for n in range(6)]
 
     assert accepted == [True, True, False, False, False, False]
     assert recorder.dropped == 4
     gate.set()
     await recorder.drain()
     await recorder.aclose()
-    assert [r.request_id for r in writer.served] == ["req_0", "req_1"]
+    assert [o.output_tokens for o in writer.observations] == [0, 1]
 
 
 async def test_a_failing_write_is_counted_and_does_not_stop_the_worker() -> None:
@@ -152,36 +134,36 @@ async def test_a_failing_write_is_counted_and_does_not_stop_the_worker() -> None
     recorder.start()
 
     writer.fail = True
-    recorder.submit(served("req_lost"))
+    recorder.submit(observation(1))
     await recorder.drain()
     writer.fail = False
-    recorder.submit(served("req_kept"))
+    recorder.submit(observation(2))
     await recorder.drain()
     await recorder.aclose()
 
     assert recorder.failed == 1
-    assert [r.request_id for r in writer.served] == ["req_kept"]
+    assert [o.output_tokens for o in writer.observations] == [2]
 
 
 async def test_nothing_is_accepted_before_start_or_after_close() -> None:
     recorder = DecisionRecorder(RecordingWriter(), queue_size=4)
-    assert recorder.submit(served()) is False  # not started
+    assert recorder.submit(observation(1)) is False  # not started
 
     recorder.start()
     await recorder.aclose()
 
-    assert recorder.submit(served()) is False
+    assert recorder.submit(observation(1)) is False
     assert recorder.dropped == 2
 
 
 async def test_close_gives_queued_items_a_chance_then_gives_up() -> None:
     class Stuck(RecordingWriter):
-        async def write_served(self, record: ServedDecision) -> None:
+        async def observe_output(self, observation: OutputObservation) -> None:
             await asyncio.sleep(3600)
 
     recorder = DecisionRecorder(Stuck(), queue_size=4, flush_seconds=0.05)
     recorder.start()
-    recorder.submit(served())
+    recorder.submit(observation(1))
 
     async with asyncio.timeout(2):
         await recorder.aclose()  # does not hang on a database that never answers
@@ -221,36 +203,6 @@ async def engine(tmp_path: Path) -> AsyncIterator[AsyncEngine]:
 async def rows(engine: AsyncEngine, table: sa.Table) -> list[Any]:
     async with engine.connect() as connection:
         return list((await connection.execute(sa.select(table))).all())
-
-
-async def test_a_served_decision_is_stored_with_its_explanation(engine: AsyncEngine) -> None:
-    writer = SqlDecisionWriter(engine)
-    record = served()
-
-    await writer.write_served(record)
-
-    (row,) = await rows(engine, routing_decisions)
-    assert row.id == record.route_id
-    assert row.request_id == "req_1"
-    assert (row.org_id, row.project_id) == (ORG, PROJECT)
-    assert row.policy_version_id == record.policy_version_id
-    assert (row.strategy, row.selected_alias) == ("weighted", "fast")
-    assert row.selected_deployment_id == FAST_ID
-    assert row.reason == "HIGHEST_ELIGIBLE_WEIGHTED_SCORE"
-    assert row.candidate_snapshot["candidates"] == [{"deployment": "fast"}]
-    assert row.margin == {"runner_up_deployment": "cheap", "score_margin": 0.0625}
-    assert Decimal(row.evaluation_ms) == Decimal("0.123")
-    assert row.created_at is not None
-
-
-async def test_a_refusal_is_stored_without_a_selection(engine: AsyncEngine) -> None:
-    await SqlDecisionWriter(engine).write_served(
-        served(selected_alias=None, reason="NO_ELIGIBLE_CANDIDATE", margin=None)
-    )
-
-    (row,) = await rows(engine, routing_decisions)
-    assert row.selected_alias is None
-    assert row.margin is None
 
 
 async def test_a_shadow_decision_is_stored_as_an_estimate(engine: AsyncEngine) -> None:
@@ -365,17 +317,17 @@ async def test_a_dropped_key_use_is_retried_by_the_next_request() -> None:
     gate = asyncio.Event()
 
     class Gated(RecordingWriter):
-        async def write_served(self, record: ServedDecision) -> None:
+        async def observe_output(self, observation: OutputObservation) -> None:
             await gate.wait()
-            await super().write_served(record)
+            await super().observe_output(observation)
 
     writer = Gated()
     recorder = DecisionRecorder(writer, queue_size=1, clock=Ticker())
     recorder.start()
     key = uuid.uuid4()
-    recorder.submit(served("req_a"))  # the worker takes this and waits on the gate...
+    recorder.submit(observation(1))  # the worker takes this and waits on the gate...
     await asyncio.sleep(0)
-    recorder.submit(served("req_b"))  # ...so this one fills the queue
+    recorder.submit(observation(2))  # ...so this one fills the queue
 
     recorder.note_key_use(key)  # no room: dropped, and not remembered as written
     gate.set()

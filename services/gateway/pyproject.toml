@@ -13,6 +13,7 @@ dependencies = [
     "redis>=8.2,<9",
     "sqlalchemy[asyncio]>=2.1,<3",
     "uvicorn[standard]>=0.54,<1",
+    "prometheus-client>=0.23,<1",
 ]
 
 [dependency-groups]
@@ -22,6 +23,7 @@ dev = [
     "fakeredis[lua]>=2.41,<3",
     "mypy>=2.4,<3",
     "openai>=3.29,<4",
+    "pip-audit>=2.9,<3",
     "pytest>=9.1,<10",
     "ruff>=0.17,<1",
 ]
@@ -55,3 +57,5 @@ plugins = ["pydantic.mypy"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# FastAPI imports a module that OpenTelemetry 1.46 deprecated; not ours to fix.
+filterwarnings = ["ignore:The opentelemetry._logs module is deprecated:DeprecationWarning"]

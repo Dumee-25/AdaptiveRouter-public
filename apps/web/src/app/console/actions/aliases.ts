@@ -36,7 +36,7 @@ export async function saveAlias(
   }
   refresh();
   return done(
-    `Saved the alias “${parsed.alias}”. It applies from the next request.`,
+    `Saved the alias “${parsed.alias}”. The gateway uses it within a few seconds.`,
   );
 }
 

@@ -9,7 +9,7 @@
 const SIGN_IN: Record<string, string> = {
   invalid: "Invalid e-mail or password.",
   locked:
-    "Too many failed attempts. This account is locked for a while; try again later.",
+    "Too many failed attempts, for this account or from your network. Try again later.",
   unavailable: "Tenax could not reach its control API. Try again in a moment.",
   origin:
     "That request did not come from this site. Reload the page and try again.",

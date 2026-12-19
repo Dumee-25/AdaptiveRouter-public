@@ -1,4 +1,4 @@
-# Gateway API (Phase 4)
+# Gateway API (Phase 7)
 
 An OpenAI-compatible Chat Completions endpoint for a documented subset. This is
 the contract as built; the machine-readable version is
@@ -297,11 +297,57 @@ Readiness deliberately does **not** depend on provider health: an outage of one
 upstream is handled per request, and taking the whole gateway out of rotation
 for it would make the outage worse.
 
+## Metrics
+
+`GET /metrics` serves Prometheus text on the gateway's **internal port** (`INTERNAL_PORT`,
+`9090` in Compose), never on the public one, and needs no token: keep the internal port on
+a private network that only the control API, the lab-worker and your Prometheus can reach
+([ADR 0033](../adr/0033-a-private-listener-and-prometheus-metrics.md)). Each gateway
+process counts its own traffic; sum across instances.
+
+Labels come from fixed vocabularies (a status, a strategy, a reason code, a common vendor
+name or `other`, a deployment's id). A request's `status` is `ok` or its error code in
+lower case (`upstream_unavailable`, `budget_exceeded`, `client_disconnected`, ...), and a
+refusal's `code` is the error code in lower case. Nothing an organization names (a policy,
+an alias, a key, an e-mail) and no request content becomes a label. A task class is a
+label only for the five built-in classes; any other is `other`.
+
+| Metric | Type | Labels | What it counts |
+|---|---|---|---|
+| `tenax_requests_total` | counter | `status`, `strategy`, `task_class` | Governed requests (a routing decision was made), by outcome |
+| `tenax_requests_refused_total` | counter | `code` | Requests refused before a decision: no or bad key, invalid body, unknown alias or policy, a key's own limit, routing state unavailable |
+| `tenax_gateway_routing_seconds` | histogram | | AdaptiveRouter's own time per decision (SPEC.md 16.3: p95 <= 25 ms) |
+| `tenax_gateway_overhead_seconds` | histogram | `stream` | Gateway time around the upstream call for first-attempt requests (SPEC.md 16.3: p95 <= 75 ms) |
+| `tenax_upstream_attempts_total` | counter | `provider`, `error_class` | Upstream attempts, made or skipped; `none` when it succeeded |
+| `tenax_upstream_first_token_seconds` | histogram | `provider` | Dispatch to response (non-streaming) or first chunk |
+| `tenax_upstream_duration_seconds` | histogram | `provider` | Each attempt, to its end |
+| `tenax_stream_interruptions_total` | counter | `provider` | Streams that ended without `[DONE]` after they began |
+| `tenax_fallbacks_total` | counter | `reason` | Attempts sent to another alias before the first byte |
+| `tenax_provider_circuit_state` | gauge | `deployment_id` | 0 closed, 1 open, 2 half open, as this instance last saw it |
+| `tenax_budget_rejections_total` | counter | `scope` | `project` (hard budget) or `request` (per-request cap) |
+| `tenax_rate_limit_rejections_total` | counter | `scope` | `key` or `deployment` limits |
+| `tenax_calculated_upstream_cost_total`, `tenax_estimated_upstream_cost_total` | counter | `currency` | Upstream cost from reported usage, and cost charged at an upper bound because usage was missing |
+| `tenax_telemetry_events_dropped_total` | counter | | Off-path records dropped under load (shadow decisions, output-token observations, key last-used times); never a request's ledger row or decision ([ADR 0034](../adr/0034-the-decision-is-recorded-with-the-request.md)) |
+
+Suggested alerts are in [runbooks](../operations/runbooks.md#alerts).
+
 ## Not part of this API
 
 `/internal/v1/*` exists only when `INTERNAL_API_TOKEN` is set. It lets the control API ask
 the gateway, the one service that can open a provider credential, to verify a provider
-account, and it answers in a fixed vocabulary that never includes the provider's reply. It
-is authenticated with that token, is not in the OpenAPI document and is not for
-applications. It shares the gateway's port, so keep that port's `/internal` path off the
-public network ([ADR 0020](../adr/0020-verification-and-multitenancy-in-the-gateway.md)).
+account, and lets the lab-worker run Lab calls; it answers in a fixed vocabulary that never
+includes the provider's reply. It is authenticated with that token, is not in the OpenAPI
+document and is not for applications. With `INTERNAL_PORT` set (as in Compose and
+staging) it is served only on that port, and the public port answers it as an unknown path
+([ADR 0033](../adr/0033-a-private-listener-and-prometheus-metrics.md)).
+
+## Versioning
+
+The path carries the major version (`/v1`). Within `v1`, changes are additive: a new
+optional request field, response field, header, error code or endpoint. Removing or
+renaming any of those, changing a type, or making an optional field required is a new
+major version, served beside `v1` for a deprecation period announced in the
+[changelog](../../CHANGELOG.md). Clients should ignore response fields they do not know;
+the gateway rejects request fields it does not know (`UNSUPPORTED_FEATURE`), so a client
+cannot rely on a field before it is documented here. The checked-in OpenAPI document is the
+contract, and CI fails if the code drifts from it.

@@ -93,7 +93,11 @@ class AuthContext:
 def current_auth(request: Request, db: Db, settings: SettingsDep, now: Now) -> AuthContext:
     """The signed-in user, or 401. Cookie-authenticated changes also need the CSRF token."""
     token = request.cookies.get(SESSION_COOKIE)
-    resolved = resolve_session(db, token, now=now) if token else None
+    resolved = (
+        resolve_session(db, token, now=now, idle_seconds=settings.session_idle_seconds)
+        if token
+        else None
+    )
     if token is None or resolved is None:
         raise ApiError(ErrorCode.UNAUTHORIZED, "Not signed in.")
 

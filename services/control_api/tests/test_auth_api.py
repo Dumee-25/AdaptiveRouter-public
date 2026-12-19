@@ -251,9 +251,23 @@ def test_a_session_expires(people: ActorFactory, clock: FakeClock) -> None:
     alice = people("alice@example.com")
     assert alice.get("/api/v1/me").status_code == 200
 
-    clock.advance(hours=11)
-    assert alice.get("/api/v1/me").status_code == 200
+    for _ in range(11):  # in use all along, so never idle
+        clock.advance(hours=1)
+        assert alice.get("/api/v1/me").status_code == 200
     clock.advance(hours=2)
+
+    error_of(alice.get("/api/v1/me"), 401, "UNAUTHORIZED")  # 13 hours: past its 12
+
+
+def test_a_session_left_idle_ends(people: ActorFactory, clock: FakeClock) -> None:
+    alice = people("alice@example.com")
+    assert alice.get("/api/v1/me").status_code == 200
+
+    clock.advance(minutes=119)
+    assert alice.get("/api/v1/me").status_code == 200  # used again: the idle clock restarts
+    clock.advance(minutes=119)
+    assert alice.get("/api/v1/me").status_code == 200
+    clock.advance(hours=2, minutes=1)
 
     error_of(alice.get("/api/v1/me"), 401, "UNAUTHORIZED")
 

@@ -97,6 +97,15 @@ class Person:
         return response_headers.get("set-cookie", "")
 
 
+# The gateway keeps each project's catalog this long (CATALOG_CACHE_SECONDS, ADR 0043). A
+# check that changes the catalog in the database waits it out before the gateway can see it.
+CATALOG_CACHE_SECONDS = 2.0
+
+
+def wait_for_the_catalog() -> None:
+    time.sleep(CATALOG_CACHE_SECONDS + 0.5)
+
+
 @dataclass
 class World:
     """Everything the checks pass between them, filled in by the setup check."""
@@ -770,6 +779,7 @@ def connect_checks(ctx: Context, register: Register) -> World:
                 source=bob_provider,
                 target=alice_provider,
             )
+            wait_for_the_catalog()
             ctx.http("POST", f"{ctx.mock}/_mock/reset")
             status, _, body = ctx.http(
                 "POST",
@@ -798,6 +808,7 @@ def connect_checks(ctx: Context, register: Register) -> World:
                 blob=original,
                 id=alice_provider,
             )
+            wait_for_the_catalog()  # so no later check meets the copied credential
         # the failed check above marked the account failed; verifying it again puts it back
         status, verdict = need(world.alice).api(
             "POST", f"{ctx.control_api}/api/v1/providers/{alice_provider}/test"

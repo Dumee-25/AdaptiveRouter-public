@@ -1,0 +1,20 @@
+{
+  "name": "tenax-typescript-example",
+  "private": true,
+  "type": "module",
+  "description": "Calling the Tenax gateway from TypeScript with the official OpenAI SDK",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "openai": "7.74.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3"
+  }
+}

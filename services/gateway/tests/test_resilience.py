@@ -11,8 +11,10 @@ so the handler can answer for each one differently.
 
 import asyncio
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable, MutableMapping
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -27,8 +29,16 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.auth.tables import metadata
 from app.catalog import Catalog, Governance
-from app.metering.ledger import RequestStatus, SqlLedger
+from app.metering.ledger import (
+    AttemptRecord,
+    RequestStart,
+    RequestStatus,
+    Reservation,
+    SqlLedger,
+)
 from app.metering.tables import budget_accounts, budget_periods, inference_requests
+from app.routing.decision_record import ServedDecision
+from app.routing.snapshot import RoutingSnapshot
 from tests.conftest import (
     AUTH,
     ORG_ID,
@@ -40,7 +50,6 @@ from tests.conftest import (
     FakeRoutingStore,
     GatewayFactory,
     RecordingLedger,
-    RecordingWriter,
     catalog_of,
     delta_chunk,
     deployment_id_for,
@@ -50,7 +59,7 @@ from tests.conftest import (
     policy_document,
     sse_event,
     sse_events,
-    wait_until,
+    stalled_query,
 )
 
 pytestmark = pytest.mark.anyio
@@ -504,7 +513,7 @@ async def test_a_client_that_leaves_before_the_body_is_read_releases_everything(
 
 
 def test_an_open_circuit_takes_a_deployment_out_of_routing(
-    gateway: GatewayFactory, writer: RecordingWriter
+    gateway: GatewayFactory, ledger: RecordingLedger
 ) -> None:
     upstream = Upstream(**{"model-a": status(503), "model-b": ok})
     client = gateway(
@@ -520,8 +529,8 @@ def test_an_open_circuit_takes_a_deployment_out_of_routing(
 
     # Two failures opened a's circuit; the third request was routed straight to b.
     assert upstream.calls == ["model-a", "model-b", "model-a", "model-b", "model-b"]
-    wait_until(lambda: len(writer.served) == 3)  # decisions are written off the request path
-    explanation = writer.served[-1].explanation
+    assert len(ledger.decisions) == 3  # written with the request, before it was served
+    explanation = ledger.decisions[-1].explanation
     a = next(c for c in explanation["candidates"] if c["deployment"] == "a")
     assert a["reasons"] == ["CIRCUIT_OPEN"]
     assert explanation["selected_deployment"] == "b"
@@ -709,6 +718,175 @@ def test_a_lost_attempt_record_does_not_fail_the_response(
     assert response.status_code == 200
 
 
+# --- a stalled database (ADR 0044) -----------------------------------------------------
+
+STATE_TIMEOUT = 0.1
+# A request that waited out a second timeout, or the 5 s an attempt record used to be
+# given, could not pass.
+MARGIN = 0.4
+
+
+class StalledLedger(RecordingLedger):
+    """A ledger whose named calls meet a database that has stopped answering."""
+
+    def __init__(self, *stalled: str) -> None:
+        super().__init__()
+        self.stalled = frozenset(stalled)
+        self.reservations = 0
+
+    async def begin(self, request: RequestStart, decision: ServedDecision | None = None) -> None:
+        if "begin" in self.stalled:
+            await stalled_query()
+        await super().begin(request, decision)
+
+    async def reserve(
+        self, request: RequestStart, *, ordinal: int, amount_usd: Decimal, expires_at: datetime
+    ) -> Reservation:
+        self.reservations += 1
+        if "reserve" in self.stalled:
+            await stalled_query()
+        return await super().reserve(
+            request, ordinal=ordinal, amount_usd=amount_usd, expires_at=expires_at
+        )
+
+    async def record_attempt(self, attempt: AttemptRecord, reservation: Reservation | None) -> None:
+        if "record_attempt" in self.stalled:
+            await stalled_query()
+        await super().record_attempt(attempt, reservation)
+
+
+def timed(call: Callable[[], Any]) -> tuple[Any, float]:
+    started = time.monotonic()
+    result = call()
+    return result, time.monotonic() - started
+
+
+def test_a_stalled_database_delays_a_served_response_by_one_timeout_at_most(
+    gateway: GatewayFactory,
+) -> None:
+    """The database stops while the upstream works: the attempt record times out, and
+    the request's close is not tried, so the answer waits one timeout."""
+    ledger = StalledLedger("record_attempt")
+    client = gateway(
+        Upstream(**{"model-a": ok}),
+        catalog=two_deployments(),
+        routing=resilient(),
+        metering=ledger,
+        routing_state_timeout_seconds=STATE_TIMEOUT,
+    )
+
+    response, elapsed = timed(
+        lambda: client.post("/v1/chat/completions", json=REQUEST, headers=AUTH)
+    )
+
+    assert response.status_code == 200
+    assert elapsed < STATE_TIMEOUT + MARGIN
+    assert ledger.only.attempts == []
+    assert ledger.only.end is None  # left in progress, as for any request the database lost
+
+
+def test_a_stalled_database_delays_the_end_of_a_stream_by_one_timeout_at_most(
+    gateway: GatewayFactory,
+) -> None:
+    ledger = StalledLedger("record_attempt")
+    client = gateway(
+        Upstream(**{"model-a": streaming_ok}),
+        catalog=two_deployments(),
+        routing=resilient(),
+        metering=ledger,
+        routing_state_timeout_seconds=STATE_TIMEOUT,
+    )
+
+    response, elapsed = timed(
+        lambda: client.post("/v1/chat/completions", json=stream_body(), headers=AUTH)
+    )
+
+    assert response.status_code == 200
+    assert sse_events(response.content)[-1] == "[DONE]"
+    assert elapsed < STATE_TIMEOUT + MARGIN
+    assert ledger.only.end is None
+
+
+def test_after_a_database_timeout_a_request_does_not_wait_for_the_database_again(
+    gateway: GatewayFactory,
+) -> None:
+    """The first attempt fails and its record times out; the fallback needs a budget
+    reservation, which is refused at once rather than after another timeout."""
+    ledger = StalledLedger("record_attempt")
+    upstream = Upstream(**{"model-a": status(503), "model-b": ok})
+    client = gateway(
+        upstream,
+        catalog=two_deployments(),
+        routing=resilient(),
+        metering=ledger,
+        routing_state_timeout_seconds=STATE_TIMEOUT,
+    )
+
+    response, elapsed = timed(
+        lambda: client.post("/v1/chat/completions", json=REQUEST, headers=AUTH)
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["retryable"] is True
+    assert elapsed < STATE_TIMEOUT + MARGIN
+    assert upstream.calls == ["model-a"]
+    assert ledger.reservations == 1  # the first attempt's; the fallback's was not tried
+
+
+@pytest.mark.parametrize("call", ["begin", "reserve"])
+def test_a_request_that_cannot_be_recorded_is_refused_within_one_timeout(
+    gateway: GatewayFactory, call: str
+) -> None:
+    ledger = StalledLedger(call)
+    upstream = Upstream(**{"model-a": ok})
+    client = gateway(
+        upstream,
+        catalog=two_deployments(),
+        routing=resilient(),
+        metering=ledger,
+        routing_state_timeout_seconds=STATE_TIMEOUT,
+    )
+
+    response, elapsed = timed(
+        lambda: client.post("/v1/chat/completions", json=REQUEST, headers=AUTH)
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["retryable"] is True
+    assert elapsed < STATE_TIMEOUT + MARGIN
+    assert upstream.calls == []
+
+
+class StalledRouting(FakeRoutingStore):
+    """Routing state in a database that has stopped answering."""
+
+    async def snapshot(
+        self, project_id: uuid.UUID, *, policy_name: str | None, task_class: str
+    ) -> RoutingSnapshot:
+        await stalled_query()
+
+
+def test_a_request_whose_routing_state_stalls_is_refused_within_its_timeout(
+    gateway: GatewayFactory,
+) -> None:
+    upstream = Upstream(**{"model-a": ok})
+    routing = StalledRouting(resilient().default)
+    client = gateway(
+        upstream,
+        catalog=two_deployments(),
+        routing=routing,
+        routing_state_timeout_seconds=STATE_TIMEOUT,
+    )
+
+    response, elapsed = timed(
+        lambda: client.post("/v1/chat/completions", json=REQUEST, headers=AUTH)
+    )
+
+    assert response.status_code == 503
+    assert elapsed < STATE_TIMEOUT + MARGIN
+    assert upstream.calls == []
+
+
 # --- budgets --------------------------------------------------------------------------
 
 
@@ -782,8 +960,9 @@ async def test_concurrent_requests_never_overspend_a_hard_budget(
                 limit_mode="hard",
             )
         )
-    # Slow enough that every request reserves before the first one settles.
-    upstream = Upstream(**{"model-a": slow(1.0)})
+    # Slow enough that every request reserves before the first one settles (SQLite
+    # serializes the twelve request records, each written with its decision).
+    upstream = Upstream(**{"model-a": slow(2.5)})
     app: FastAPI = await running_app(
         upstream,
         catalog=two_deployments(),

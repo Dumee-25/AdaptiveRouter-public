@@ -297,8 +297,8 @@ def update_provider(provider_id: UUID, body: ProviderUpdate, auth: Auth, db: Db)
     "/providers/{provider_id}/rotate-credential",
     response_model=ProviderOut,
     summary="Replace the credential without downtime",
-    description="The new credential is used from the next request; the gateway is not "
-    "restarted. Verify it afterwards with `/test`.",
+    description="The gateway uses the new credential within its catalog cache time (2 s by "
+    "default) and is not restarted. Verify it afterwards with `/test`.",
     responses=COMMON_ERRORS,
 )
 def rotate_credential(

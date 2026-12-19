@@ -1,18 +1,25 @@
-"""Sign up, sign in, sign out and "who am I" (SPEC.md sections 11.1 and 11.2).
+"""Sign up, sign in, sign out, change password and "who am I" (SPEC.md 11.1 and 11.2).
 
 Sessions are an ``HttpOnly`` cookie holding a random token. Changes made with
 the cookie must also present the CSRF token (``x-csrf-token``), which the
-sign-in and ``/me`` responses return.
+sign-in and ``/me`` responses return. A session ends at its expiry or after
+``SESSION_IDLE_SECONDS`` without use, whichever is first.
 
 Sign-in does not say whether an e-mail exists: unknown account, wrong password
 and disabled account are one answer, and an unknown account costs the same time
-as a known one. Repeated failures lock the account for a while.
+as a known one. Repeated failures lock the account for a while, and failures from
+one client address are limited whatever the account (ADR 0036). Sign-ups are
+limited per address too.
+
+Changing a password ends every other session of that person. There is no e-mail
+channel, so there is no self-service reset: an operator resets a forgotten
+password with ``python -m app.admin_cli`` (ADR 0036).
 """
 
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -20,12 +27,14 @@ from sqlalchemy.exc import IntegrityError
 from app import audit
 from app.api.v1.common import StrictModel, normalize_email
 from app.errors import COMMON_ERRORS, ApiError, ErrorCode, ErrorResponse
+from app.identity import throttle
 from app.identity.deps import Auth, Db, Now, Passwords, SettingsDep
 from app.identity.rbac import ROLE_PERMISSIONS, Role
 from app.identity.sessions import (
     SESSION_COOKIE,
     create_session,
     csrf_token_for,
+    revoke_other_sessions,
     revoke_session,
     utc,
 )
@@ -45,6 +54,16 @@ class SignupRequest(StrictModel):
 class LoginRequest(StrictModel):
     email: str = Field(max_length=320)
     password: str = Field(max_length=256)
+
+
+class PasswordChangeRequest(StrictModel):
+    current_password: str = Field(max_length=256)
+    new_password: str = Field(max_length=256)
+
+
+class PasswordChangeOut(BaseModel):
+    # How many other sessions of this person were ended.
+    other_sessions_revoked: int
 
 
 class UserOut(BaseModel):
@@ -90,16 +109,26 @@ def user_out(user: User) -> UserOut:
         409: {"model": ErrorResponse, "description": "The e-mail is already registered"},
     },
 )
-def signup(body: SignupRequest, db: Db, settings: SettingsDep, passwords: Passwords) -> UserOut:
+def signup(
+    body: SignupRequest,
+    request: Request,
+    db: Db,
+    settings: SettingsDep,
+    passwords: Passwords,
+    now: Now,
+) -> UserOut:
     if not settings.signup_allowed:
         raise ApiError(ErrorCode.FORBIDDEN, "Sign-up is disabled.")
-    email = normalize_email(body.email)
-    if len(body.password) < settings.password_min_length:
+    address = throttle.client_address(request, settings)
+    retry = throttle.hit(db, throttle.signup_limit(settings), address, now=now)
+    if retry is not None:
         raise ApiError(
-            ErrorCode.INVALID_REQUEST,
-            "Invalid request. password: must be at least "
-            f"{settings.password_min_length} characters",
+            ErrorCode.RATE_LIMITED,
+            "Too many sign-ups from this address. Try again later.",
+            headers={"Retry-After": str(retry)},
         )
+    email = normalize_email(body.email)
+    _check_password_length(body.password, settings.password_min_length, field="password")
     if db.scalar(select(User.id).where(User.email == email)) is not None:
         raise ApiError(ErrorCode.CONFLICT, "An account with this e-mail already exists.")
 
@@ -127,17 +156,31 @@ def signup(body: SignupRequest, db: Db, settings: SettingsDep, passwords: Passwo
     "development) and returns the CSRF token for later changes.",
     responses={
         401: {"model": ErrorResponse, "description": "Invalid e-mail or password"},
-        429: {"model": ErrorResponse, "description": "Too many failed attempts; try later"},
+        429: {
+            "model": ErrorResponse,
+            "description": "Too many failed attempts for this account or from this address; "
+            "try after `Retry-After` seconds",
+        },
     },
 )
 def login(
     body: LoginRequest,
+    request: Request,
     response: Response,
     db: Db,
     settings: SettingsDep,
     passwords: Passwords,
     now: Now,
 ) -> SessionOut:
+    address = throttle.client_address(request, settings)
+    limit = throttle.login_limit(settings)
+    retry = throttle.blocked(db, limit, address, now=now)
+    if retry is not None:
+        raise ApiError(
+            ErrorCode.RATE_LIMITED,
+            "Too many failed sign-in attempts. Try again later.",
+            headers={"Retry-After": str(retry)},
+        )
     try:
         email: str | None = normalize_email(body.email)
     except ApiError:
@@ -173,6 +216,7 @@ def login(
                         subject=f"user:{user.id}",
                     )
             db.commit()  # the count must persist although the request fails
+        throttle.hit(db, limit, address, now=now)  # commits
         raise ApiError(ErrorCode.UNAUTHORIZED, _BAD_CREDENTIALS)
 
     user.failed_login_count = 0
@@ -212,6 +256,62 @@ def logout(auth: Auth, response: Response, db: Db, now: Now) -> Response:
     result = Response(status_code=204)
     result.delete_cookie(SESSION_COOKIE, path="/")
     return result
+
+
+@router.post(
+    "/auth/password",
+    response_model=PasswordChangeOut,
+    summary="Change your password",
+    description="Needs the current password. Every other session of yours ends; this one "
+    "stays. Recorded in the audit log of each of your organizations.",
+    responses={
+        **COMMON_ERRORS,
+        400: {"model": ErrorResponse, "description": "The new password is too short"},
+    },
+)
+def change_password(
+    body: PasswordChangeRequest,
+    auth: Auth,
+    db: Db,
+    settings: SettingsDep,
+    passwords: Passwords,
+    now: Now,
+) -> PasswordChangeOut:
+    user = auth.user
+    if not passwords.verify(user.password_hash, body.current_password):
+        # Not 401: the session is fine, the password is not. Counted like a failed sign-in.
+        user.failed_login_count += 1
+        if user.failed_login_count >= settings.login_max_failures:
+            user.locked_until = now + timedelta(seconds=settings.login_lock_seconds)
+            user.failed_login_count = 0
+            revoke_other_sessions(db, user.id, keep=None, now=now)
+        db.commit()
+        raise ApiError(ErrorCode.FORBIDDEN, "Invalid request. current_password: does not match")
+    _check_password_length(body.new_password, settings.password_min_length, field="new_password")
+    user.password_hash = passwords.hash(body.new_password)
+    user.failed_login_count = 0
+    revoked = revoke_other_sessions(db, user.id, keep=auth.session.id, now=now)
+    for org_id in db.scalars(
+        select(OrganizationMembership.org_id).where(OrganizationMembership.user_id == user.id)
+    ):
+        audit.record(
+            db,
+            org_id=org_id,
+            actor=audit.actor_for_user(user.id),
+            event="auth.password_changed",
+            subject=f"user:{user.id}",
+            metadata={"other_sessions_revoked": revoked},
+        )
+    db.commit()
+    return PasswordChangeOut(other_sessions_revoked=revoked)
+
+
+def _check_password_length(password: str, minimum: int, *, field: str) -> None:
+    if len(password) < minimum:
+        raise ApiError(
+            ErrorCode.INVALID_REQUEST,
+            f"Invalid request. {field}: must be at least {minimum} characters",
+        )
 
 
 @router.get("/me", response_model=MeOut, summary="The signed-in user", responses=COMMON_ERRORS)

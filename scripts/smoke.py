@@ -51,6 +51,8 @@ from typing import Any
 
 from smoke_connect import Context as ConnectContext
 from smoke_connect import connect_checks
+from smoke_hardening import Context as HardeningContext
+from smoke_hardening import hardening_checks
 from smoke_insights import Context as InsightsContext
 from smoke_insights import insights_checks
 from smoke_lab import Context as LabContext
@@ -917,6 +919,24 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
         results.check,
     )
     results.check("the official OpenAI SDK works against the gateway", official_sdk)
+
+    # --- Phase 7: hardening ----------------------------------------------------------------
+    def compose_output(*args: str) -> tuple[int, str]:
+        result = compose(*args, capture=True)
+        return result.returncode, result.stdout
+
+    hardening_checks(
+        HardeningContext(
+            gateway=gateway,
+            dev_key=key,
+            expect=expect,
+            http=http,
+            sql=sql,
+            compose=compose_output,
+            environment=service_environment,
+        ),
+        results.check,
+    )
     if local_llm:
         results.check("a real local model answers, streamed and not", real_local_model)
 

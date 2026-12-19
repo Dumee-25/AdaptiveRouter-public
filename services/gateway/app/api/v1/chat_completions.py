@@ -5,12 +5,12 @@ routing snapshot -> decide -> open the request record -> attempts (admission,
 budget reservation, call, metering; retry or fall back before the first byte)
 -> return JSON, or relay SSE -> close the request record.
 
-The decision is recorded off the response path, and when the project names a
-shadow policy its decision is recorded too, without any upstream call (observe
-mode, SPEC.md section 7.10). The request, its attempts, their usage and cost and
-the budget reservations are not best effort: they are written on the request
-path (``app/metering/ledger.py``), and a request that cannot be recorded is not
-served.
+The request, its routing decision, its attempts, their usage and cost and the
+budget reservations are not best effort: they are written on the request path
+(``app/metering/ledger.py``), and a request that cannot be recorded is not served.
+When the project names a shadow policy, what it would have chosen is computed and
+recorded off the response path, without any upstream call (observe mode, SPEC.md
+section 7.10).
 """
 
 import asyncio
@@ -32,6 +32,13 @@ from app.coordination.state import Coordinator
 from app.errors import ErrorCode, ErrorResponse, GatewayError
 from app.execution import attempts, stream
 from app.metering.ledger import Ledger, RequestEnd, RequestStart, RequestStatus
+from app.metrics import (
+    GatewayMetrics,
+    code_label,
+    provider_label,
+    strategy_label,
+    task_class_label,
+)
 from app.providers.base import (
     ChatRequest,
     Message,
@@ -39,17 +46,17 @@ from app.providers.base import (
     Usage,
     UsageSource,
 )
-from app.request_id import get_request_id
+from app.request_id import get_request_id, received_at
 from app.request_validation.aliases import (
     TASK_CLASS_HEADER,
     ResolvedModel,
     bind_alias,
     parse_model,
 )
+from app.routing.decision_record import ServedDecision
 from app.routing.recorder import (
     DecisionRecorder,
     OutputObservation,
-    ServedDecision,
     ShadowEvaluation,
     new_route_id,
 )
@@ -205,20 +212,38 @@ def _served_record(
     )
 
 
-async def _begin(ledger: Ledger, start: RequestStart, *, timeout_seconds: float) -> None:
-    """Open the request's record. Without it the request is not served (fail closed)."""
+async def _begin(
+    ledger: Ledger, start: RequestStart, decision: ServedDecision, *, timeout_seconds: float
+) -> None:
+    """Open the request's record, with its decision. Without it the request is not
+    served (fail closed), so every governed request has its decision (ADR 0034)."""
     try:
         async with asyncio.timeout(timeout_seconds):
-            await ledger.begin(start)
+            await ledger.begin(start, decision)
     except Exception as exc:
         logger.error("request record unavailable (%s)", type(exc).__name__)
         raise unavailable("Metering is temporarily unavailable.") from exc
 
 
 async def _finish(
-    ledger: Ledger, start: RequestStart, end: RequestEnd, *, timeout_seconds: float
+    ledger: Ledger,
+    start: RequestStart,
+    end: RequestEnd,
+    *,
+    timeout_seconds: float,
+    runner: attempts.AttemptRunner | None = None,
 ) -> None:
-    """Close the request's record. A failure here is logged; the response stands."""
+    """Close the request's record. A failure here is logged; the response stands.
+
+    Not tried when one of the request's attempt records already timed out: the
+    database is not answering, and a request waits out at most one database timeout
+    (ADR 0044). The record stays in progress, as for any request the database lost."""
+    if runner is not None and runner.database_timed_out:
+        logger.error(
+            "request_id=%s was not closed in the ledger: the database did not answer",
+            start.request_id,
+        )
+        return
     try:
         with anyio.CancelScope(shield=True):
             async with asyncio.timeout(timeout_seconds):
@@ -344,13 +369,19 @@ async def create_chat_completion(
 
     # The key's own limits come first, so a key over its limit costs almost nothing.
     input_chars = sum(len(message.content) for message in chat.messages)
-    hold = await admit_key(
-        coordinator,
-        key_id=auth.key_id,
-        limits=auth.limits,
-        tokens=estimate_input_tokens(input_chars).tokens + (chat.max_tokens or 0),
-        timeout_seconds=settings.redis_timeout_seconds,
-    )
+    try:
+        hold = await admit_key(
+            coordinator,
+            key_id=auth.key_id,
+            limits=auth.limits,
+            tokens=estimate_input_tokens(input_chars).tokens + (chat.max_tokens or 0),
+            timeout_seconds=settings.redis_timeout_seconds,
+        )
+    except GatewayError as error:
+        if error.code is ErrorCode.RATE_LIMITED:
+            metrics: GatewayMetrics = request.app.state.metrics
+            metrics.rate_limit_rejections.labels(scope="key").inc()
+        raise
     handed_off = False
     try:
         response = await _serve(request, body, chat, auth, hold)
@@ -376,6 +407,7 @@ async def _serve(
     settings: Settings = request.app.state.settings
     routing: RoutingService = request.app.state.routing
     recorder: DecisionRecorder = request.app.state.recorder
+    metrics: GatewayMetrics = request.app.state.metrics
     ledger: Ledger = request.app.state.ledger
     services: attempts.Services = request.app.state.attempt_services
     state_timeout = settings.routing_state_timeout_seconds
@@ -426,16 +458,15 @@ async def _serve(
     selected_deployment = catalog.get(decision.selected) if decision.selected else None
     selected_id = selected_deployment.deployment_id if selected_deployment else None
     route_id = new_route_id()
-    recorder.submit(
-        _served_record(
-            decision,
-            route_id=route_id,
-            request_id=request_id,
-            auth=auth,
-            policy=policy,
-            deployment_id=selected_id,
-        )
+    served_record = _served_record(
+        decision,
+        route_id=route_id,
+        request_id=request_id,
+        auth=auth,
+        policy=policy,
+        deployment_id=selected_id,
     )
+    metrics.routing_seconds.observe(decision.evaluation_ms / 1000)
     # Observe mode: what the shadow policy would have chosen, from this same
     # snapshot. It is computed and stored off this request, and a request that
     # named its deployment has no routing choice to compare.
@@ -471,7 +502,10 @@ async def _serve(
         streamed=chat.stream,
         started_at=started_at,
     )
-    await _begin(ledger, start, timeout_seconds=state_timeout)
+    await _begin(ledger, start, served_record, timeout_seconds=state_timeout)
+    # From here the request is governed and recorded: its outcome is counted with its
+    # strategy by ``log`` below, not as a refusal.
+    request.scope.setdefault("state", {})["governed"] = True
 
     def log(
         *,
@@ -497,6 +531,20 @@ async def _serve(
             chunks=chunks,
             usage=usage,
         )
+        metrics.requests.labels(
+            status=code_label(outcome),
+            strategy=strategy_label(decision.strategy),
+            task_class=task_class_label(resolved.task_class),
+        ).inc()
+
+    def observe_overhead(totals: attempts.Totals) -> None:
+        """Gateway time around the upstream, for requests served on their first attempt
+        (a retry's backoff is neither the gateway's nor the upstream's time)."""
+        if totals.dispatched != 1 or totals.skipped or totals.upstream_first_byte_seconds is None:
+            return
+        overhead = time.monotonic() - received_at(request, default=started)
+        overhead -= totals.upstream_first_byte_seconds
+        metrics.overhead_seconds.labels(stream=str(chat.stream).lower()).observe(max(0.0, overhead))
 
     if decision.selected is None:
         error = explain_ineligible(
@@ -552,6 +600,7 @@ async def _serve(
                 error_code=error.code.value,
             ),
             timeout_seconds=state_timeout,
+            runner=runner,
         )
         await hold.release(
             tokens_used=totals.tokens if totals is not None else 0,
@@ -570,6 +619,7 @@ async def _serve(
             start,
             _end(RequestStatus.CANCELLED, start, totals, error_code=None),
             timeout_seconds=state_timeout,
+            runner=runner,
         )
         with anyio.CancelScope(shield=True):
             await hold.release(
@@ -585,6 +635,7 @@ async def _serve(
             start,
             _end(RequestStatus.SUCCEEDED, start, totals),
             timeout_seconds=state_timeout,
+            runner=runner,
         )
         _observe_output(
             recorder,
@@ -602,6 +653,7 @@ async def _serve(
             attempt_count=totals.dispatched,
             usage=result.usage.source.value,
         )
+        observe_overhead(totals)
         return JSONResponse(
             result.payload,
             headers=_route_headers(
@@ -633,6 +685,7 @@ async def _serve(
                 error_code=None if outcome.completed else ErrorCode.STREAM_INTERRUPTED.value,
             ),
             timeout_seconds=state_timeout,
+            runner=committed_runner,
         )
         if outcome.completed:
             # Only a stream that ran to its end has usage worth learning from.
@@ -647,6 +700,8 @@ async def _serve(
             tokens_used=totals.tokens, timeout_seconds=settings.redis_timeout_seconds
         )
         usage = outcome.usage.source if outcome.usage else UsageSource.UNAVAILABLE
+        if not outcome.completed and not outcome.client_disconnected:
+            metrics.stream_interruptions.labels(provider=provider_label(served.provider)).inc()
         log(
             outcome="ok"
             if outcome.completed
@@ -677,6 +732,8 @@ async def _serve(
         alias=served.alias,
         expose_details=settings.expose_route_details,
     )
+    # The headers and first chunk are about to go out: the gateway's part is done.
+    observe_overhead(committed_runner.totals)
     return stream.RelayResponse(
         body_iterator,
         events=opened.events,

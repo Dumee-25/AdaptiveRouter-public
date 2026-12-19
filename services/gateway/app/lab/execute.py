@@ -288,7 +288,7 @@ class LabExecutor:
             await self._finish(
                 start,
                 RequestStatus.REJECTED if rejected else RequestStatus.FAILED,
-                totals,
+                runner,
                 error_code=error.code.value,
             )
             self._log(call, "failed", error.code.value, totals.dispatched, started)
@@ -296,11 +296,11 @@ class LabExecutor:
                 "failed", error.code.value, start, totals, None, None, None, call_started
             )
         except BaseException:
-            await self._finish(start, RequestStatus.CANCELLED, runner.totals, error_code=None)
+            await self._finish(start, RequestStatus.CANCELLED, runner, error_code=None)
             raise
 
         totals = runner.totals
-        await self._finish(start, status, totals, error_code=failure)
+        await self._finish(start, status, runner, error_code=failure)
         label = "succeeded" if status is RequestStatus.SUCCEEDED else "failed"
         self._log(call, label, failure, totals.dispatched, started)
         return self._outcome(label, failure, start, totals, usage, content, ttfb_ms, call_started)
@@ -339,10 +339,18 @@ class LabExecutor:
         self,
         start: RequestStart,
         status: RequestStatus,
-        totals: attempts.Totals,
+        runner: attempts.AttemptRunner,
         *,
         error_code: str | None,
     ) -> None:
+        if runner.database_timed_out:
+            # The database is not answering; a call waits out one timeout (ADR 0044).
+            logger.error(
+                "lab request %s was not closed in the ledger: the database did not answer",
+                start.request_id,
+            )
+            return
+        totals = runner.totals
         now = datetime.now(UTC)
         served = totals.served
         end = RequestEnd(

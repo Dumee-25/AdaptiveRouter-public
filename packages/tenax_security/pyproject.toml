@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Tenax security primitives shared by the gateway and the control API: egress rules, virtual keys and the credential vault"
 requires-python = ">=3.13,<3.14"
 dependencies = [
-    "cryptography>=44,<48",
+    "cryptography>=50,<51",
 ]
 
 [build-system]

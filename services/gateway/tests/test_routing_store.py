@@ -954,6 +954,137 @@ async def test_a_change_to_the_catalog_is_seen_by_the_next_request(
     assert called.sealed_credential == b"rotated"
 
 
+class Clock:
+    """A monotonic clock the test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def count_catalog_reads(engine: AsyncEngine) -> list[str]:
+    statements: list[str] = []
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def record(_c: Any, _cur: Any, statement: str, *_rest: Any) -> None:
+        if "FROM model_aliases JOIN alias_deployments" in statement:
+            statements.append(statement)
+
+    return statements
+
+
+async def disable(engine: AsyncEngine, deployment: uuid.UUID) -> None:
+    async with engine.begin() as c:
+        await c.execute(
+            sa.update(deployments).where(deployments.c.id == deployment).values(enabled=False)
+        )
+
+
+async def test_a_cached_catalog_is_reused_until_its_time_is_up(
+    seed: Seeder, engine: AsyncEngine, catalogs: Catalogs
+) -> None:
+    clock = Clock()
+    cached = SqlRoutingStore(engine, RULES, catalog_ttl_seconds=2.0, clock=clock)
+    reads = count_catalog_reads(engine)
+    deployment = await catalogs.deployment("fast-small", await catalogs.account("primary"))
+    await catalogs.alias("fast", deployment)
+    await seed.policy("balanced", default=True)
+
+    first = await cached.catalog(PROJECT)
+    await disable(engine, deployment)
+    clock.now += 1.9
+    within = await cached.snapshot(PROJECT, policy_name=None, task_class="general")
+    clock.now += 0.1
+    after = await cached.catalog(PROJECT)
+
+    assert first.candidates["fast"].enabled is True
+    assert within.catalog is first  # the snapshot shares the cached catalog
+    assert after.candidates["fast"].enabled is False
+    assert len(reads) == 2
+
+
+async def test_each_project_has_its_own_cached_catalog(
+    seed: Seeder, engine: AsyncEngine, catalogs: Catalogs
+) -> None:
+    await seed.project(OTHER_PROJECT)
+    cached = SqlRoutingStore(engine, RULES, catalog_ttl_seconds=2.0, clock=Clock())
+    deployment = await catalogs.deployment("shared-model", await catalogs.account("primary"))
+    await catalogs.alias("mine", deployment, project_id=PROJECT)
+    await catalogs.alias("sibling", deployment, project_id=OTHER_PROJECT)
+
+    mine = await cached.catalog(PROJECT)
+    sibling = await cached.catalog(OTHER_PROJECT)
+    mine_again = await cached.catalog(PROJECT)
+
+    assert {d.alias for d in mine.deployments} == {"mine"}
+    assert {d.alias for d in sibling.deployments} == {"sibling"}
+    assert mine_again is mine
+
+
+async def test_an_expired_catalog_is_not_served_when_the_database_fails(
+    seed: Seeder, engine: AsyncEngine, catalogs: Catalogs
+) -> None:
+    clock = Clock()
+    cached = SqlRoutingStore(engine, RULES, catalog_ttl_seconds=2.0, clock=clock)
+    await catalogs.alias("fast", await catalogs.deployment("m", await catalogs.account("a")))
+    await cached.catalog(PROJECT)
+
+    async with engine.begin() as c:
+        await c.execute(sa.text("DROP TABLE alias_deployments"))
+    clock.now += 2.0
+
+    with pytest.raises(sa.exc.OperationalError):
+        await cached.catalog(PROJECT)
+    with pytest.raises(sa.exc.OperationalError):  # the failure left nothing behind
+        await cached.catalog(PROJECT)
+
+
+async def test_the_catalog_cache_is_bounded(
+    seed: Seeder, engine: AsyncEngine, catalogs: Catalogs
+) -> None:
+    third = uuid.UUID(int=0x30)
+    cached = SqlRoutingStore(
+        engine, RULES, catalog_ttl_seconds=2.0, catalog_cache_size=2, clock=Clock()
+    )
+    reads = count_catalog_reads(engine)
+    for project in (OTHER_PROJECT, third):
+        await seed.project(project)
+    for project in (PROJECT, OTHER_PROJECT, third):
+        await cached.catalog(project)
+    assert len(reads) == 3
+
+    await cached.catalog(third)  # still kept
+    await cached.catalog(PROJECT)  # the least recently used: dropped, read again
+
+    assert len(reads) == 4
+
+
+async def test_no_catalog_is_kept_by_default(
+    seed: Seeder, engine: AsyncEngine, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    reads = count_catalog_reads(engine)
+    await catalogs.alias("fast", await catalogs.deployment("m", await catalogs.account("a")))
+
+    await store.catalog(PROJECT)
+    await store.catalog(PROJECT)
+
+    assert len(reads) == 2
+
+
+async def test_a_catalog_cannot_be_changed_by_a_request(
+    seed: Seeder, store: SqlRoutingStore, catalogs: Catalogs
+) -> None:
+    await catalogs.alias("fast", await catalogs.deployment("m", await catalogs.account("a")))
+    catalog = await store.catalog(PROJECT)
+
+    with pytest.raises(TypeError):
+        catalog.candidates["other"] = catalog.candidates["fast"]  # type: ignore[index]
+    with pytest.raises(TypeError):
+        catalog.governance["other"] = catalog.governance_of("fast")  # type: ignore[index]
+
+
 # --- readiness ------------------------------------------------------------------------------------
 
 

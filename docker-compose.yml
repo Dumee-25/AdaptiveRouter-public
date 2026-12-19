@@ -19,6 +19,13 @@ x-hardened: &hardened
 x-database-env: &database-env
   DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-tenax}:${POSTGRES_PASSWORD:-tenax-dev-only-password}@postgres:5432/${POSTGRES_DB:-tenax}
 
+# The gateway connects as its own role, tenax_gateway, which can read the catalog,
+# keys and policies and write the ledger, and nothing else: not users, sessions,
+# audit events or Lab data (migration 0010, ADR 0032). The migrate job gives the
+# role this password. A development placeholder, like the one above.
+x-gateway-database-env: &gateway-database-env
+  DATABASE_URL: postgresql+psycopg://tenax_gateway:${GATEWAY_DATABASE_PASSWORD:-tenax-dev-only-gateway-db-password}@postgres:5432/${POSTGRES_DB:-tenax}
+
 # Provider credentials are stored sealed to a public key; only the gateway holds
 # the private key. In development both are derived from this one placeholder,
 # which every service refuses outside APP_ENV=development. A real deployment sets
@@ -129,7 +136,7 @@ services:
     build: *gateway-build
     image: tenax/gateway:dev
     environment:
-      <<: [*database-env, *credential-env, *upstream-env, *internal-env]
+      <<: [*gateway-database-env, *credential-env, *upstream-env, *internal-env]
       # Rate limits, concurrency and circuit breakers, shared by every gateway. The
       # gateway refuses governed traffic (503) while it cannot reach Redis.
       REDIS_URL: redis://redis:6379/0
@@ -141,6 +148,12 @@ services:
       # default: nothing Lab does reaches a billable provider unless the operator
       # adds its host here (docs/operations/lab.md).
       LAB_LIVE_ALLOWED_HOSTS: ${LAB_LIVE_ALLOWED_HOSTS:-mock-llm}
+      # A second listener for /internal/... and /metrics, on the private network only:
+      # it is not published, and the public port refuses those paths (ADR 0033).
+      INTERNAL_PORT: "9090"
+    # Requests in progress get this long to finish on `docker compose stop`; the
+    # gateway's own grace (SHUTDOWN_GRACE_SECONDS, 20 s) ends before it.
+    stop_grace_period: 30s
     # Docker Desktop provides host.docker.internal; this makes it work on Linux too.
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -165,14 +178,17 @@ services:
         limits:
           memory: 256M
 
-  # One-shot job: applies Alembic migrations, then exits. The control API only
-  # starts after it completes, and never creates tables itself.
+  # One-shot job: applies Alembic migrations, gives the gateway's role its password,
+  # then exits. The control API only starts after it completes, and never creates
+  # tables itself.
   migrate:
     <<: *hardened
     build: *control-api-build
     image: tenax/control-api:dev
-    command: ["alembic", "upgrade", "head"]
-    environment: *database-env
+    command: ["sh", "-c", "alembic upgrade head && python -m app.db_roles"]
+    environment:
+      <<: *database-env
+      GATEWAY_DATABASE_PASSWORD: ${GATEWAY_DATABASE_PASSWORD:-tenax-dev-only-gateway-db-password}
     depends_on:
       postgres:
         condition: service_healthy
@@ -206,9 +222,19 @@ services:
     environment:
       <<: [*database-env, *credential-env, *upstream-env, *internal-env]
       # Verifying a provider account is done by the gateway, which holds the private key.
-      GATEWAY_INTERNAL_URL: http://gateway:8080
+      GATEWAY_INTERNAL_URL: http://gateway:9090
       # The web app's origins, which may make cookie-authenticated changes.
       WEB_ORIGINS: http://127.0.0.1:${TENAX_WEB_PORT:-13000},http://localhost:${TENAX_WEB_PORT:-13000}
+      # Sign-in and sign-up are limited per client address (ADR 0036). The console
+      # relays the browser's address; believe it. Development publishes this port on
+      # 127.0.0.1 only; anywhere else nothing but the console may reach it.
+      TRUST_CLIENT_IP_HEADER: "true"
+      # Every request in development comes from this one machine, and the smoke tests
+      # sign people up and in many times, so the per-address limits are raised here.
+      # Staging and production keep the defaults (30 failed sign-ins per 5 minutes, 10
+      # sign-ups per hour).
+      LOGIN_IP_MAX_ATTEMPTS: ${LOGIN_IP_MAX_ATTEMPTS:-200}
+      SIGNUP_IP_MAX_ATTEMPTS: ${SIGNUP_IP_MAX_ATTEMPTS:-200}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -236,7 +262,7 @@ services:
     command: ["python", "-m", "app.lab.worker"]
     environment:
       <<: [*database-env, *credential-env, *internal-env]
-      GATEWAY_INTERNAL_URL: http://gateway:8080
+      GATEWAY_INTERNAL_URL: http://gateway:9090
     # The heartbeat file (a timestamp, nothing else) lives here.
     tmpfs: [/tmp]
     depends_on:
@@ -263,7 +289,7 @@ services:
       # browser never calls either service: sign-in, every page and every change
       # go through the web server, which holds the control API's session in an
       # HttpOnly cookie.
-      GATEWAY_INTERNAL_URL: http://gateway:8080
+      GATEWAY_INTERNAL_URL: http://gateway:9090
       CONTROL_API_INTERNAL_URL: http://control-api:8081
       # Whether the session cookie is Secure (it is, everywhere but development).
       APP_ENV: ${APP_ENV:-development}

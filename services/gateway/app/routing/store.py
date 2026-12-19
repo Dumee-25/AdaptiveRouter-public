@@ -6,13 +6,20 @@ activation or a rollback takes effect on the next request. The *documents* they
 point at are immutable (a database trigger enforces it), so a parsed document
 is cached by version id and never re-read.
 
+The project's *catalog* is kept for at most ``catalog_ttl_seconds`` (ADR 0043): a
+change to an account, a deployment, an alias or a credential reaches every request
+within that time, without a restart. It is the largest read a request makes, and
+the one that changes least often.
+
 Evidence (quality results, output statistics) is read per request too. It is a
 small, indexed read; a bounded-staleness cache is an optimisation to make once
 measured, not before.
 """
 
+import functools
+import time
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Protocol
@@ -52,6 +59,8 @@ from app.routing.tables import (
 )
 
 DOCUMENT_CACHE_SIZE = 128
+# Projects whose catalog is kept at once; past it the least recently used goes.
+CATALOG_CACHE_SIZE = 1024
 
 
 class PolicyDocumentError(Exception):
@@ -111,11 +120,24 @@ class SqlRoutingStore:
         rules: CatalogRules,
         *,
         cache_size: int = DOCUMENT_CACHE_SIZE,
+        catalog_ttl_seconds: float = 0.0,
+        catalog_cache_size: int = CATALOG_CACHE_SIZE,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._engine = engine
+        # Reads run without a transaction: under READ COMMITTED each statement takes
+        # its own snapshot either way, and this saves a BEGIN and a ROLLBACK round trip
+        # per read. It shares the engine's pool.
+        self._reads = engine.execution_options(isolation_level="AUTOCOMMIT")
         self._rules = rules
         self._cache_size = cache_size
         self._documents: OrderedDict[tuple[UUID, str], PolicyDocument] = OrderedDict()
+        # project id -> (read at, catalog). 0 seconds keeps nothing. A catalog is
+        # immutable (frozen dataclasses, read-only mappings), so requests share it.
+        self._catalog_ttl = catalog_ttl_seconds
+        self._catalog_cache_size = catalog_cache_size
+        self._clock = clock
+        self._catalogs: OrderedDict[UUID, tuple[float, Catalog]] = OrderedDict()
 
     async def ping(self) -> bool:
         try:
@@ -143,7 +165,7 @@ class SqlRoutingStore:
     async def snapshot(
         self, project_id: UUID, *, policy_name: str | None, task_class: str
     ) -> RoutingSnapshot:
-        async with self._engine.connect() as connection:
+        async with self._reads.connect() as connection:
             catalog = await self._catalog(connection, project_id)
             served_ref = await self._served_pointer(connection, project_id, policy_name)
             shadow_ref = await self._shadow_pointer(connection, project_id)
@@ -165,13 +187,13 @@ class SqlRoutingStore:
         )
 
     async def catalog(self, project_id: UUID) -> Catalog:
-        async with self._engine.connect() as connection:
+        async with self._reads.connect() as connection:
             return await self._catalog(connection, project_id)
 
     async def lab_state(
         self, org_id: UUID, project_id: UUID, task_classes: Sequence[str]
     ) -> LabState | None:
-        async with self._engine.connect() as connection:
+        async with self._reads.connect() as connection:
             owner = (
                 await connection.execute(
                     sa.select(projects.c.org_id).where(projects.c.id == project_id)
@@ -193,97 +215,40 @@ class SqlRoutingStore:
     # --- the catalog -------------------------------------------------------------
 
     async def _catalog(self, connection: AsyncConnection, project_id: UUID) -> Catalog:
+        """The project's catalog, read at most ``catalog_ttl_seconds`` ago.
+
+        Kept by project id only: the read is scoped by the project, so one project's
+        entry can never answer for another. A failed read keeps nothing, and an entry
+        past its time is never served, even when the database is unreachable.
+        """
+        if self._catalog_ttl <= 0:
+            return await self._read_catalog(connection, project_id)
+        now = self._clock()
+        cached = self._catalogs.get(project_id)
+        if cached is not None and now - cached[0] < self._catalog_ttl:
+            return cached[1]
+        catalog = await self._read_catalog(connection, project_id)
+        # Stamped with the time the read started, so an entry never outlives the TTL
+        # counted from what the database said.
+        self._catalogs[project_id] = (now, catalog)
+        self._catalogs.move_to_end(project_id)
+        while len(self._catalogs) > self._catalog_cache_size:
+            self._catalogs.popitem(last=False)
+        return catalog
+
+    async def _read_catalog(self, connection: AsyncConnection, project_id: UUID) -> Catalog:
         """The project's aliases, each with the deployment behind it.
 
         Everything is scoped by the project, and a deployment is only joined
         through the organization that owns both it and the alias, so another
         tenant's row cannot be reached even by a bad foreign key.
         """
-        today = datetime.now(UTC).date()
-        latest_rate = (
-            sa.select(rate_cards.c.id)
-            .where(rate_cards.c.deployment_id == deployments.c.id, rate_cards.c.valid_from <= today)
-            .order_by(rate_cards.c.valid_from.desc(), rate_cards.c.created_at.desc())
-            .limit(1)
-            .correlate(deployments)
-            .scalar_subquery()
-        )
-        statement = (
-            sa.select(
-                model_aliases.c.alias,
-                alias_deployments.c.priority,
-                deployments.c.id.label("deployment_id"),
-                deployments.c.org_id,
-                deployments.c.name.label("deployment_name"),
-                deployments.c.model_id,
-                deployments.c.region,
-                deployments.c.region_verified,
-                deployments.c.enabled,
-                deployments.c.capability_version,
-                deployments.c.connect_timeout_seconds,
-                deployments.c.first_byte_timeout_seconds,
-                deployments.c.stream_idle_timeout_seconds,
-                deployments.c.request_deadline_seconds,
-                deployments.c.latency_prior,
-                deployments.c.reliability_prior,
-                deployments.c.max_concurrency,
-                deployments.c.rate_limit_rpm,
-                provider_accounts.c.id.label("provider_account_id"),
-                provider_accounts.c.provider_type,
-                provider_accounts.c.vendor,
-                provider_accounts.c.base_url,
-                provider_accounts.c.status.label("provider_status"),
-                provider_accounts.c.secret_sealed,
-                capability_profiles.c.capabilities,
-                capability_profiles.c.context_window,
-                capability_profiles.c.max_output_tokens,
-                rate_cards.c.id.label("rate_card_id"),
-                rate_cards.c.currency,
-                rate_cards.c.input_per_million,
-                rate_cards.c.output_per_million,
-                rate_cards.c.source.label("rate_source"),
-                rate_cards.c.verified.label("rate_verified"),
-                rate_cards.c.valid_from,
+        rows = (
+            await connection.execute(
+                _catalog_statement(),
+                {"project_id": project_id, "today": datetime.now(UTC).date()},
             )
-            .select_from(
-                model_aliases.join(
-                    alias_deployments,
-                    sa.and_(
-                        alias_deployments.c.alias_id == model_aliases.c.id,
-                        alias_deployments.c.org_id == model_aliases.c.org_id,
-                        alias_deployments.c.project_id == model_aliases.c.project_id,
-                    ),
-                )
-                .join(
-                    deployments,
-                    sa.and_(
-                        deployments.c.id == alias_deployments.c.deployment_id,
-                        deployments.c.org_id == model_aliases.c.org_id,
-                    ),
-                )
-                .join(
-                    provider_accounts,
-                    sa.and_(
-                        provider_accounts.c.id == deployments.c.provider_account_id,
-                        provider_accounts.c.org_id == deployments.c.org_id,
-                    ),
-                )
-                .join(
-                    capability_profiles,
-                    sa.and_(
-                        capability_profiles.c.deployment_id == deployments.c.id,
-                        capability_profiles.c.version == deployments.c.capability_version,
-                    ),
-                )
-                .outerjoin(rate_cards, rate_cards.c.id == latest_rate)
-            )
-            .where(
-                model_aliases.c.project_id == project_id,
-                model_aliases.c.status == "active",
-                alias_deployments.c.approval_status == "approved",
-            )
-        )
-        rows = (await connection.execute(statement)).all()
+        ).all()
         return build_catalog([_catalog_row(row) for row in rows], self._rules)
 
     # --- pointers ----------------------------------------------------------------
@@ -446,6 +411,101 @@ class SqlRoutingStore:
             else:
                 by_deployment[row.deployment_id] = stat
         return OutputStatsRecord(by_deployment=by_deployment, task_class=aggregate)
+
+
+@functools.cache
+def _catalog_statement() -> sa.Select[Any]:
+    """The catalog query, built once: constructing it costs more than running it.
+
+    Its parameters are bound per call (`project_id`, `today`), so the statement and
+    its compiled form are shared by every request.
+    """
+    latest_rate = (
+        sa.select(rate_cards.c.id)
+        .where(
+            rate_cards.c.deployment_id == deployments.c.id,
+            rate_cards.c.valid_from <= sa.bindparam("today", type_=sa.Date),
+        )
+        .order_by(rate_cards.c.valid_from.desc(), rate_cards.c.created_at.desc())
+        .limit(1)
+        .correlate(deployments)
+        .scalar_subquery()
+    )
+    return (
+        sa.select(
+            model_aliases.c.alias,
+            alias_deployments.c.priority,
+            deployments.c.id.label("deployment_id"),
+            deployments.c.org_id,
+            deployments.c.name.label("deployment_name"),
+            deployments.c.model_id,
+            deployments.c.region,
+            deployments.c.region_verified,
+            deployments.c.enabled,
+            deployments.c.capability_version,
+            deployments.c.connect_timeout_seconds,
+            deployments.c.first_byte_timeout_seconds,
+            deployments.c.stream_idle_timeout_seconds,
+            deployments.c.request_deadline_seconds,
+            deployments.c.latency_prior,
+            deployments.c.reliability_prior,
+            deployments.c.max_concurrency,
+            deployments.c.rate_limit_rpm,
+            provider_accounts.c.id.label("provider_account_id"),
+            provider_accounts.c.provider_type,
+            provider_accounts.c.vendor,
+            provider_accounts.c.base_url,
+            provider_accounts.c.status.label("provider_status"),
+            provider_accounts.c.secret_sealed,
+            capability_profiles.c.capabilities,
+            capability_profiles.c.context_window,
+            capability_profiles.c.max_output_tokens,
+            rate_cards.c.id.label("rate_card_id"),
+            rate_cards.c.currency,
+            rate_cards.c.input_per_million,
+            rate_cards.c.output_per_million,
+            rate_cards.c.source.label("rate_source"),
+            rate_cards.c.verified.label("rate_verified"),
+            rate_cards.c.valid_from,
+        )
+        .select_from(
+            model_aliases.join(
+                alias_deployments,
+                sa.and_(
+                    alias_deployments.c.alias_id == model_aliases.c.id,
+                    alias_deployments.c.org_id == model_aliases.c.org_id,
+                    alias_deployments.c.project_id == model_aliases.c.project_id,
+                ),
+            )
+            .join(
+                deployments,
+                sa.and_(
+                    deployments.c.id == alias_deployments.c.deployment_id,
+                    deployments.c.org_id == model_aliases.c.org_id,
+                ),
+            )
+            .join(
+                provider_accounts,
+                sa.and_(
+                    provider_accounts.c.id == deployments.c.provider_account_id,
+                    provider_accounts.c.org_id == deployments.c.org_id,
+                ),
+            )
+            .join(
+                capability_profiles,
+                sa.and_(
+                    capability_profiles.c.deployment_id == deployments.c.id,
+                    capability_profiles.c.version == deployments.c.capability_version,
+                ),
+            )
+            .outerjoin(rate_cards, rate_cards.c.id == latest_rate)
+        )
+        .where(
+            model_aliases.c.project_id == sa.bindparam("project_id", type_=sa.Uuid),
+            model_aliases.c.status == "active",
+            alias_deployments.c.approval_status == "approved",
+        )
+    )
 
 
 def _catalog_row(row: Any) -> CatalogRow:

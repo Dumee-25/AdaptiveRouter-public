@@ -82,7 +82,7 @@ records a quality result per deployment that quality gates read on the next requ
 ```mermaid
 flowchart LR
     client["Application / OpenAI SDK"] -- "virtual key: POST /v1/chat/completions" --> gateway
-    gateway -- "key, project catalog, policy pointers, evidence: every request" --> pg[(postgres)]
+    gateway -- "key, policy pointers, evidence: every request; project catalog: every 2 s" --> pg[(postgres)]
     gateway -- "decisions, usage, key last-use (queued, off the response path)" --> pg
     gateway -- "decide(snapshot)" --> router["adaptive_router (pure)"]
     gateway -- "opens one credential per call (private key)" --> vault["tenax_security vault"]

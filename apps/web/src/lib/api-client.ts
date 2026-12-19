@@ -67,6 +67,8 @@ export interface RequestOptions {
   query?: Query;
   /** Overrides the client's timeout for one slow call (a Lab playground call). */
   timeoutMs?: number;
+  /** Extra headers (sign-in and sign-up relay the browser's address). */
+  headers?: Record<string, string>;
 }
 
 function url(config: ClientConfig, path: string, query?: Query): string {
@@ -133,7 +135,10 @@ export async function rawRequest(
   options: RequestOptions = {},
 ): Promise<Response> {
   const method = options.method ?? "GET";
-  const headers: Record<string, string> = { accept: "application/json" };
+  const headers: Record<string, string> = {
+    ...options.headers,
+    accept: "application/json",
+  };
   if (options.body !== undefined) headers["content-type"] = "application/json";
   if (options.auth) {
     headers.cookie = `${SESSION_COOKIE}=${options.auth.token}`;

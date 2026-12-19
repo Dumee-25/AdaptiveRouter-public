@@ -6,9 +6,9 @@ failing database can neither delay a response nor grow memory without limit.
 When the queue is full the new item is dropped and counted; that is the right
 trade, because the alternative is blocking or failing a request over telemetry.
 
-Four kinds of item:
+Three kinds of item (the served decision is not one of them: it is written with
+the request's ledger row, ``app/routing/decision_record.py``):
 
-- ``ServedDecision``: why the request went where it did (SPEC.md section 7.7).
 - ``ShadowEvaluation``: compute, then store, what the project's shadow policy
   would have chosen (observe mode, SPEC.md section 7.10). It is evaluated here,
   not in the handler, so it never delays the served request, and it makes no
@@ -40,7 +40,6 @@ from app.routing.snapshot import PolicyRef
 from app.routing.tables import (
     AGGREGATE_DEPLOYMENT_ID,
     output_token_stats,
-    routing_decisions,
     shadow_decisions,
 )
 
@@ -54,26 +53,6 @@ STATS_WINDOW = 1000
 KEY_USAGE_INTERVAL_SECONDS = 60.0
 # Bounds the memory spent remembering when each key was last written.
 KEY_USAGE_MAX_TRACKED = 10_000
-
-
-@dataclass(frozen=True, slots=True)
-class ServedDecision:
-    route_id: UUID
-    request_id: str
-    org_id: UUID
-    project_id: UUID
-    policy_version_id: UUID
-    task_class: str
-    strategy: str
-    selected_alias: str | None
-    # The deployment the alias resolved to at decision time (a record, not a reference).
-    selected_deployment_id: UUID | None
-    reason: str
-    schema_version: int
-    # Decision.to_dict(): every number the engine computed, as of decision time.
-    explanation: dict[str, Any]
-    margin: dict[str, Any] | None
-    evaluation_ms: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,12 +101,10 @@ class KeyUsage:
     at: datetime
 
 
-Item = ServedDecision | ShadowEvaluation | OutputObservation | KeyUsage
+Item = ShadowEvaluation | OutputObservation | KeyUsage
 
 
 class DecisionWriter(Protocol):
-    async def write_served(self, record: ServedDecision) -> None: ...
-
     async def write_shadow(self, record: ShadowDecisionRecord) -> None: ...
 
     async def observe_output(self, observation: OutputObservation) -> None: ...
@@ -218,9 +195,7 @@ class DecisionRecorder:
                 self._queue.task_done()
 
     async def _handle(self, item: Item) -> None:
-        if isinstance(item, ServedDecision):
-            await self._writer.write_served(item)
-        elif isinstance(item, OutputObservation):
+        if isinstance(item, OutputObservation):
             await self._writer.observe_output(item)
         elif isinstance(item, KeyUsage):
             await self._writer.touch_key(item)
@@ -256,28 +231,6 @@ def new_route_id() -> UUID:
 class SqlDecisionWriter:
     def __init__(self, engine: AsyncEngine) -> None:
         self._engine = engine
-
-    async def write_served(self, record: ServedDecision) -> None:
-        async with self._engine.begin() as connection:
-            await connection.execute(
-                sa.insert(routing_decisions).values(
-                    id=record.route_id,
-                    request_id=record.request_id,
-                    org_id=record.org_id,
-                    project_id=record.project_id,
-                    policy_version_id=record.policy_version_id,
-                    task_class=record.task_class,
-                    strategy=record.strategy,
-                    selected_alias=record.selected_alias,
-                    selected_deployment_id=record.selected_deployment_id,
-                    reason=record.reason,
-                    schema_version=record.schema_version,
-                    candidate_snapshot=record.explanation,
-                    margin=record.margin,
-                    evaluation_ms=Decimal(f"{record.evaluation_ms:.3f}"),
-                    created_at=datetime.now(UTC),
-                )
-            )
 
     async def write_shadow(self, record: ShadowDecisionRecord) -> None:
         async with self._engine.begin() as connection:

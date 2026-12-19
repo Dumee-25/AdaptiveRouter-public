@@ -1,5 +1,12 @@
-"""Runtime configuration, read from environment variables."""
+"""Runtime configuration, read from environment variables.
 
+A setting can also come from a file named after it in ``SECRETS_DIR`` (for example
+``/run/secrets/credential_private_keys``), which is how Docker and Kubernetes
+secrets are mounted. An environment variable wins over a file. Secrets in files do
+not show in ``docker inspect`` or a process's environment (ADR 0035).
+"""
+
+import os
 from typing import Literal
 
 from pydantic import Field
@@ -8,12 +15,36 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     # hide_input_in_errors: a rejected value may be a secret, and must not reach a log.
-    model_config = SettingsConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True)
+    model_config = SettingsConfigDict(
+        frozen=True,
+        extra="ignore",
+        hide_input_in_errors=True,
+        secrets_dir=os.environ.get("SECRETS_DIR") or None,
+    )
 
     # Where keys, policies and each project's catalog are read (SQLAlchemy URL,
     # postgresql+psycopg://...), and decisions written. Required at startup unless
     # the stores are injected (tests).
     database_url: str | None = None
+    # Connections kept open to it. A request holds one at a time, and the off-path
+    # recorder holds another, so the pool should cover the requests one process serves
+    # at once; past it, up to `database_max_overflow` more are opened for the moment
+    # and closed again, which costs a connection setup each (PostgreSQL forks a backend).
+    database_pool_size: int = Field(default=20, ge=1, le=200)
+    database_max_overflow: int = Field(default=10, ge=0, le=200)
+    # Test each connection with a round trip before lending it out. Off by default: it
+    # cost about 4 ms a request (a request borrows a connection several times), and
+    # without it a PostgreSQL restart is handled the same way, measured in Phase 7: the
+    # first statement on a dead connection fails, SQLAlchemy discards the whole pool,
+    # and requests meanwhile are refused (retryable 503), never served unrecorded.
+    database_pre_ping: bool = False
+    # Replace connections older than this, so none outlives a server-side idle limit.
+    database_pool_recycle_seconds: int = Field(default=1800, ge=60)
+    # How long a project's catalog (accounts, deployments, aliases, sealed credentials,
+    # rate cards) is reused before it is read again (ADR 0043). A change made in the
+    # console reaches every request within this time; 0 reads it on every request.
+    # Keys, policy pointers, evidence and budgets are always read per request.
+    catalog_cache_seconds: float = Field(default=2.0, ge=0, le=10)
 
     # Defaults to production so nothing development-only runs by accident.
     app_env: Literal["development", "staging", "production"] = "production"
@@ -54,7 +85,9 @@ class Settings(BaseSettings):
 
     # Routing state (policies, quality evidence, output statistics) is read per
     # request. When it cannot be read within this budget the request is refused:
-    # a governed request is never served ungoverned.
+    # a governed request is never served ungoverned. Each of a request's records
+    # (opened, budget reserved, attempt written, closed) has the same budget, and a
+    # request waits out at most one of them (ADR 0044).
     routing_state_timeout_seconds: float = Field(default=2.0, gt=0)
     # Decisions and usage observations are written off the response path through
     # a bounded queue. When it is full the oldest-first rule is "drop the new
@@ -104,6 +137,16 @@ class Settings(BaseSettings):
     reservation_grace_seconds: float = Field(default=60.0, gt=0)
     # How often each instance reconciles expired reservations.
     reconcile_interval_seconds: float = Field(default=30.0, gt=0)
+
+    # --- Phase 7: listeners and shutdown -------------------------------------------------
+
+    # A second listening port for /internal/... (the control plane) and /metrics. When
+    # set, those paths are refused on the public port and the internal port serves
+    # nothing else but health (ADR 0033). Publish only the public port.
+    internal_port: int | None = Field(default=None, ge=1, le=65535)
+    # On SIGTERM: stop accepting, let requests in progress finish for this long, then
+    # cancel the rest (SPEC.md section 16.4).
+    shutdown_grace_seconds: float = Field(default=20.0, gt=0, le=300)
 
     @property
     def lease_ttl_seconds(self) -> float:

@@ -25,7 +25,8 @@ request --> gateway: read the catalog --open (private key)--> call the provider 
   it, and keeps nothing. A credential is bound to its own organization and account: a
   stored value copied to another account does not open.
 - **Replacing one.** `rotate-credential` (a button on the account page) seals the new
-  value; the gateway uses it from the next request. Nothing restarts.
+  value; the gateway uses it within `CATALOG_CACHE_SECONDS` (2 s by default, ADR 0043).
+  Nothing restarts.
 - **Verifying one.** `Verify` (the console also does it when it creates an account) asks
   the gateway to open the credential and list the provider's models: one request, no
   tokens, no user content.
@@ -93,9 +94,9 @@ downtime:
 
 | What | Consequence | Do |
 |---|---|---|
-| A provider key (someone pasted it, or the provider reports misuse) | The provider's key is exposed, not Tenax | **Disable** the account (routing stops on the next request), revoke the key at the provider, then replace the credential and **Verify**. The audit log (`provider.*`) shows who changed what |
+| A provider key (someone pasted it, or the provider reports misuse) | The provider's key is exposed, not Tenax | **Disable** the account (routing stops within 2 s), revoke the key at the provider, then replace the credential and **Verify**. The audit log (`provider.*`) shows who changed what |
 | A database dump | Sealed values only. Useless without a private key | Nothing to rotate for the credentials; treat the rest of the dump (keys' hashes, e-mails, policies, audit entries) as exposed |
-| The control API is compromised | The attacker can *replace* credentials and change configuration as an administrator, but cannot read a stored one | End every session (`UPDATE sessions SET revoked_at = now() WHERE revoked_at IS NULL`; there is no endpoint for it yet), review the audit log, replace the credentials they could have touched |
+| The control API is compromised | The attacker can *replace* credentials and change configuration as an administrator, but cannot read a stored one | End every session (`UPDATE sessions SET revoked_at = now() WHERE revoked_at IS NULL`, or `admin_cli revoke-sessions EMAIL` per person), review the audit log, replace the credentials they could have touched. More in the [runbooks](runbooks.md#a-secret-leaked) |
 | The gateway's private key | Anyone who also has the database can open every credential | Generate a new keypair, deploy it as above, and have organizations replace their credentials; retire the leaked key |
 | A virtual key (the one applications use) | It can spend that project's quota | Revoke it (effective on the next request) or rotate it with a grace period |
 

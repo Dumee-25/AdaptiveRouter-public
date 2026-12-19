@@ -13,6 +13,7 @@ internal address.
 """
 
 import ipaddress
+import re
 from collections.abc import Collection
 from urllib.parse import urlsplit
 
@@ -21,6 +22,10 @@ _METADATA_ADDRESSES = frozenset(
     ipaddress.ip_address(address)
     for address in ("169.254.169.254", "fd00:ec2::254", "100.100.100.200")
 )
+
+
+# Hosts made only of digits, dots and hex notation: numeric spellings of an address.
+_NUMERIC_HOST = re.compile(r"(0x[0-9a-f]+|[0-9]+)(\.(0x[0-9a-f]+|[0-9]+)){0,3}")
 
 
 class EgressError(ValueError):
@@ -46,17 +51,28 @@ def validate_upstream_url(url: str, *, allowed_hosts: Collection[str], require_h
     if not host:
         raise EgressError("upstream URL has no host")
 
+    if any(ord(character) > 127 or character.isspace() for character in host):
+        # A look-alike name (another script's letters) or one with hidden whitespace.
+        raise EgressError("upstream host names must be plain ASCII")
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
         address = None
-    if address is not None and (
-        address in _METADATA_ADDRESSES
-        or address.is_link_local
-        or address.is_multicast
-        or address.is_unspecified
-    ):
-        raise EgressError(f"{host} is never an allowed upstream address")
+        if _NUMERIC_HOST.fullmatch(host):
+            # 2852039166, 0xA9FEA9FE or 0251.0376.0251.0376: other spellings of an IPv4
+            # address that some resolvers accept. Only the dotted-decimal form is allowed.
+            raise EgressError(f"{host} is not a canonical address") from None
+    if address is not None:
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            # ::ffff:169.254.169.254 is the IPv4 address in an IPv6 wrapper.
+            address = address.ipv4_mapped
+        if (
+            address in _METADATA_ADDRESSES
+            or address.is_link_local
+            or address.is_multicast
+            or address.is_unspecified
+        ):
+            raise EgressError(f"{host} is never an allowed upstream address")
 
     if host not in {allowed.lower().rstrip(".") for allowed in allowed_hosts}:
         raise EgressError(f"{host} is not in the upstream host allowlist")
