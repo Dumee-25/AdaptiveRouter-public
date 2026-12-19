@@ -50,8 +50,10 @@ line passes; a line that cannot be run is a stop, not a skip.
 |---|---|---|---|---|---|---|---|---|
 | 2026-12-12 | `f3f7ab6` (Phase 7) | passed | no findings | `smoke --local-llm --down` on fresh volumes at `694bae2`: passed, 97 checks, `llama3.2:latest` | **13 of 14**: overhead p95 <= 75 ms fails at saturation (then the only steady phase) | passed: dev 35 tables / 34,661 rows, staging 35 / 86 | 10 of 10 | Phase 7 branch, before review |
 | 2026-12-12 | `ec9a3ef` (Phase 7, after ADR 0042) | passed | no findings | `smoke --down` on fresh volumes: passed, 95 checks (the real-model check not repeated; the gateway's database access changed, not its upstream path) | 18 of 18 at `--rate 10` ([results](load-tests.md#results)) | not repeated (no schema change) | 10 of 10 | Phase 7 branch, before review |
+| 2026-12-19 | `38dd6d3` (Phase 7, with the catalog cache, ADR 0043) | passed | no findings | `smoke --down` on fresh volumes: passed, 95 checks (the real-model check not repeated; the upstream path is unchanged) | 18 of 18 at `--rate 12` ([results](load-tests.md#results)) | not repeated (no schema change) | 10 of 10 | Phase 7 branch, before review |
 
 The first record failed the overhead check because it was measured at saturation. ADR
 0042 measures it at the pilot envelope's rate instead and made each request cheaper; the
-second record passes. The hypothesis holds up to about 12 requests a second per gateway
-process, and the [pilot envelope](pilot-envelope.md#how-much) supports 10.
+second record passes. The third adds the catalog cache (ADR 0043): the hypothesis now
+holds up to about 15 requests a second per gateway process, and the
+[pilot envelope](pilot-envelope.md#how-much) supports 12.
