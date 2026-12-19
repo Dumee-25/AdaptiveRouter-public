@@ -21,6 +21,10 @@ Nothing is released or tagged yet; entries are by phase.
 - Sessions also end after `SESSION_IDLE_SECONDS` (2 hours) unused.
 - Sign-in and sign-up are limited per client address (`429` with `Retry-After`).
 - The console sends a complete Content-Security-Policy and related headers.
+- Insights counts only application requests in its decision coverage. Tenax Lab's calls
+  no longer raise `DECISIONS_NOT_RECORDED` (a Lab run keeps its decisions with the run, and
+  a playground call has none), and a Lab call's trace says so. The alert and the trace describe
+  decisions as written with their request (ADR 0034).
 - A change to a provider account, deployment, alias, credential or rate card reaches the
   gateway within 2 seconds, not on the very next request: each gateway process keeps a
   project's catalog that long (ADR 0043). Keys, policies and budgets still apply on the
