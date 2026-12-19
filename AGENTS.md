@@ -58,7 +58,7 @@ uv run scripts/tasks.py check        # lint, format --check, typecheck, test, op
 uv run scripts/tasks.py migrate      # alembic upgrade head via the migrate service
 uv run scripts/tasks.py openapi      # regenerate OpenAPI baselines after an API change
 uv run scripts/tasks.py scan         # pip-audit, npm audit, gitleaks
-uv run scripts/tasks.py load --failures --rate 10   # paced + saturating load, failures (stack up)
+uv run scripts/tasks.py load --failures --rate 12   # paced + saturating load, failures (stack up)
 uv run scripts/tasks.py restore-drill      # back up, restore into a throwaway database, compare
 uv run scripts/tasks.py staging init|up|check|down  # the production-like stack (deploy/staging)
 ```
@@ -180,16 +180,21 @@ is an allowlist). Create directories and files only when something uses them.
   stay ordinary JSON errors. After that, failures are an in-stream
   `STREAM_INTERRUPTED` event and no `[DONE]` (ADR 0012). Never fall back to
   another model after the first chunk.
-- Keys and the project's catalog are looked up on every request and not cached
-  (ADR 0010, 0019). The gateway's table definitions in `app/auth/tables.py`,
-  `app/routing/tables.py` and `app/metering/tables.py` mirror the control API's
-  migrations; change them together and run `smoke` against real PostgreSQL, which
-  reads the decision, catalog, attempt and budget tables back.
+- Keys, policy pointers, evidence and budgets are read on every request and not
+  cached (ADR 0010). The project's catalog is kept per gateway process for at most
+  `CATALOG_CACHE_SECONDS` (2 s by default, ADR 0043), keyed by project only, never
+  served past that time, and immutable once built; anything that must apply at once
+  (a revoked key, a policy rollback, a budget) stays out of it. A smoke check that edits
+  a catalog in the database waits out the cache (`smoke_connect.wait_for_the_catalog`).
+  The gateway's table definitions in `app/auth/tables.py`, `app/routing/tables.py` and
+  `app/metering/tables.py` mirror the control API's migrations; change them together
+  and run `smoke` against real PostgreSQL, which reads the decision, catalog, attempt
+  and budget tables back.
 - Readiness depends on the gateway's own database and Redis, never provider health.
 - Reads on the request path go through the store's autocommit view (`self._reads`, ADR
   0042): no `BEGIN`/`ROLLBACK` round trips. Writes stay in `engine.begin()`. A request
   makes about 25 round trips to PostgreSQL and Redis, and each one costs latency for every
-  request it overlaps, so do not add one without a reason; check `tasks.py load --rate 10`
+  request it overlaps, so do not add one without a reason; check `tasks.py load --rate 12`
   still passes.
 - The gateway connects as `tenax_gateway` (ADR 0032). A new table the gateway reads or
   writes needs a `GRANT ... TO tenax_gateway` in the migration that creates it (as

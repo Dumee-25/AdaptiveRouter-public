@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     database_pre_ping: bool = False
     # Replace connections older than this, so none outlives a server-side idle limit.
     database_pool_recycle_seconds: int = Field(default=1800, ge=60)
+    # How long a project's catalog (accounts, deployments, aliases, sealed credentials,
+    # rate cards) is reused before it is read again (ADR 0043). A change made in the
+    # console reaches every request within this time; 0 reads it on every request.
+    # Keys, policy pointers, evidence and budgets are always read per request.
+    catalog_cache_seconds: float = Field(default=2.0, ge=0, le=10)
 
     # Defaults to production so nothing development-only runs by accident.
     app_env: Literal["development", "staging", "production"] = "production"

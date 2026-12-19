@@ -20,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from types import MappingProxyType
 from typing import Any
 from uuid import UUID
 
@@ -213,4 +214,9 @@ def build_catalog(rows: Sequence[CatalogRow], rules: CatalogRules) -> Catalog:
             rate_limit_rpm=chosen.rate_limit_rpm,
             rate_card_id=chosen.rate_card_id,
         )
-    return Catalog(deployments=tuple(deployments), candidates=candidates, governance=governance)
+    # Read-only views: a catalog may be shared by concurrent requests (ADR 0043).
+    return Catalog(
+        deployments=tuple(deployments),
+        candidates=MappingProxyType(candidates),
+        governance=MappingProxyType(governance),
+    )

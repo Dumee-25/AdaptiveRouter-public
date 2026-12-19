@@ -1,9 +1,10 @@
 """The catalog a request is routed within: one project's aliases and what is known of each.
 
-It is built from the database for every request (``app/routing/catalog_store``),
-because it is per project and changes while the gateway runs: an administrator
-adds a deployment, disables one or rotates a credential, and the next request
-sees it, with no restart.
+It is built from the database (``app/routing/catalog_store``), because it is per
+project and changes while the gateway runs: an administrator adds a deployment,
+disables one or rotates a credential, and requests see it within
+``CATALOG_CACHE_SECONDS`` (ADR 0043), with no restart. One catalog may serve several
+requests at once, so it is immutable.
 
 Each entry is a project alias, resolved to its primary usable deployment, in two
 forms: a ``Deployment`` (how to call it) and a ``Candidate`` (what the router may

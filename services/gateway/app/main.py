@@ -157,7 +157,9 @@ def create_app(
             stream_idle_timeout_seconds=resolved.upstream_stream_idle_timeout_seconds,
             request_deadline_seconds=resolved.request_deadline_seconds,
         )
-        state = routing_store or SqlRoutingStore(_required(engine), rules)
+        state = routing_store or SqlRoutingStore(
+            _required(engine), rules, catalog_ttl_seconds=resolved.catalog_cache_seconds
+        )
         writer = decision_writer or SqlDecisionWriter(_required(engine))
         metering = ledger or SqlLedger(_required(engine))
 

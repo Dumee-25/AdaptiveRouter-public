@@ -1,6 +1,6 @@
 # ADR 0019: The deployment catalog lives in the database, per organization and project
 
-- Status: Accepted
+- Status: Accepted; reading the catalog on every request is superseded by ADR 0043 (kept up to 2 s)
 - Date: 2026-10-17
 
 ## Context

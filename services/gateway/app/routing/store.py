@@ -6,14 +6,20 @@ activation or a rollback takes effect on the next request. The *documents* they
 point at are immutable (a database trigger enforces it), so a parsed document
 is cached by version id and never re-read.
 
+The project's *catalog* is kept for at most ``catalog_ttl_seconds`` (ADR 0043): a
+change to an account, a deployment, an alias or a credential reaches every request
+within that time, without a restart. It is the largest read a request makes, and
+the one that changes least often.
+
 Evidence (quality results, output statistics) is read per request too. It is a
 small, indexed read; a bounded-staleness cache is an optimisation to make once
 measured, not before.
 """
 
 import functools
+import time
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Protocol
@@ -53,6 +59,8 @@ from app.routing.tables import (
 )
 
 DOCUMENT_CACHE_SIZE = 128
+# Projects whose catalog is kept at once; past it the least recently used goes.
+CATALOG_CACHE_SIZE = 1024
 
 
 class PolicyDocumentError(Exception):
@@ -112,6 +120,9 @@ class SqlRoutingStore:
         rules: CatalogRules,
         *,
         cache_size: int = DOCUMENT_CACHE_SIZE,
+        catalog_ttl_seconds: float = 0.0,
+        catalog_cache_size: int = CATALOG_CACHE_SIZE,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._engine = engine
         # Reads run without a transaction: under READ COMMITTED each statement takes
@@ -121,6 +132,12 @@ class SqlRoutingStore:
         self._rules = rules
         self._cache_size = cache_size
         self._documents: OrderedDict[tuple[UUID, str], PolicyDocument] = OrderedDict()
+        # project id -> (read at, catalog). 0 seconds keeps nothing. A catalog is
+        # immutable (frozen dataclasses, read-only mappings), so requests share it.
+        self._catalog_ttl = catalog_ttl_seconds
+        self._catalog_cache_size = catalog_cache_size
+        self._clock = clock
+        self._catalogs: OrderedDict[UUID, tuple[float, Catalog]] = OrderedDict()
 
     async def ping(self) -> bool:
         try:
@@ -198,6 +215,28 @@ class SqlRoutingStore:
     # --- the catalog -------------------------------------------------------------
 
     async def _catalog(self, connection: AsyncConnection, project_id: UUID) -> Catalog:
+        """The project's catalog, read at most ``catalog_ttl_seconds`` ago.
+
+        Kept by project id only: the read is scoped by the project, so one project's
+        entry can never answer for another. A failed read keeps nothing, and an entry
+        past its time is never served, even when the database is unreachable.
+        """
+        if self._catalog_ttl <= 0:
+            return await self._read_catalog(connection, project_id)
+        now = self._clock()
+        cached = self._catalogs.get(project_id)
+        if cached is not None and now - cached[0] < self._catalog_ttl:
+            return cached[1]
+        catalog = await self._read_catalog(connection, project_id)
+        # Stamped with the time the read started, so an entry never outlives the TTL
+        # counted from what the database said.
+        self._catalogs[project_id] = (now, catalog)
+        self._catalogs.move_to_end(project_id)
+        while len(self._catalogs) > self._catalog_cache_size:
+            self._catalogs.popitem(last=False)
+        return catalog
+
+    async def _read_catalog(self, connection: AsyncConnection, project_id: UUID) -> Catalog:
         """The project's aliases, each with the deployment behind it.
 
         Everything is scoped by the project, and a deployment is only joined

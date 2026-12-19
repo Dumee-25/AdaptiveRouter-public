@@ -1,4 +1,4 @@
-"""The gateway's database pool: sized and tested as the settings say (Phase 7)."""
+"""The gateway's database settings: the pool and the catalog cache (Phase 7, ADR 0042-0043)."""
 
 import pytest
 from pydantic import ValidationError
@@ -17,6 +17,11 @@ def test_the_defaults_cover_one_process_without_churn() -> None:
     assert settings.database_max_overflow == 10
     assert settings.database_pre_ping is False
     assert settings.database_pool_recycle_seconds == 1800
+
+
+def test_a_catalog_is_kept_two_seconds_by_default() -> None:
+    assert Settings().catalog_cache_seconds == 2.0
+    assert Settings(catalog_cache_seconds=0).catalog_cache_seconds == 0
 
 
 async def test_the_engine_is_built_from_the_settings() -> None:
@@ -43,8 +48,10 @@ async def test_the_engine_is_built_from_the_settings() -> None:
         ("database_pool_size", 0),
         ("database_max_overflow", -1),
         ("database_pool_recycle_seconds", 10),
+        ("catalog_cache_seconds", -1),
+        ("catalog_cache_seconds", 11),
     ],
 )
-def test_out_of_range_values_are_refused(field: str, value: int) -> None:
+def test_out_of_range_values_are_refused(field: str, value: float) -> None:
     with pytest.raises(ValidationError):
         Settings(**{field: value})  # type: ignore[arg-type]

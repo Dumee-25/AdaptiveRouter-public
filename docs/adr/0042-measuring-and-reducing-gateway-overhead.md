@@ -64,9 +64,10 @@ about 12 a second; the pilot envelope supports 10 a second per process.
 - What limits the overhead now is the ~25 round trips a request makes to PostgreSQL and
   Redis: overlapping requests share one event loop, and every round trip waits behind the
   others' work. The next steps, in order of expected effect: a short-lived per-project
-  catalog cache (ADR 0019 reads the catalog on every request so that a change applies at
-  once; relaxing that is the owner's decision), fewer and combined reads in the routing
-  snapshot, fewer write transactions per request, the remaining statements built once.
+  catalog cache (ADR 0019 read the catalog on every request so that a change applied at
+  once; relaxing that was the owner's decision, made in ADR 0043), fewer and combined
+  reads in the routing snapshot, fewer write transactions per request, the remaining
+  statements built once.
 - A database stall can hold a request already in flight for about 7 s: closing it in the
   ledger waits its 2 s limit, then the driver tries for up to 5 s to cancel the query on
   the stalled server. Measured the same with pre-ping on, so not caused by this change;
