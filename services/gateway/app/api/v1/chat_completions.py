@@ -225,37 +225,6 @@ async def _begin(
         raise unavailable("Metering is temporarily unavailable.") from exc
 
 
-async def _finish(
-    ledger: Ledger,
-    start: RequestStart,
-    end: RequestEnd,
-    *,
-    timeout_seconds: float,
-    runner: attempts.AttemptRunner | None = None,
-) -> None:
-    """Close the request's record. A failure here is logged; the response stands.
-
-    Not tried when one of the request's attempt records already timed out: the
-    database is not answering, and a request waits out at most one database timeout
-    (ADR 0044). The record stays in progress, as for any request the database lost."""
-    if runner is not None and runner.database_timed_out:
-        logger.error(
-            "request_id=%s was not closed in the ledger: the database did not answer",
-            start.request_id,
-        )
-        return
-    try:
-        with anyio.CancelScope(shield=True):
-            async with asyncio.timeout(timeout_seconds):
-                await ledger.finish(start, end)
-    except Exception as exc:
-        logger.error(
-            "request_id=%s could not be closed in the ledger (%s)",
-            start.request_id,
-            type(exc).__name__,
-        )
-
-
 def _end(
     status: RequestStatus,
     start: RequestStart,
@@ -553,7 +522,7 @@ async def _serve(
             version=policy.version,
             circuit_cooldown_seconds=settings.circuit_cooldown_seconds,
         )
-        await _finish(
+        await attempts.close_request(
             ledger,
             start,
             _end(RequestStatus.REJECTED, start, None, error_code=error.code.value),
@@ -582,6 +551,7 @@ async def _serve(
             policy=attempts.RetryPolicy.of(
                 served_policy.document, backoff_seconds=settings.retry_backoff_seconds
             ),
+            budgeted=snapshot.budgeted,
         )
         if not chat.stream:
             target, result = await runner.complete()
@@ -590,7 +560,7 @@ async def _serve(
     except GatewayError as error:
         totals = runner.totals if runner is not None else None
         rejected = error.code in _REJECTIONS and (totals is None or totals.dispatched == 0)
-        await _finish(
+        await attempts.close_request(
             ledger,
             start,
             _end(
@@ -614,7 +584,7 @@ async def _serve(
     except BaseException:
         # The client went away (or the server is stopping) before a response began.
         totals = runner.totals if runner is not None else None
-        await _finish(
+        await attempts.close_request(
             ledger,
             start,
             _end(RequestStatus.CANCELLED, start, totals, error_code=None),
@@ -630,7 +600,7 @@ async def _serve(
 
     if not chat.stream:
         totals = runner.totals
-        await _finish(
+        await attempts.close_request(
             ledger,
             start,
             _end(RequestStatus.SUCCEEDED, start, totals),
@@ -675,7 +645,7 @@ async def _serve(
             "succeeded": RequestStatus.SUCCEEDED,
             "cancelled": RequestStatus.CANCELLED,
         }.get(label, RequestStatus.INTERRUPTED)
-        await _finish(
+        await attempts.close_request(
             ledger,
             start,
             _end(

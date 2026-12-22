@@ -255,6 +255,7 @@ class LabExecutor:
             chat=call.chat,
             targets=targets,
             policy=attempts.RetryPolicy.of(call.document, backoff_seconds=self._backoff),
+            budgeted=state.budgeted,
         )
         content: str | None = None
         usage: Usage | None = None
@@ -343,13 +344,6 @@ class LabExecutor:
         *,
         error_code: str | None,
     ) -> None:
-        if runner.database_timed_out:
-            # The database is not answering; a call waits out one timeout (ADR 0044).
-            logger.error(
-                "lab request %s was not closed in the ledger: the database did not answer",
-                start.request_id,
-            )
-            return
         totals = runner.totals
         now = datetime.now(UTC)
         served = totals.served
@@ -364,16 +358,9 @@ class LabExecutor:
             cost_usd=totals.cost_usd if totals.dispatched else None,
             cost_uncertain=totals.cost_uncertain,
         )
-        try:
-            with anyio.CancelScope(shield=True):
-                async with asyncio.timeout(self._state_timeout):
-                    await self._ledger.finish(start, end)
-        except Exception as exc:
-            logger.error(
-                "lab request %s could not be closed in the ledger (%s)",
-                start.request_id,
-                type(exc).__name__,
-            )
+        await attempts.close_request(
+            self._ledger, start, end, timeout_seconds=self._state_timeout, runner=runner
+        )
 
     @staticmethod
     def _log(
