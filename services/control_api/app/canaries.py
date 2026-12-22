@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session
 from app import audit, policies
 from app.connect import money
 from app.insights.common import EMPTY, as_money, percentiles, utc
+from app.insights.schemas import RateInterval
 from app.models import InferenceRequest, PolicyCanary, Project, RoutingPolicy, RoutingPolicyVersion
 
 logger = logging.getLogger("tenax.control_api.canaries")
@@ -100,11 +101,6 @@ class Guardrails(BaseModel):
         description="Rolled back when the candidate's mean cost per request exceeds this many "
         "times the baseline's. Null: not judged",
     )
-
-
-class RateInterval(BaseModel):
-    lower: float
-    upper: float
 
 
 class ArmReport(BaseModel):

@@ -44,6 +44,7 @@ from app.metering.tables import budget_accounts, budget_periods
 from app.routing.catalog_store import CatalogRow, CatalogRules, build_catalog
 from app.routing.snapshot import (
     LabState,
+    LiveShadowApproval,
     LoadedCanary,
     LoadedPolicy,
     OutputStatsRecord,
@@ -58,6 +59,7 @@ from app.routing.tables import (
     capability_profiles,
     deployments,
     evaluation_sets,
+    live_shadow_configs,
     model_aliases,
     output_token_stats,
     policy_canaries,
@@ -188,6 +190,7 @@ class SqlRoutingStore:
                     routing_policies,
                     routing_policy_versions,
                     policy_canaries,
+                    live_shadow_configs,
                     evaluation_sets,
                     quality_gate_results,
                     output_token_stats,
@@ -211,7 +214,7 @@ class SqlRoutingStore:
         async with self._reads.connect() as connection:
             catalog = await self._catalog(connection, project_id)
             served_ref, canary_ref = await self._served_pointer(connection, project_id, policy_name)
-            shadow_ref = await self._shadow_pointer(connection, project_id)
+            shadow_ref, live_shadow = await self._shadow_pointer(connection, project_id)
             served = await self._load(connection, project_id, served_ref)
             shadow = await self._load(connection, project_id, shadow_ref)
             canary = await self._load_canary(connection, project_id, canary_ref)
@@ -229,6 +232,7 @@ class SqlRoutingStore:
             output_stats=stats,
             budget_remaining_usd=budgets.remaining_usd,
             canary=canary,
+            live_shadow=live_shadow,
         )
 
     async def catalog(self, project_id: UUID) -> Catalog:
@@ -371,8 +375,14 @@ class SqlRoutingStore:
 
     async def _shadow_pointer(
         self, connection: AsyncConnection, project_id: UUID
-    ) -> PolicyRef | None:
+    ) -> tuple[PolicyRef | None, LiveShadowApproval | None]:
+        """The shadow version and, in the same statement, the approval to call its choice.
+
+        The approval joins on the version it was given for: another shadow version is
+        observed but not called until somebody approves that one.
+        """
         policy, version = routing_policies, routing_policy_versions
+        approval = live_shadow_configs
         statement = (
             sa.select(
                 policy.c.id.label("policy_id"),
@@ -380,15 +390,32 @@ class SqlRoutingStore:
                 version.c.id.label("version_id"),
                 version.c.version,
                 version.c.document_hash,
+                approval.c.id.label("approval_id"),
+                approval.c.sample_percent,
+                approval.c.daily_limit_usd,
+                approval.c.expires_at,
             )
             .select_from(
-                projects.join(version, version.c.id == projects.c.shadow_policy_version_id).join(
-                    policy, policy.c.id == version.c.policy_id
+                projects.join(version, version.c.id == projects.c.shadow_policy_version_id)
+                .join(policy, policy.c.id == version.c.policy_id)
+                .outerjoin(
+                    approval,
+                    sa.and_(
+                        approval.c.project_id == projects.c.id,
+                        approval.c.policy_version_id == version.c.id,
+                    ),
                 )
             )
             .where(projects.c.id == project_id, version.c.project_id == project_id)
         )
-        return _ref((await connection.execute(statement)).first())
+        row = (await connection.execute(statement)).first()
+        if row is None or row.approval_id is None or _utc(row.expires_at) <= datetime.now(UTC):
+            return _ref(row), None
+        return _ref(row), LiveShadowApproval(
+            config_id=row.approval_id,
+            sample_percent=row.sample_percent,
+            daily_limit_usd=Decimal(row.daily_limit_usd),
+        )
 
     # --- immutable documents -----------------------------------------------------
 

@@ -148,6 +148,9 @@ services:
       # default: nothing Lab does reaches a billable provider unless the operator
       # adds its host here (docs/operations/lab.md).
       LAB_LIVE_ALLOWED_HOSTS: ${LAB_LIVE_ALLOWED_HOSTS:-mock-llm}
+      # The upstream hosts an approved live shadow call may reach, also a subset. Such a
+      # call is billed and carries a copy of an application's request (ADR 0047).
+      LIVE_SHADOW_ALLOWED_HOSTS: ${LIVE_SHADOW_ALLOWED_HOSTS:-mock-llm}
       # A second listener for /internal/... and /metrics, on the private network only:
       # it is not published, and the public port refuses those paths (ADR 0033).
       INTERNAL_PORT: "9090"

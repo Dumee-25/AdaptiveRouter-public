@@ -119,6 +119,117 @@
         "title": "AliasTargetOut",
         "type": "object"
       },
+      "ArmReport": {
+        "description": "One arm's finished requests in the current stage.",
+        "properties": {
+          "cancelled": {
+            "title": "Cancelled",
+            "type": "integer"
+          },
+          "costed": {
+            "title": "Costed",
+            "type": "integer"
+          },
+          "failed": {
+            "description": "Finished without succeeding, refusals included",
+            "title": "Failed",
+            "type": "integer"
+          },
+          "failure_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Rate"
+          },
+          "failure_rate_interval": {
+            "$ref": "#/components/schemas/RateInterval",
+            "description": "95% Wilson interval"
+          },
+          "failures_by_code": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Failures By Code",
+            "type": "object"
+          },
+          "finished": {
+            "title": "Finished",
+            "type": "integer"
+          },
+          "in_progress": {
+            "title": "In Progress",
+            "type": "integer"
+          },
+          "latency_p50_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency P50 Ms"
+          },
+          "latency_p95_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency P95 Ms"
+          },
+          "latency_samples": {
+            "title": "Latency Samples",
+            "type": "integer"
+          },
+          "mean_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Cost Usd"
+          },
+          "succeeded": {
+            "title": "Succeeded",
+            "type": "integer"
+          },
+          "uncertain_costs": {
+            "title": "Uncertain Costs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "finished",
+          "succeeded",
+          "failed",
+          "failure_rate",
+          "failure_rate_interval",
+          "failures_by_code",
+          "cancelled",
+          "in_progress",
+          "latency_samples",
+          "latency_p50_ms",
+          "latency_p95_ms",
+          "costed",
+          "mean_cost_usd",
+          "uncertain_costs"
+        ],
+        "title": "ArmReport",
+        "type": "object"
+      },
       "AttemptCounts": {
         "properties": {
           "failed_by_error": {
@@ -1290,6 +1401,334 @@
         "title": "BudgetUpdate",
         "type": "object"
       },
+      "CanaryCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_version": {
+            "description": "A published version of this policy",
+            "minimum": 1.0,
+            "title": "Candidate Version",
+            "type": "integer"
+          },
+          "guardrails": {
+            "$ref": "#/components/schemas/Guardrails-Input"
+          },
+          "percent": {
+            "description": "The candidate's share of routed requests",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Percent",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "candidate_version",
+          "percent"
+        ],
+        "title": "CanaryCreate",
+        "type": "object"
+      },
+      "CanaryDetail": {
+        "properties": {
+          "baseline_version": {
+            "title": "Baseline Version",
+            "type": "integer"
+          },
+          "candidate_served": {
+            "description": "Whether the gateway sends the candidate its share now. False when it has ended, and while the guardrails have not been checked in the last two minutes",
+            "title": "Candidate Served",
+            "type": "boolean"
+          },
+          "candidate_version": {
+            "title": "Candidate Version",
+            "type": "integer"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the guardrails were last checked",
+            "title": "Checked At"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Comparison"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The arms, from the request ledger: as of now while it runs, as of its end afterwards. Failures, latency and cost; never answer quality"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "end_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Reason"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "guardrails": {
+            "$ref": "#/components/schemas/Guardrails-Output"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "percent": {
+            "title": "Percent",
+            "type": "integer"
+          },
+          "policy": {
+            "title": "Policy",
+            "type": "string"
+          },
+          "stage_started_at": {
+            "description": "Only requests since then are compared",
+            "format": "date-time",
+            "title": "Stage Started At",
+            "type": "string"
+          },
+          "status": {
+            "description": "running, promoted, rolled_back or stopped",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "policy",
+          "baseline_version",
+          "candidate_version",
+          "percent",
+          "guardrails",
+          "status",
+          "end_reason",
+          "created_at",
+          "stage_started_at",
+          "checked_at",
+          "candidate_served",
+          "ended_at",
+          "comparison"
+        ],
+        "title": "CanaryDetail",
+        "type": "object"
+      },
+      "CanaryList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/CanaryOut"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "data",
+          "limit",
+          "offset",
+          "total"
+        ],
+        "title": "CanaryList",
+        "type": "object"
+      },
+      "CanaryOut": {
+        "properties": {
+          "baseline_version": {
+            "title": "Baseline Version",
+            "type": "integer"
+          },
+          "candidate_served": {
+            "description": "Whether the gateway sends the candidate its share now. False when it has ended, and while the guardrails have not been checked in the last two minutes",
+            "title": "Candidate Served",
+            "type": "boolean"
+          },
+          "candidate_version": {
+            "title": "Candidate Version",
+            "type": "integer"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the guardrails were last checked",
+            "title": "Checked At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "end_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Reason"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "guardrails": {
+            "$ref": "#/components/schemas/Guardrails-Output"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "percent": {
+            "title": "Percent",
+            "type": "integer"
+          },
+          "policy": {
+            "title": "Policy",
+            "type": "string"
+          },
+          "stage_started_at": {
+            "description": "Only requests since then are compared",
+            "format": "date-time",
+            "title": "Stage Started At",
+            "type": "string"
+          },
+          "status": {
+            "description": "running, promoted, rolled_back or stopped",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "policy",
+          "baseline_version",
+          "candidate_version",
+          "percent",
+          "guardrails",
+          "status",
+          "end_reason",
+          "created_at",
+          "stage_started_at",
+          "checked_at",
+          "candidate_served",
+          "ended_at"
+        ],
+        "title": "CanaryOut",
+        "type": "object"
+      },
+      "CanaryPercent": {
+        "additionalProperties": false,
+        "properties": {
+          "percent": {
+            "description": "The candidate's share of routed requests",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Percent",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "percent"
+        ],
+        "title": "CanaryPercent",
+        "type": "object"
+      },
+      "CanaryPromote": {
+        "additionalProperties": false,
+        "properties": {
+          "accept_insufficient_evidence": {
+            "default": false,
+            "description": "Promote although an arm has fewer finished requests than the guardrails' min_samples. A breached guardrail is never accepted.",
+            "title": "Accept Insufficient Evidence",
+            "type": "boolean"
+          }
+        },
+        "title": "CanaryPromote",
+        "type": "object"
+      },
+      "CanaryRef": {
+        "description": "The canary a request was part of, and which version of the policy served it.",
+        "properties": {
+          "arm": {
+            "enum": [
+              "baseline",
+              "candidate"
+            ],
+            "title": "Arm",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "arm"
+        ],
+        "title": "CanaryRef",
+        "type": "object"
+      },
       "CandidateOut": {
         "properties": {
           "contributions": {
@@ -1581,6 +2020,134 @@
           "derived_from"
         ],
         "title": "ComparedOut",
+        "type": "object"
+      },
+      "Comparison": {
+        "description": "The two arms, what differs and what the guardrails say of it.",
+        "properties": {
+          "baseline": {
+            "$ref": "#/components/schemas/ArmReport"
+          },
+          "breaches": {
+            "items": {
+              "enum": [
+                "FAILURE_RATE",
+                "LATENCY_P95",
+                "MEAN_COST"
+              ],
+              "type": "string"
+            },
+            "title": "Breaches",
+            "type": "array"
+          },
+          "candidate": {
+            "$ref": "#/components/schemas/ArmReport"
+          },
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "evaluated_at": {
+            "format": "date-time",
+            "title": "Evaluated At",
+            "type": "string"
+          },
+          "failure_rate_difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Candidate minus baseline",
+            "title": "Failure Rate Difference"
+          },
+          "failure_rate_difference_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RateInterval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latency_limit_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Limit Ms"
+          },
+          "mean_cost_ratio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Cost Ratio"
+          },
+          "slower_than_limit_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RateInterval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slower_than_limit_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slower Than Limit Share"
+          },
+          "stage_started_at": {
+            "format": "date-time",
+            "title": "Stage Started At",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "collecting",
+              "within_guardrails",
+              "breached"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "evaluated_at",
+          "stage_started_at",
+          "confidence",
+          "state",
+          "breaches",
+          "baseline",
+          "candidate",
+          "failure_rate_difference",
+          "failure_rate_difference_interval",
+          "slower_than_limit_share",
+          "slower_than_limit_interval",
+          "latency_limit_ms",
+          "mean_cost_ratio"
+        ],
+        "title": "Comparison",
         "type": "object"
       },
       "CostOut": {
@@ -3358,6 +3925,121 @@
         "title": "FlipConditionOut",
         "type": "object"
       },
+      "Guardrails-Input": {
+        "additionalProperties": false,
+        "description": "When a canary is rolled back. Every limit compares the candidate with the baseline.",
+        "properties": {
+          "max_failure_rate_increase": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "default": "0.02",
+            "description": "Rolled back when the candidate's failure rate is higher by more than this and the 95% interval of the difference is above zero",
+            "title": "Max Failure Rate Increase"
+          },
+          "max_latency_p95_ratio": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "1.5",
+            "description": "Rolled back when clearly more than 5% of the candidate's requests take longer than this many times the baseline's p95. Null: not judged",
+            "title": "Max Latency P95 Ratio"
+          },
+          "max_mean_cost_ratio": {
+            "anyOf": [
+              {
+                "maximum": 1000.0,
+                "minimum": 1.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "2",
+            "description": "Rolled back when the candidate's mean cost per request exceeds this many times the baseline's. Null: not judged",
+            "title": "Max Mean Cost Ratio"
+          },
+          "min_samples": {
+            "default": 50,
+            "description": "Finished requests each arm needs before latency and cost are judged, and before the canary may be promoted",
+            "maximum": 10000.0,
+            "minimum": 10.0,
+            "title": "Min Samples",
+            "type": "integer"
+          }
+        },
+        "title": "Guardrails",
+        "type": "object"
+      },
+      "Guardrails-Output": {
+        "additionalProperties": false,
+        "description": "When a canary is rolled back. Every limit compares the candidate with the baseline.",
+        "properties": {
+          "max_failure_rate_increase": {
+            "default": "0.02",
+            "description": "Rolled back when the candidate's failure rate is higher by more than this and the 95% interval of the difference is above zero",
+            "title": "Max Failure Rate Increase",
+            "type": "string"
+          },
+          "max_latency_p95_ratio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "1.5",
+            "description": "Rolled back when clearly more than 5% of the candidate's requests take longer than this many times the baseline's p95. Null: not judged",
+            "title": "Max Latency P95 Ratio"
+          },
+          "max_mean_cost_ratio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "2",
+            "description": "Rolled back when the candidate's mean cost per request exceeds this many times the baseline's. Null: not judged",
+            "title": "Max Mean Cost Ratio"
+          },
+          "min_samples": {
+            "default": 50,
+            "description": "Finished requests each arm needs before latency and cost are judged, and before the canary may be promoted",
+            "maximum": 10000.0,
+            "minimum": 10.0,
+            "title": "Min Samples",
+            "type": "integer"
+          }
+        },
+        "title": "Guardrails",
+        "type": "object"
+      },
       "HealthHistory": {
         "properties": {
           "deployment_id": {
@@ -3492,7 +4174,8 @@
           "basis": {
             "enum": [
               "request_started_at",
-              "shadow_decision_created_at"
+              "shadow_decision_created_at",
+              "live_shadow_created_at"
             ],
             "title": "Basis",
             "type": "string"
@@ -4152,6 +4835,521 @@
           "status"
         ],
         "title": "LiveResponse",
+        "type": "object"
+      },
+      "LiveShadowAnswers": {
+        "description": "Whether the two answers were the same text. Agreement, never quality.",
+        "properties": {
+          "agreement": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agreement"
+          },
+          "agreement_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RateInterval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compared": {
+            "description": "Non-streaming pairs that both succeeded",
+            "title": "Compared",
+            "type": "integer"
+          },
+          "matched": {
+            "title": "Matched",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "compared",
+          "matched",
+          "agreement",
+          "agreement_interval"
+        ],
+        "title": "LiveShadowAnswers",
+        "type": "object"
+      },
+      "LiveShadowApproval": {
+        "properties": {
+          "approved_at": {
+            "format": "date-time",
+            "title": "Approved At",
+            "type": "string"
+          },
+          "approved_by": {
+            "title": "Approved By",
+            "type": "string"
+          },
+          "daily_limit_usd": {
+            "title": "Daily Limit Usd",
+            "type": "string"
+          },
+          "expired": {
+            "title": "Expired",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/PolicyRef"
+          },
+          "sample_percent": {
+            "title": "Sample Percent",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "policy",
+          "sample_percent",
+          "daily_limit_usd",
+          "approved_by",
+          "approved_at",
+          "expires_at",
+          "expired"
+        ],
+        "title": "LiveShadowApproval",
+        "type": "object"
+      },
+      "LiveShadowApprove": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm_billable": {
+            "default": false,
+            "description": "Must be true: each call is billed by the provider",
+            "title": "Confirm Billable",
+            "type": "boolean"
+          },
+          "confirm_content_sharing": {
+            "default": false,
+            "description": "Must be true: each call sends a copy of an application's request to the model the shadow policy chooses",
+            "title": "Confirm Content Sharing",
+            "type": "boolean"
+          },
+          "daily_limit_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "What these calls may cost per UTC day. A call is made only when its upper bound still fits. They also count against the project's budgets",
+            "title": "Daily Limit Usd"
+          },
+          "expires_in_days": {
+            "maximum": 30.0,
+            "minimum": 1.0,
+            "title": "Expires In Days",
+            "type": "integer"
+          },
+          "sample_percent": {
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Sample Percent",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sample_percent",
+          "daily_limit_usd",
+          "expires_in_days"
+        ],
+        "title": "LiveShadowApprove",
+        "type": "object"
+      },
+      "LiveShadowCost": {
+        "properties": {
+          "difference_usd": {
+            "title": "Difference Usd",
+            "type": "string"
+          },
+          "pairs": {
+            "title": "Pairs",
+            "type": "integer"
+          },
+          "served_usd": {
+            "title": "Served Usd",
+            "type": "string"
+          },
+          "shadow_usd": {
+            "title": "Shadow Usd",
+            "type": "string"
+          },
+          "spent_usd": {
+            "description": "What the shadow calls themselves cost",
+            "title": "Spent Usd",
+            "type": "string"
+          },
+          "uncertain_pairs": {
+            "title": "Uncertain Pairs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pairs",
+          "served_usd",
+          "shadow_usd",
+          "difference_usd",
+          "uncertain_pairs",
+          "spent_usd"
+        ],
+        "title": "LiveShadowCost",
+        "type": "object"
+      },
+      "LiveShadowFailures": {
+        "description": "Both routes of the same requests: which failed. Differences are shadow minus served.",
+        "properties": {
+          "only_served_failed": {
+            "title": "Only Served Failed",
+            "type": "integer"
+          },
+          "only_shadow_failed": {
+            "title": "Only Shadow Failed",
+            "type": "integer"
+          },
+          "p_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "McNemar's exact test on the pairs where only one route failed",
+            "title": "P Value"
+          },
+          "pairs": {
+            "title": "Pairs",
+            "type": "integer"
+          },
+          "rate_difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Difference"
+          },
+          "rate_difference_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RateInterval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "served_failed": {
+            "title": "Served Failed",
+            "type": "integer"
+          },
+          "shadow_codes": {
+            "items": {
+              "$ref": "#/components/schemas/CodeCount"
+            },
+            "title": "Shadow Codes",
+            "type": "array"
+          },
+          "shadow_failed": {
+            "title": "Shadow Failed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pairs",
+          "served_failed",
+          "shadow_failed",
+          "only_served_failed",
+          "only_shadow_failed",
+          "rate_difference",
+          "rate_difference_interval",
+          "p_value",
+          "shadow_codes"
+        ],
+        "title": "LiveShadowFailures",
+        "type": "object"
+      },
+      "LiveShadowLatency": {
+        "description": "From dispatch to the response, or to a stream's first chunk, on both sides.",
+        "properties": {
+          "median_difference_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RateInterval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null below six pairs"
+          },
+          "median_difference_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Difference Ms"
+          },
+          "pairs": {
+            "title": "Pairs",
+            "type": "integer"
+          },
+          "served_median_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Served Median Ms"
+          },
+          "shadow_median_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shadow Median Ms"
+          }
+        },
+        "required": [
+          "pairs",
+          "served_median_ms",
+          "shadow_median_ms",
+          "median_difference_ms",
+          "median_difference_interval"
+        ],
+        "title": "LiveShadowLatency",
+        "type": "object"
+      },
+      "LiveShadowReport": {
+        "description": "Measured on both sides: sampled requests whose shadow choice was also called.",
+        "properties": {
+          "answers": {
+            "$ref": "#/components/schemas/LiveShadowAnswers"
+          },
+          "called": {
+            "title": "Called",
+            "type": "integer"
+          },
+          "caveats": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Caveats",
+            "type": "array"
+          },
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LiveShadowCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null without `spend.read`"
+          },
+          "failures": {
+            "$ref": "#/components/schemas/LiveShadowFailures"
+          },
+          "latency": {
+            "$ref": "#/components/schemas/LiveShadowLatency"
+          },
+          "project": {
+            "$ref": "#/components/schemas/ProjectRef"
+          },
+          "provenance": {
+            "const": "measured",
+            "default": "measured",
+            "title": "Provenance",
+            "type": "string"
+          },
+          "routes": {
+            "items": {
+              "$ref": "#/components/schemas/LiveShadowRoute"
+            },
+            "title": "Routes",
+            "type": "array"
+          },
+          "sample_limit": {
+            "title": "Sample Limit",
+            "type": "integer"
+          },
+          "sampled": {
+            "description": "Sampled requests whose routes differed",
+            "title": "Sampled",
+            "type": "integer"
+          },
+          "shadow_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolicyRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skipped": {
+            "description": "Why no call was made",
+            "items": {
+              "$ref": "#/components/schemas/CodeCount"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "window": {
+            "$ref": "#/components/schemas/InsightsWindow"
+          }
+        },
+        "required": [
+          "window",
+          "project",
+          "shadow_policy",
+          "confidence",
+          "sample_limit",
+          "truncated",
+          "sampled",
+          "called",
+          "skipped",
+          "failures",
+          "latency",
+          "cost",
+          "answers",
+          "routes",
+          "caveats"
+        ],
+        "title": "LiveShadowReport",
+        "type": "object"
+      },
+      "LiveShadowRoute": {
+        "properties": {
+          "pairs": {
+            "title": "Pairs",
+            "type": "integer"
+          },
+          "served_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Served Alias"
+          },
+          "shadow_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shadow Alias"
+          },
+          "shadow_failed": {
+            "title": "Shadow Failed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "served_alias",
+          "shadow_alias",
+          "pairs",
+          "shadow_failed"
+        ],
+        "title": "LiveShadowRoute",
+        "type": "object"
+      },
+      "LiveShadowState": {
+        "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LiveShadowApproval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "calls_today": {
+            "title": "Calls Today",
+            "type": "integer"
+          },
+          "shadow_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolicyRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The version an approval would be for"
+          },
+          "spent_today_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spent Today Usd"
+          }
+        },
+        "required": [
+          "shadow_policy",
+          "approval",
+          "calls_today",
+          "spent_today_usd"
+        ],
+        "title": "LiveShadowState",
         "type": "object"
       },
       "LoginRequest": {
@@ -5946,6 +7144,25 @@
         "title": "RateCardRef",
         "type": "object"
       },
+      "RateInterval": {
+        "description": "A 95% interval, in the unit of the number it belongs to.",
+        "properties": {
+          "lower": {
+            "title": "Lower",
+            "type": "number"
+          },
+          "upper": {
+            "title": "Upper",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lower",
+          "upper"
+        ],
+        "title": "RateInterval",
+        "type": "object"
+      },
       "ReadyResponse": {
         "properties": {
           "checks": {
@@ -6129,6 +7346,17 @@
             "title": "Attempts Sent",
             "type": "integer"
           },
+          "canary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CanaryRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null outside a canary"
+          },
           "cost_uncertain": {
             "title": "Cost Uncertain",
             "type": "boolean"
@@ -6197,10 +7425,11 @@
             ]
           },
           "origin": {
-            "description": "api: an application's call; lab: a call Tenax Lab made (live benchmark, evaluation run or playground)",
+            "description": "api: an application's call; lab: a call Tenax Lab made (live benchmark, evaluation run or playground); shadow: an approved live shadow call",
             "enum": [
               "api",
-              "lab"
+              "lab",
+              "shadow"
             ],
             "title": "Origin",
             "type": "string"
@@ -6310,6 +7539,7 @@
           "requested_model",
           "streamed",
           "origin",
+          "canary",
           "status",
           "error_code",
           "served_alias",
@@ -7820,7 +9050,7 @@
   "info": {
     "description": "Tenax management plane. Sign in with `POST /api/v1/auth/login`; changes made with the session cookie must send the CSRF token in `x-csrf-token`. A resource of another organization is reported as not found.",
     "title": "Tenax Control API",
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -11121,7 +12351,8 @@
                 {
                   "enum": [
                     "api",
-                    "lab"
+                    "lab",
+                    "shadow"
                   ],
                   "type": "string"
                 },
@@ -12068,6 +13299,388 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/canaries/{canary_id}": {
+      "get": {
+        "operationId": "get_canary_api_v1_projects__project_id__canaries__canary_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "canary_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Canary Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanaryDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "One canary and how its two arms compare",
+        "tags": [
+          "canaries"
+        ]
+      },
+      "patch": {
+        "description": "Starts a new stage: the arms are compared from now on only, because the mix of traffic before and after a change of share may differ.",
+        "operationId": "change_canary_api_v1_projects__project_id__canaries__canary_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "canary_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Canary Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CanaryPercent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanaryDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not possible now"
+          }
+        },
+        "summary": "Change the candidate's share",
+        "tags": [
+          "canaries"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/canaries/{canary_id}/promote": {
+      "post": {
+        "description": "Refused (409) when a guardrail is breached, and when either arm has fewer finished requests than `min_samples` unless `accept_insufficient_evidence` is true.",
+        "operationId": "promote_canary_api_v1_projects__project_id__canaries__canary_id__promote_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "canary_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Canary Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CanaryPromote"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanaryDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not possible now"
+          }
+        },
+        "summary": "Make the candidate the active version",
+        "tags": [
+          "canaries"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/canaries/{canary_id}/stop": {
+      "post": {
+        "operationId": "stop_canary_api_v1_projects__project_id__canaries__canary_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "canary_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Canary Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanaryDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not possible now"
+          }
+        },
+        "summary": "End the canary and serve everything with the active version",
+        "tags": [
+          "canaries"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/default-policy": {
       "put": {
         "description": "The policy must have an active version.",
@@ -12351,6 +13964,137 @@
         "summary": "Create an evaluation set",
         "tags": [
           "evaluations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/insights/live-shadow": {
+      "get": {
+        "description": "The window places a pair by when its shadow call ended. Cost is null without\n`spend.read`.",
+        "operationId": "get_live_shadow_report_api_v1_projects__project_id__insights_live_shadow_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "End of the window, exclusive (UTC). Default: now.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "End of the window, exclusive (UTC). Default: now.",
+              "title": "Until"
+            }
+          },
+          {
+            "description": "A shadow policy version. Default: the project's current one.",
+            "in": "query",
+            "name": "shadow_version_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A shadow policy version. Default: the project's current one.",
+              "title": "Shadow Version Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveShadowReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "Served and shadow routes of the same requests, both measured",
+        "tags": [
+          "insights"
         ]
       }
     },
@@ -13354,6 +15098,242 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/live-shadow": {
+      "delete": {
+        "operationId": "end_live_shadow_api_v1_projects__project_id__live_shadow_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveShadowState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "End the approval: the shadow policy is only observed again",
+        "tags": [
+          "live shadow"
+        ]
+      },
+      "get": {
+        "operationId": "get_live_shadow_api_v1_projects__project_id__live_shadow_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveShadowState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "Whether the shadow policy's choices are also called, and today's use",
+        "tags": [
+          "live shadow"
+        ]
+      },
+      "put": {
+        "description": "For a sample of routed requests whose routes differ, the gateway also calls what the shadow policy chose, after the served answer is ready. The served answer never changes. Only deployments the served policy itself would accept, on hosts the operator listed in `LIVE_SHADOW_ALLOWED_HOSTS`, are called. Replaces an earlier approval; ends when the shadow policy changes.",
+        "operationId": "approve_live_shadow_api_v1_projects__project_id__live_shadow_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveShadowApprove"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveShadowState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project has no shadow policy"
+          }
+        },
+        "summary": "Approve extra calls for the current shadow version",
+        "tags": [
+          "live shadow"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/policies": {
       "get": {
         "operationId": "list_policies_api_v1_projects__project_id__policies_get",
@@ -13682,6 +15662,216 @@
         "summary": "One policy and its versions",
         "tags": [
           "policies"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/policies/{name}/canaries": {
+      "get": {
+        "operationId": "list_canaries_api_v1_projects__project_id__policies__name__canaries_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "description": "Page size",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Items to skip",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Items to skip",
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanaryList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "The policy's canaries, newest first",
+        "tags": [
+          "canaries"
+        ]
+      },
+      "post": {
+        "description": "The candidate is a published version of the same policy whose hard constraints are at least as strict as the active version's. Requests are assigned by hash; one that names a deployment is never part of a canary. The candidate is served from the first guardrail check on, and only while the checks keep running.",
+        "operationId": "start_canary_api_v1_projects__project_id__policies__name__canaries_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CanaryCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanaryDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not possible now"
+          }
+        },
+        "summary": "Serve a share of the policy's requests under another version",
+        "tags": [
+          "canaries"
         ]
       }
     },

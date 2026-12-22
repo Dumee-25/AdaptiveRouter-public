@@ -74,6 +74,8 @@ AUDITED: dict[tuple[str, str], frozenset[str] | str] = {
     ("PUT", "/api/v1/projects/{project_id}/default-policy"): frozenset({"policy.default_set"}),
     ("PUT", "/api/v1/projects/{project_id}/shadow-policy"): frozenset({"policy.shadow_set"}),
     ("DELETE", "/api/v1/projects/{project_id}/shadow-policy"): frozenset({"policy.shadow_cleared"}),
+    ("PUT", "/api/v1/projects/{project_id}/live-shadow"): frozenset({"live_shadow.approved"}),
+    ("DELETE", "/api/v1/projects/{project_id}/live-shadow"): frozenset({"live_shadow.ended"}),
     ("POST", "/api/v1/projects/{project_id}/policies/{name}/canaries"): frozenset(
         {"canary.started"}
     ),
@@ -279,6 +281,15 @@ def test_each_change_writes_its_event_in_its_own_organization(
         f"{project_t}/shadow-policy",
         lambda: owner.put(f"{base}/shadow-policy", {"policy": "cheap-first", "version": 2}),
     )
+    approval = {
+        "sample_percent": 10,
+        "daily_limit_usd": "1",
+        "expires_in_days": 7,
+        "confirm_billable": True,
+        "confirm_content_sharing": True,
+    }
+    call("PUT", f"{project_t}/live-shadow", lambda: owner.put(f"{base}/live-shadow", approval))
+    call("DELETE", f"{project_t}/live-shadow", lambda: owner.delete(f"{base}/live-shadow"))
     call("DELETE", f"{project_t}/shadow-policy", lambda: owner.delete(f"{base}/shadow-policy"))
 
     # Canaries: version 1 is active, and version 2 is stopped once and then promoted.

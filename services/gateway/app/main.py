@@ -32,12 +32,13 @@ from app.request_id import RequestIdMiddleware
 from app.request_validation.body_limit import BodySizeLimitMiddleware
 from app.routing.accounts import AccountStore, NoAccounts, SqlAccountStore
 from app.routing.catalog_store import CatalogRules
+from app.routing.live_shadow import LiveShadow, LiveShadowStore, SqlLiveShadowStore
 from app.routing.recorder import DecisionRecorder, DecisionWriter, SqlDecisionWriter
 from app.routing.service import RoutingService
 from app.routing.store import RoutingStore, SqlRoutingStore
 from app.settings import Settings
 
-API_VERSION = "0.7.0"
+API_VERSION = "0.8.0"
 
 logger = logging.getLogger("tenax.gateway")
 
@@ -118,13 +119,14 @@ def create_app(
     upstream_transport: httpx2.AsyncBaseTransport | None = None,
     redis_client: Redis | None = None,
     ledger: Ledger | None = None,
+    live_shadow_store: LiveShadowStore | None = None,
 ) -> FastAPI:
     """Build the application.
 
     ``key_store``, ``routing_store``, ``decision_writer``, ``account_store``,
-    ``opener``, ``upstream_transport``, ``redis_client`` and ``ledger`` replace the
-    database, the credential keys, the network and Redis. They exist so tests can
-    supply their own.
+    ``opener``, ``upstream_transport``, ``redis_client``, ``ledger`` and
+    ``live_shadow_store`` replace the database, the credential keys, the network and
+    Redis. They exist so tests can supply their own.
     """
     resolved = settings or Settings()
     gateway_metrics = GatewayMetrics()
@@ -145,7 +147,8 @@ def create_app(
         )
 
         engine: AsyncEngine | None = None
-        if key_store is None or routing_store is None or decision_writer is None or ledger is None:
+        given = (key_store, routing_store, decision_writer, ledger, live_shadow_store)
+        if any(replacement is None for replacement in given):
             if not resolved.database_url:
                 raise RuntimeError(
                     "DATABASE_URL is required: keys and routing policies are looked up in it."
@@ -245,6 +248,19 @@ def create_app(
             stream_max_seconds=resolved.stream_max_seconds,
             state_timeout_seconds=resolved.routing_state_timeout_seconds,
         )
+        live_shadow = LiveShadow(
+            store=live_shadow_store or SqlLiveShadowStore(_required(engine)),
+            services=app.state.attempt_services,
+            ledger=metering,
+            providers=app.state.providers,
+            allowed_hosts=parse_allowed_hosts(resolved.live_shadow_allowed_hosts)
+            & rules.allowed_hosts,
+            stream_max_seconds=resolved.stream_max_seconds,
+            state_timeout_seconds=resolved.routing_state_timeout_seconds,
+            metrics=gateway_metrics,
+        )
+        live_shadow.start()
+        app.state.live_shadow = live_shadow
         reconciler = asyncio.create_task(
             _reconcile(metering, interval_seconds=resolved.reconcile_interval_seconds)
         )
@@ -254,6 +270,7 @@ def create_app(
             reconciler.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await reconciler
+            await live_shadow.aclose()
             await client.aclose()
             # Queued decisions are written before the connections they use go away.
             await recorder.aclose()

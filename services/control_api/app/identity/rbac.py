@@ -58,6 +58,9 @@ class Permission(StrEnum):
     LAB_RUN = "lab.run"
     LAB_RUN_LIVE = "lab.run_live"
     EVALUATIONS_MANAGE = "evaluations.manage"
+    # Phase 8: approving extra, billed calls that send copies of application requests to
+    # the model a shadow policy chooses (ADR 0047).
+    SHADOW_RUN_LIVE = "shadow.run_live"
 
 
 _P = Permission
@@ -70,7 +73,8 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
     # Reads, creates scoped keys and tries policies; cannot change providers,
     # publish policies, revoke keys, or change budgets and limits ("cannot loosen
     # security policy"). In Lab: simulations, replays and the playground, but not
-    # billable benchmarks or the evaluation results that quality gates act on.
+    # billable benchmarks or the evaluation results that quality gates act on; nor may
+    # they approve live shadow calls.
     Role.ENGINEER: frozenset(
         {
             _P.ORG_READ,

@@ -49,6 +49,9 @@ TABLES = {
     "benchmark_results",
     "auth_throttles",
     "policy_canaries",
+    "live_shadow_configs",
+    "live_shadow_days",
+    "live_shadow_results",
 }
 
 
@@ -72,7 +75,7 @@ def migrated_engine(sqlite_url: str) -> Engine:
 def test_there_is_exactly_one_head() -> None:
     script = ScriptDirectory.from_config(alembic_config())
 
-    assert script.get_heads() == ["0011"]
+    assert script.get_heads() == ["0012"]
 
 
 def test_upgrade_renders_offline_without_a_database() -> None:

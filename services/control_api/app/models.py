@@ -835,6 +835,99 @@ def _project_fk(table: str) -> sa.ForeignKeyConstraint:
     )
 
 
+class LiveShadowConfig(Base):
+    """Permission to call a shadow policy's choice for a sample of requests (ADR 0047).
+
+    For exactly one shadow version, up to a daily spend, until a date. ``id`` changes
+    with every approval, so samples of two approvals are drawn independently.
+    """
+
+    __tablename__ = "live_shadow_configs"
+    __table_args__ = (
+        _project_fk("live_shadow_configs"),
+        sa.ForeignKeyConstraint(
+            ["policy_version_id"],
+            ["routing_policy_versions.id"],
+            name="fk_live_shadow_configs_policy_version_id_policy_versions",
+        ),
+        sa.CheckConstraint("sample_percent BETWEEN 1 AND 50", name="sample_valid"),
+        sa.CheckConstraint("daily_limit_usd > 0", name="limit_valid"),
+    )
+
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True)
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    policy_version_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    sample_percent: Mapped[int] = mapped_column(sa.Integer)
+    daily_limit_usd: Mapped[Decimal] = mapped_column(Money)
+    expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+    approved_by: Mapped[str] = mapped_column(sa.String(200))
+    approved_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+
+
+class LiveShadowDay(Base):
+    """What a project's live shadow calls cost on one UTC day. Written by the gateway."""
+
+    __tablename__ = "live_shadow_days"
+    __table_args__ = (_project_fk("live_shadow_days"),)
+
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True)
+    day: Mapped[date] = mapped_column(sa.Date, primary_key=True)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    # Settled cost, plus the upper bound of calls in progress (or lost in a crash).
+    spent_usd: Mapped[Decimal] = mapped_column(Money)
+    calls: Mapped[int] = mapped_column(sa.Integer)
+    updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+
+
+class LiveShadowResult(Base):
+    """One sampled request whose two routes differ: how both fared, never what they said."""
+
+    __tablename__ = "live_shadow_results"
+    __table_args__ = (
+        _project_fk("live_shadow_results"),
+        sa.ForeignKeyConstraint(
+            ["policy_version_id"],
+            ["routing_policy_versions.id"],
+            name="fk_live_shadow_results_policy_version_id_policy_versions",
+        ),
+        sa.CheckConstraint("outcome IN ('succeeded', 'failed', 'skipped')", name="outcome_valid"),
+        sa.Index("ix_live_shadow_results_project_id_created_at", "project_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    config_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    policy_version_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid)
+    # The served request, and the shadow call's own ledger row (null when none was opened).
+    # Neither is a foreign key: retention deletes requests in batches of their own.
+    request_id: Mapped[str] = mapped_column(sa.String(64))
+    shadow_request_id: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    task_class: Mapped[str] = mapped_column(sa.String(32))
+    streamed: Mapped[bool] = mapped_column(sa.Boolean)
+    outcome: Mapped[str] = mapped_column(sa.String(20))
+    # Why it was skipped, or the error code of a failed call.
+    reason: Mapped[str | None] = mapped_column(sa.String(40), nullable=True)
+    served_alias: Mapped[str | None] = mapped_column(sa.String(63), nullable=True)
+    served_deployment_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    served_succeeded: Mapped[bool] = mapped_column(sa.Boolean)
+    # From dispatch to the response, or to a stream's first chunk, on both sides.
+    served_latency_ms: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    served_cost_usd: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    # Uncertain: an upper bound, because usage was not reported.
+    served_cost_uncertain: Mapped[bool] = mapped_column(sa.Boolean)
+    shadow_alias: Mapped[str | None] = mapped_column(sa.String(63), nullable=True)
+    shadow_deployment_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
+    shadow_latency_ms: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    shadow_cost_usd: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    shadow_cost_uncertain: Mapped[bool] = mapped_column(sa.Boolean)
+    # Whether the two answers were the same text. Null when they were not compared.
+    # Agreement is not quality: both may be wrong, and different answers may both be right.
+    answers_match: Mapped[bool | None] = mapped_column(sa.Boolean, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True))
+
+
 class InferenceRequest(Base):
     """One governed request, written by the gateway before its first upstream call.
 
@@ -856,7 +949,7 @@ class InferenceRequest(Base):
             "'cancelled')",
             name="status_valid",
         ),
-        sa.CheckConstraint("origin IN ('api', 'lab')", name="origin_valid"),
+        sa.CheckConstraint("origin IN ('api', 'lab', 'shadow')", name="origin_valid"),
         sa.CheckConstraint("canary_arm IN ('baseline', 'candidate')", name="canary_arm_valid"),
         sa.CheckConstraint("(canary_id IS NULL) = (canary_arm IS NULL)", name="canary_whole"),
         sa.ForeignKeyConstraint(
@@ -888,7 +981,8 @@ class InferenceRequest(Base):
     requested_model: Mapped[str] = mapped_column(sa.String(100))
     task_class: Mapped[str] = mapped_column(sa.String(32))
     streamed: Mapped[bool] = mapped_column(sa.Boolean)
-    # "api": an application's request; "lab": a call Tenax Lab made (no key, no decision).
+    # "api": an application's request; "lab": a call Tenax Lab made; "shadow": an approved
+    # live shadow call (ADR 0047). Only the first has a key and a routing decision.
     origin: Mapped[str] = mapped_column(sa.String(10), server_default="api")
     # The canary this request was part of, and the arm that served it (ADR 0046).
     canary_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)

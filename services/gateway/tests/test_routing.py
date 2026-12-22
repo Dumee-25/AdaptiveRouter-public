@@ -27,6 +27,7 @@ from tests.conftest import (
     FakeRoutingStore,
     GatewayFactory,
     RecordingLedger,
+    RecordingLiveShadowStore,
     RecordingWriter,
     UpstreamLog,
     candidate_for,
@@ -293,6 +294,7 @@ def test_a_stuck_database_neither_delays_nor_fails_responses(
         upstream_transport=httpx2.MockTransport(upstream_ok),
         redis_client=fake_redis(redis_server),
         ledger=ledger,
+        live_shadow_store=RecordingLiveShadowStore(),
     )
     with TestClient(app) as client:
         statuses = [post(client).status_code for _ in range(6)]

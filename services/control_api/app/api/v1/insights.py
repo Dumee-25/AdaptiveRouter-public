@@ -18,10 +18,11 @@ from app.api.v1.common import DEFAULT_LIMIT, Limit, Offset
 from app.errors import COMMON_ERRORS
 from app.identity.deps import Auth, Db, Now, authorize_project
 from app.identity.rbac import Permission
-from app.insights import aggregates, observe
+from app.insights import aggregates, live_shadow, observe
 from app.insights.common import Scope, Window, authorize_scope
 from app.insights.schemas import (
     LatencyReport,
+    LiveShadowReport,
     ObserveModeReport,
     OverviewOut,
     UsageGrouping,
@@ -130,3 +131,29 @@ def get_observe_mode(
     project, role = authorize_project(db, auth, project_id, Permission.INSIGHTS_READ)
     scope = Scope(org_id=project.org_id, project_id=project.id, role=role)
     return observe.observe_mode(db, scope, Window.parse(since, until, now), project)
+
+
+@router.get(
+    "/projects/{project_id}/insights/live-shadow",
+    response_model=LiveShadowReport,
+    summary="Served and shadow routes of the same requests, both measured",
+    responses=COMMON_ERRORS,
+)
+def get_live_shadow_report(
+    project_id: UUID,
+    auth: Auth,
+    db: Db,
+    now: Now,
+    since: Since = None,
+    until: Until = None,
+    shadow_version_id: Annotated[
+        UUID | None,
+        Query(description="A shadow policy version. Default: the project's current one."),
+    ] = None,
+) -> LiveShadowReport:
+    """The window places a pair by when its shadow call ended. Cost is null without
+    `spend.read`."""
+    project, role = authorize_project(db, auth, project_id, Permission.INSIGHTS_READ)
+    scope = Scope(org_id=project.org_id, project_id=project.id, role=role)
+    window = Window.parse(since, until, now)
+    return live_shadow.report(db, scope, window, project, shadow_version_id)

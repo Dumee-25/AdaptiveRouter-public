@@ -10,7 +10,8 @@ budget reservations are not best effort: they are written on the request path
 (``app/metering/ledger.py``), and a request that cannot be recorded is not served.
 When the project names a shadow policy, what it would have chosen is computed and
 recorded off the response path, without any upstream call (observe mode, SPEC.md
-section 7.10).
+section 7.10); where an approval covers it, a sampled request is also sent to that
+choice once the served answer is ready (live shadow, ADR 0047).
 """
 
 import asyncio
@@ -30,7 +31,7 @@ from app.auth.dependency import AuthContext, authenticate
 from app.coordination.admission import KeyHold, admit_key
 from app.coordination.state import Coordinator
 from app.errors import ErrorCode, ErrorResponse, GatewayError
-from app.execution import attempts, stream
+from app.execution import attempts, collect, stream
 from app.metering.ledger import Ledger, RequestEnd, RequestStart, RequestStatus
 from app.metrics import (
     GatewayMetrics,
@@ -54,6 +55,7 @@ from app.request_validation.aliases import (
     parse_model,
 )
 from app.routing.decision_record import ServedDecision
+from app.routing.live_shadow import LiveShadow, LiveShadowItem, ServedRoute, is_sampled
 from app.routing.recorder import (
     DecisionRecorder,
     OutputObservation,
@@ -554,6 +556,40 @@ async def _serve(
         overhead -= totals.upstream_first_byte_seconds
         metrics.overhead_seconds.labels(stream=str(chat.stream).lower()).observe(max(0.0, overhead))
 
+    sampled = named is None and is_sampled(snapshot, request_id)
+
+    def try_shadow(totals: attempts.Totals, *, succeeded: bool, answer: str | None = None) -> None:
+        """Queue a sampled request for its live shadow call. Never waits, never fails."""
+        shadow, approval = snapshot.shadow, snapshot.live_shadow
+        if not sampled or shadow is None or approval is None or totals.dispatched == 0:
+            return
+        route = totals.served
+        first_byte = totals.upstream_first_byte_seconds
+        live_shadow: LiveShadow = request.app.state.live_shadow
+        live_shadow.submit(
+            LiveShadowItem(
+                request_id=request_id,
+                org_id=auth.org_id,
+                project_id=auth.project_id,
+                approval=approval,
+                snapshot=snapshot,
+                served_policy=served_policy,
+                shadow_policy=shadow,
+                features=features,
+                chat=chat,
+                served=ServedRoute(
+                    alias=route.alias if route else decision.selected,
+                    deployment_id=route.deployment.deployment_id if route else selected_id,
+                    succeeded=succeeded,
+                    latency_ms=None if first_byte is None else int(first_byte * 1000),
+                    cost_usd=totals.cost_usd,
+                    cost_uncertain=totals.cost_uncertain,
+                    answer=answer,
+                ),
+                queued_at=time.monotonic(),
+            )
+        )
+
     if decision.selected is None:
         error = explain_ineligible(
             decision,
@@ -618,6 +654,8 @@ async def _serve(
             outcome=error.code.value.lower(),
             attempt_count=totals.dispatched if totals is not None else 0,
         )
+        if totals is not None:
+            try_shadow(totals, succeeded=False)
         raise
     except BaseException:
         # The client went away (or the server is stopping) before a response began.
@@ -662,6 +700,8 @@ async def _serve(
             usage=result.usage.source.value,
         )
         observe_overhead(totals)
+        if sampled:
+            try_shadow(totals, succeeded=True, answer=collect.message_text(result.payload))
         return JSONResponse(
             result.payload,
             headers=_route_headers(
@@ -722,6 +762,8 @@ async def _serve(
             chunks=outcome.chunks,
             usage=usage.value,
         )
+        if not outcome.client_disconnected:
+            try_shadow(totals, succeeded=outcome.completed)
 
     finisher = stream.Finish(finish)
     body_iterator = stream.relay(

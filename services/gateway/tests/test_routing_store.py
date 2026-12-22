@@ -22,6 +22,7 @@ from app.routing.tables import (
     capability_profiles,
     deployments,
     evaluation_sets,
+    live_shadow_configs,
     model_aliases,
     output_token_stats,
     policy_canaries,
@@ -1234,6 +1235,64 @@ async def test_a_canary_costs_no_extra_round_trip(
     await add_canary(engine, one, two)
 
     assert await round_trips() == without
+
+
+# --- live shadow approvals ---------------------------------------------------------------------
+
+
+async def approve(
+    engine: AsyncEngine, version_id: uuid.UUID, *, hours: float = 1, project_id: uuid.UUID = PROJECT
+) -> uuid.UUID:
+    config_id = uuid.uuid4()
+    async with engine.begin() as c:
+        await c.execute(
+            sa.insert(live_shadow_configs).values(
+                project_id=project_id,
+                id=config_id,
+                policy_version_id=version_id,
+                sample_percent=20,
+                daily_limit_usd=Decimal("2.50"),
+                expires_at=datetime.now(UTC) + timedelta(hours=hours),
+            )
+        )
+    return config_id
+
+
+async def test_an_approval_comes_with_the_shadow_version_it_names(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    await seed.policy("main", default=True)
+    (version,) = await seed.policy("shadow", active=None)
+    await seed.shadow(version)
+    config_id = await approve(engine, version)
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.live_shadow is not None
+    assert snapshot.live_shadow.config_id == config_id
+    assert snapshot.live_shadow.sample_percent == 20
+    assert snapshot.live_shadow.daily_limit_usd == Decimal("2.5")
+
+
+@pytest.mark.parametrize("case", ["another version", "expired", "another project", "none"])
+async def test_a_shadow_version_nobody_approved_is_observed_only(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine, case: str
+) -> None:
+    await seed.policy("main", default=True)
+    one, two = await seed.policy("shadow", versions=2, active=None)
+    await seed.shadow(two)
+    if case == "another version":
+        await approve(engine, one)
+    elif case == "expired":
+        await approve(engine, two, hours=-1)
+    elif case == "another project":
+        await approve(engine, two, project_id=OTHER_PROJECT)
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.shadow is not None
+    assert snapshot.shadow.ref.version_id == two
+    assert snapshot.live_shadow is None
 
 
 # --- readiness ------------------------------------------------------------------------------------

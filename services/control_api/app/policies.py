@@ -35,6 +35,7 @@ from app.connect import primary_deployments, project_catalog_facts
 from app.models import (
     AuditEvent,
     EvaluationSet,
+    LiveShadowConfig,
     PolicyCanary,
     Project,
     QualityGateResult,
@@ -44,6 +45,8 @@ from app.models import (
 
 # Why a canary ended when somebody moved the policy's pointer underneath it.
 CANARY_POLICY_MOVED = "POLICY_MOVED"
+# The audit event of a live shadow approval that is over.
+LIVE_SHADOW_ENDED = "live_shadow.ended"
 
 
 class PolicyError(Exception):
@@ -294,6 +297,29 @@ def set_default_policy(
     return policy
 
 
+def find_live_shadow(session: Session, project: Project) -> LiveShadowConfig | None:
+    """The project's live shadow approval, expired or not (ADR 0047)."""
+    return session.scalar(select(LiveShadowConfig).where(LiveShadowConfig.project_id == project.id))
+
+
+def _end_live_shadow_of_moved_policy(session: Session, *, project: Project, actor: str) -> None:
+    """An approval is for one shadow version: moving the pointer ends it, so moving it
+    back does not quietly start billed calls again."""
+    config = find_live_shadow(session, project)
+    if config is None or config.policy_version_id == project.shadow_policy_version_id:
+        return
+    _audit(
+        session,
+        project=project,
+        actor=actor,
+        event=LIVE_SHADOW_ENDED,
+        subject=f"project:{project.id}",
+        metadata={"config_id": str(config.id), "reason": "SHADOW_POLICY_MOVED"},
+    )
+    session.delete(config)
+    session.flush()
+
+
 def set_shadow_version(
     session: Session, *, project: Project, policy_name: str, version: int, actor: str
 ) -> RoutingPolicyVersion:
@@ -310,6 +336,7 @@ def set_shadow_version(
         subject=policy.name,
         metadata={"version": version, "version_id": str(target.id)},
     )
+    _end_live_shadow_of_moved_policy(session, project=project, actor=actor)
     return target
 
 
@@ -324,6 +351,7 @@ def clear_shadow(session: Session, *, project: Project, actor: str) -> None:
         subject="",
         metadata={},
     )
+    _end_live_shadow_of_moved_policy(session, project=project, actor=actor)
 
 
 # --- context for validation -----------------------------------------------------------

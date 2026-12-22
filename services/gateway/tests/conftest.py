@@ -17,7 +17,7 @@ from collections.abc import (
 )
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, NoReturn
 
@@ -57,6 +57,7 @@ from app.metering.ledger import (
 from app.providers.base import Capabilities, Deployment
 from app.routing.accounts import AccountRecord, AccountStore
 from app.routing.decision_record import ServedDecision
+from app.routing.live_shadow import LiveShadowItem, LiveShadowRecord
 from app.routing.recorder import (
     KeyUsage,
     OutputObservation,
@@ -64,6 +65,7 @@ from app.routing.recorder import (
 )
 from app.routing.snapshot import (
     LabState,
+    LiveShadowApproval,
     LoadedCanary,
     LoadedPolicy,
     OutputStatsRecord,
@@ -313,7 +315,9 @@ class FakeRoutingStore:
         output_stats: OutputStatsRecord | None = None,
         budget_remaining_usd: Decimal | None = None,
         canary: tuple[uuid.UUID, int, PolicyDocument] | None = None,
+        live_shadow: LiveShadowApproval | None = None,
     ) -> None:
+        self.live_shadow = live_shadow
         self.default = default
         # (id, percent, the candidate, which is version 2 of its policy)
         self.canary = canary
@@ -352,6 +356,7 @@ class FakeRoutingStore:
             canary=None
             if self.canary is None
             else LoadedCanary(self.canary[0], self.canary[1], loaded(self.canary[2], version=2)),
+            live_shadow=self.live_shadow,
         )
 
     async def lab_state(
@@ -498,6 +503,33 @@ class RecordingLedger:
         return next(iter(self.requests.values()))
 
 
+class RecordingLiveShadowStore:
+    """The live shadow day counter and results, in memory."""
+
+    def __init__(self) -> None:
+        self.spent = Decimal(0)
+        self.calls = 0
+        self.charges: list[Decimal] = []
+        self.records: list[LiveShadowRecord] = []
+
+    async def charge(self, item: LiveShadowItem, *, day: date, amount_usd: Decimal) -> bool:
+        if self.spent + amount_usd > item.approval.daily_limit_usd:
+            return False
+        self.spent += amount_usd
+        self.calls += 1
+        self.charges.append(amount_usd)
+        return True
+
+    async def settle(
+        self, item: LiveShadowItem, *, day: date, charged_usd: Decimal, cost_usd: Decimal | None
+    ) -> None:
+        self.spent += (cost_usd or Decimal(0)) - charged_usd
+        self.calls -= cost_usd is None
+
+    async def record(self, record: LiveShadowRecord) -> None:
+        self.records.append(record)
+
+
 def wait_until(condition: Callable[[], bool], *, seconds: float = 3.0) -> None:
     """Poll for something the recorder does off the request (sync tests)."""
     deadline = time.monotonic() + seconds
@@ -581,6 +613,11 @@ def ledger() -> RecordingLedger:
 
 
 @pytest.fixture
+def live_shadow_store() -> RecordingLiveShadowStore:
+    return RecordingLiveShadowStore()
+
+
+@pytest.fixture
 def redis_server() -> fakeredis.FakeServer:
     """Redis in memory, one per test. ``connected = False`` simulates an outage."""
     return fakeredis.FakeServer()
@@ -614,6 +651,7 @@ def gateway(
     writer: RecordingWriter,
     opener: CredentialOpener,
     ledger: RecordingLedger,
+    live_shadow_store: RecordingLiveShadowStore,
     redis_server: fakeredis.FakeServer,
 ) -> Iterator[GatewayFactory]:
     """Build a started gateway whose upstream is answered by ``handler``.
@@ -644,6 +682,7 @@ def gateway(
             upstream_transport=httpx2.MockTransport(handler),
             redis_client=fake_redis(redis_server),
             ledger=metering if metering is not None else ledger,
+            live_shadow_store=live_shadow_store,
         )
         client = TestClient(app, raise_server_exceptions=False)
         client.__enter__()
@@ -758,6 +797,7 @@ async def running_app(
     writer: RecordingWriter,
     opener: CredentialOpener,
     ledger: RecordingLedger,
+    live_shadow_store: RecordingLiveShadowStore,
     redis_server: fakeredis.FakeServer,
 ) -> AsyncIterator[Callable[..., FastAPI]]:
     """A factory for apps that are started (lifespan run) inside the test's event loop."""
@@ -781,6 +821,7 @@ async def running_app(
             upstream_transport=httpx2.MockTransport(handler),
             redis_client=fake_redis(redis_server),
             ledger=metering if metering is not None else ledger,
+            live_shadow_store=live_shadow_store,
         )
         context = app.router.lifespan_context(app)
         await context.__aenter__()

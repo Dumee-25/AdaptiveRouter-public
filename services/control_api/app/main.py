@@ -29,6 +29,7 @@ from app.api.v1 import (
     insights,
     keys,
     lab,
+    live_shadow,
     organizations,
     policies,
     projects,
@@ -45,7 +46,7 @@ from app.lab.gateway import HttpLabGateway, LabGateway, UnconfiguredLabGateway
 from app.request_id import RequestIdMiddleware
 from app.settings import Settings
 
-API_VERSION = "0.4.0"
+API_VERSION = "0.5.0"
 
 
 def _utc_now() -> datetime:
@@ -182,6 +183,7 @@ def create_app(
     app.include_router(budgets.router)
     app.include_router(audit_events.router)
     app.include_router(insights.router)
+    app.include_router(live_shadow.router)
     app.include_router(requests.router)
     app.include_router(lab.router)
     app.include_router(evaluations.router)
