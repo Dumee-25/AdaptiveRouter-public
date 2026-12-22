@@ -28,6 +28,10 @@ back against their rows, reproducibility and the simulated/replayed/live labels,
 evaluation run whose stored result changes what a quality-gated policy admits (seen
 through a routed request and its stored decision), refusals, and the console's Lab
 pages.
+
+Phase 8 adds adaptive quality optimisation (``smoke_adaptive.py``): canaries with their
+automatic rollback, approved live shadow calls, a held-out comparison recomputed from its
+rows, and calibration.
 Standard library only; run it through ``tasks.py smoke``.
 
 Checks use ``expect`` rather than ``assert`` so they still run under
@@ -49,6 +53,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from smoke_adaptive import Context as AdaptiveContext
+from smoke_adaptive import adaptive_checks
 from smoke_connect import Context as ConnectContext
 from smoke_connect import connect_checks
 from smoke_hardening import Context as HardeningContext
@@ -904,7 +910,7 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
     )
 
     # --- Phase 6: Tenax Lab ----------------------------------------------------------------
-    lab_checks(
+    staff = lab_checks(
         LabContext(
             web=web,
             control_api=control_api,
@@ -916,6 +922,22 @@ def run(*, bring_down: bool = False, local_llm: bool = False) -> bool:
             stored_anywhere=stored_anywhere,
         ),
         people,
+        results.check,
+    )
+    # --- Phase 8: adaptive quality optimisation ----------------------------------------------
+    adaptive_checks(
+        AdaptiveContext(
+            web=web,
+            control_api=control_api,
+            gateway=gateway,
+            dev_key=key,
+            expect=expect,
+            http=http,
+            sql=sql,
+            stored_anywhere=stored_anywhere,
+        ),
+        people,
+        staff.get("dana"),
         results.check,
     )
     results.check("the official OpenAI SDK works against the gateway", official_sdk)
