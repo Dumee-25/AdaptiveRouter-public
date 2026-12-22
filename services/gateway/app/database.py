@@ -8,8 +8,15 @@ a request for 12 s.
 ``CloseOnCancelConnection`` closes the connection instead, which is what psycopg itself
 does once those 10 s are up. The caller's timeout is then the most it waits. The pool
 discards the closed connection, and PostgreSQL ends the query and rolls back its
-transaction when it next finds the client gone. Nothing else about the connection
+transaction when it next finds the client gone. A write that is one statement of its own
+has no transaction left open to roll back: if it had reached the server, it may be
+committed once the server answers again (ADR 0045). Nothing else about the connection
 changes: a query that is not cancelled runs exactly as before.
+
+The connections also prepare the statements they repeat after the first run
+(``PREPARE_THRESHOLD``, ADR 0045). psycopg forgets every prepared statement of a
+connection on ``ROLLBACK``, so reads run without a transaction, the readiness probe's
+included.
 """
 
 import asyncio
@@ -24,6 +31,10 @@ from sqlalchemy.engine import make_url
 _INTERRUPTED = (asyncio.CancelledError, KeyboardInterrupt, SystemExit)
 # psycopg's own default for ``wait`` (``connection_async._WAIT_INTERVAL``).
 WAIT_INTERVAL = 0.1
+# How often a connection runs a statement before it prepares it on the server, which saves
+# parsing it again. psycopg waits for five; the gateway sends the same few statements for
+# as long as it runs, so the second time is soon enough.
+PREPARE_THRESHOLD = 1
 
 
 class CloseOnCancelConnection(psycopg.AsyncConnection[Any]):
@@ -48,7 +59,11 @@ class CloseOnCancelConnection(psycopg.AsyncConnection[Any]):
 
 def connect_args(url: str) -> dict[str, Any]:
     """What ``create_async_engine`` needs to make its connections with
-    ``CloseOnCancelConnection`` (psycopg only; other drivers are left as they are)."""
+    ``CloseOnCancelConnection`` and prepare the statements they repeat (psycopg only;
+    other drivers are left as they are)."""
     if make_url(url).get_driver_name() != "psycopg":
         return {}
-    return {"async_creator_fn": CloseOnCancelConnection.connect}
+    return {
+        "async_creator_fn": CloseOnCancelConnection.connect,
+        "prepare_threshold": PREPARE_THRESHOLD,
+    }

@@ -38,6 +38,8 @@ async def test_the_engine_is_built_from_the_settings() -> None:
         assert pool._max_overflow == 3  # type: ignore[attr-defined]
         assert pool._pre_ping is True
         assert pool._recycle == 600
+        # The last connection given back is lent first (ADR 0045).
+        assert pool._pool.use_lifo is True  # type: ignore[attr-defined]
     finally:
         await engine.dispose()
 

@@ -60,7 +60,6 @@ def _strings(value: object) -> tuple[str, ...]:
 
 class SqlKeyStore:
     def __init__(self, engine: AsyncEngine) -> None:
-        self._engine = engine
         # Reads run without a transaction: under READ COMMITTED each statement takes
         # its own snapshot either way, and this saves a BEGIN and a ROLLBACK round trip
         # per read. It shares the engine's pool.
@@ -89,7 +88,7 @@ class SqlKeyStore:
 
     async def ping(self) -> bool:
         try:
-            async with self._engine.connect() as connection:
+            async with self._reads.connect() as connection:
                 await connection.execute(sa.select(virtual_api_keys.c.id).limit(1))
         except sa.exc.SQLAlchemyError:
             return False

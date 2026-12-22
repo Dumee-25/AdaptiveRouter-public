@@ -106,5 +106,8 @@ def test_it_mirrors_psycopgs_own_wait() -> None:
 
 def test_the_gateway_engine_makes_its_connections_with_it() -> None:
     url = "postgresql+psycopg://user:placeholder@127.0.0.1:5432/tenax"
-    assert connect_args(url) == {"async_creator_fn": CloseOnCancelConnection.connect}
+    assert connect_args(url) == {
+        "async_creator_fn": CloseOnCancelConnection.connect,
+        "prepare_threshold": 1,
+    }
     assert connect_args("sqlite+aiosqlite:///:memory:") == {}

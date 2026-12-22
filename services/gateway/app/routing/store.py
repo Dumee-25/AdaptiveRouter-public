@@ -124,7 +124,6 @@ class SqlRoutingStore:
         catalog_cache_size: int = CATALOG_CACHE_SIZE,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._engine = engine
         # Reads run without a transaction: under READ COMMITTED each statement takes
         # its own snapshot either way, and this saves a BEGIN and a ROLLBACK round trip
         # per read. It shares the engine's pool.
@@ -141,7 +140,9 @@ class SqlRoutingStore:
 
     async def ping(self) -> bool:
         try:
-            async with self._engine.connect() as connection:
+            # Without a transaction: its ROLLBACK would make psycopg drop every statement
+            # it has prepared on the connection, and requests would prepare them again.
+            async with self._reads.connect() as connection:
                 for table in (
                     routing_policies,
                     routing_policy_versions,

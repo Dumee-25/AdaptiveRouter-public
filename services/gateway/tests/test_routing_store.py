@@ -1216,6 +1216,22 @@ async def test_ping_needs_the_routing_tables(tmp_path: Path) -> None:
         await bare.dispose()
 
 
+async def test_the_routing_store_reads_without_a_transaction(engine: AsyncEngine) -> None:
+    """A transaction's ROLLBACK costs a round trip, and psycopg then forgets the statements
+    it prepared on that connection (ADR 0045). The readiness probe runs every few seconds."""
+    levels: set[Any] = set()
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def record(connection: sa.Connection, *_: Any) -> None:
+        levels.add(connection.get_execution_options().get("isolation_level"))
+
+    store = SqlRoutingStore(engine, RULES)
+    assert await store.ping() is True
+    await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert levels == {"AUTOCOMMIT"}
+
+
 # --- Tenax Lab: the state with no policy ---------------------------------------------------
 
 
