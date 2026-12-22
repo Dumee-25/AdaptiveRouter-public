@@ -6,18 +6,23 @@ it is never recomputed from today's data.
 """
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
 from adaptive_router.feature_extraction import TokenEstimate
+from adaptive_router.statistics import CONFIDENCE_LEVEL, Interval
 
 # 2 (Phase 4): the CIRCUIT_OPEN and BUDGET_INSUFFICIENT reason codes, and the
 # `budget_remaining_usd` field.
 # 3 (Phase 6): the `request` block, the features the decision was made from (never
 # content), so Tenax Lab can replay a recorded decision exactly.
+# 4 (Phase 8): a candidate's `quality` says what it rests on (samples, 95% interval,
+# evaluation set and versions) and what was scored; the margin says whether the quality
+# intervals overlap; the QUALITY_LOWER_BOUND_BELOW_GATE reason code.
 # Earlier decisions are stored as they were.
-EXPLANATION_SCHEMA_VERSION = 3
+EXPLANATION_SCHEMA_VERSION = 4
 _SCORE_PLACES = 6
 
 
@@ -51,6 +56,9 @@ class Ineligible(StrEnum):
     # Schema version 2. The reservation upper bound is more than the project's hard
     # budget has left for the current period (SPEC.md section 14.2).
     BUDGET_INSUFFICIENT = "BUDGET_INSUFFICIENT"
+    # Schema version 4. The pass rate reaches the gate's bar but the lower end of its
+    # interval does not, and the gate asks for that (quality_basis: lower_bound).
+    QUALITY_LOWER_BOUND_BELOW_GATE = "QUALITY_LOWER_BOUND_BELOW_GATE"
 
 
 class SelectionReason(StrEnum):
@@ -70,6 +78,29 @@ class FlipUnavailable(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class QualityEstimate:
+    """A quality prior and what it rests on (SPEC.md section 7.8): never a bare number."""
+
+    pass_rate: float
+    samples: int
+    interval: Interval
+    evaluation_set: str
+    evaluation_set_version: int
+    capability_version: int
+    evaluated_at: datetime
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "samples": self.samples,
+            "interval": {"confidence": CONFIDENCE_LEVEL, **self.interval.to_dict()},
+            "evaluation_set": self.evaluation_set,
+            "evaluation_set_version": self.evaluation_set_version,
+            "capability_version": self.capability_version,
+            "evaluated_at": self.evaluated_at.isoformat(),
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class CandidateEvaluation:
     alias: str
     provider: str | None
@@ -82,8 +113,12 @@ class CandidateEvaluation:
     reservation_output_tokens: TokenEstimate | None = None
     predicted_latency_ms: int | None = None
     reliability: float | None = None
+    # The pass rate observed, where it came from and what it rests on...
     quality: float | None = None
     quality_source: str | None = None
+    quality_estimate: QualityEstimate | None = None
+    # ...and the figure a weighted policy scored: the pass rate, or its lower bound.
+    quality_scored: float | None = None
     price_source: str | None = None
     price_verified: bool | None = None
     utilities: dict[str, float] | None = None
@@ -115,6 +150,10 @@ class CandidateEvaluation:
                 "value": None if self.quality is None else round(self.quality, _SCORE_PLACES),
                 "source": self.quality_source,
             }
+            if self.quality_estimate is not None:
+                out["quality"].update(self.quality_estimate.to_dict())
+            if self.quality_scored is not None:
+                out["quality"]["scored"] = round(self.quality_scored, _SCORE_PLACES)
         if self.price_source is not None:
             out["price"] = {"source": self.price_source, "verified": self.price_verified}
         if self.utilities is not None:
@@ -153,6 +192,9 @@ class Margin:
     # For strategies that compare one value: {"metric": ..., "selected": ..., "runner_up": ...}
     compared: dict[str, Any] | None = None
     flip_conditions: tuple[FlipCondition, ...] = ()
+    # Weighted, with quality scored for both: whether their 95% intervals overlap, that
+    # is, whether the evidence is too thin to say which of the two is better.
+    quality_intervals_overlap: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"runner_up_deployment": self.runner_up}
@@ -162,6 +204,8 @@ class Margin:
             out["compared"] = self.compared
         if self.flip_conditions:
             out["flip_conditions"] = [flip.to_dict() for flip in self.flip_conditions]
+        if self.quality_intervals_overlap is not None:
+            out["quality_intervals_overlap"] = self.quality_intervals_overlap
         return out
 
 

@@ -13,8 +13,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final
 
-from adaptive_router.explain import Ineligible
+from adaptive_router.explain import Ineligible, QualityEstimate
 from adaptive_router.policies import Constraints, PolicyDocument, QualityGate
+from adaptive_router.statistics import wilson_interval
 from adaptive_router.types import (
     USD,
     Candidate,
@@ -42,10 +43,23 @@ class Facts:
 class QualityEvidence:
     """What is known about a candidate's quality for this request's task class."""
 
-    value: Decimal | None
+    estimate: QualityEstimate | None
     source: str | None
     reasons: tuple[Ineligible, ...] = ()
     warnings: tuple[Ineligible, ...] = ()
+
+
+def _estimate(result: QualityResult) -> QualityEstimate:
+    """A result as a prior: the rate, how many samples it rests on and its interval."""
+    return QualityEstimate(
+        pass_rate=float(result.pass_rate),
+        samples=result.sample_count,
+        interval=wilson_interval(float(result.pass_rate), result.sample_count),
+        evaluation_set=result.evaluation_set,
+        evaluation_set_version=result.evaluation_set_version,
+        capability_version=result.capability_version,
+        evaluated_at=result.evaluated_at,
+    )
 
 
 def _current_result(
@@ -111,7 +125,14 @@ def gather_quality(
             reasons.append(Ineligible.QUALITY_SAMPLES_TOO_FEW)
         if result.pass_rate < gate.min_pass_rate:
             reasons.append(Ineligible.QUALITY_GATE_FAILED)
-        return QualityEvidence(result.pass_rate, SOURCE_GATE, reasons=tuple(reasons))
+        estimate = _estimate(result)
+        if (
+            gate.quality_basis == "lower_bound"
+            and result.pass_rate >= gate.min_pass_rate
+            and estimate.interval.lower < float(gate.min_pass_rate)
+        ):
+            reasons.append(Ineligible.QUALITY_LOWER_BOUND_BELOW_GATE)
+        return QualityEvidence(estimate, SOURCE_GATE, reasons=tuple(reasons))
 
     # No gate: use whatever current evidence exists for this task class, so a
     # weighted `quality` objective has something real to score.
@@ -123,7 +144,7 @@ def gather_quality(
         if result is not None and (best is None or result.evaluated_at > best.evaluated_at):
             best = result
     if best is not None:
-        return QualityEvidence(best.pass_rate, SOURCE_EVALUATION)
+        return QualityEvidence(_estimate(best), SOURCE_EVALUATION)
     return QualityEvidence(None, None)
 
 
@@ -203,7 +224,7 @@ def constraint_reasons(
             reasons.append(Ineligible.DEADLINE_EXCEEDED)
 
     reasons.extend(quality.reasons)
-    if quality_evidence_required and quality.value is None and not quality.reasons:
+    if quality_evidence_required and quality.estimate is None and not quality.reasons:
         reasons.append(Ineligible.QUALITY_EVIDENCE_REQUIRED)
 
     return reasons
