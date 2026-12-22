@@ -7,18 +7,19 @@ transactions at attempt boundaries, never per streamed token:
 1. ``begin``: the request row and its routing decision, together, before anything
    is sent upstream. A request that is served has its decision.
 2. ``reserve``: before each attempt, the attempt's cost upper bound is added to
-   every budget of the project for the current period, in one transaction. For a
-   hard budget the update is conditional (``spent + reserved + amount <= limit``),
-   so PostgreSQL's row lock makes admission atomic: concurrent requests can never
-   together reserve more than the limit.
+   every budget of the project for the current period, all or none. For a hard budget
+   the update is conditional (``spent + reserved + amount <= limit``), so PostgreSQL's
+   row lock makes admission atomic: concurrent requests can never together reserve more
+   than the limit.
 3. ``record_attempt``: the attempt row, its usage and cost, and the settlement of
    its reservation (the hold is released and the real cost charged), together.
 4. ``finish``: the request's outcome, together with the record of the attempt that
    ended it (as ``record_attempt``), so a request that is served is recorded in one
    write (ADR 0045).
 
-Rows written together are one statement (``app/writes.py``), or one transaction when a
-reservation is settled with them. The statements are built once.
+Rows written together are one statement that commits by itself (``app/writes.py``), and so
+are a hold and a settlement (``app/metering/budgets.py``). What one statement cannot do
+(open a period's counter, tell why nothing was held) is done in a transaction.
 
 If a gateway dies before an attempt is recorded, the reservation stays open until it expires;
 ``expire_reservations`` then charges it in full and marks the charge uncertain.
@@ -42,8 +43,9 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.metering import budgets
+from app.metering.budgets import bind
 from app.metering.tables import (
-    budget_accounts,
     budget_periods,
     budget_reservations,
     cost_observations,
@@ -204,9 +206,12 @@ class SqlLedger:
     def __init__(self, engine: AsyncEngine) -> None:
         self._engine = engine
         self._writer = Writer(engine)
+        # One statement outside a transaction commits by itself. Shares the engine's pool.
+        self._single = engine.execution_options(isolation_level="AUTOCOMMIT")
+        self._postgresql = engine.dialect.name == "postgresql"
 
     def _insert(self) -> Any:
-        return postgresql.insert if self._engine.dialect.name == "postgresql" else sqlite.insert
+        return postgresql.insert if self._postgresql else sqlite.insert
 
     # --- requests ---------------------------------------------------------------
 
@@ -251,19 +256,23 @@ class SqlLedger:
     ) -> Reservation:
         now = datetime.now(UTC)
         today = now.date()
+        if self._postgresql:
+            held = await self._hold_all(request, ordinal, amount_usd, expires_at, now)
+            if held is not None:
+                return held
         try:
             async with self._engine.begin() as connection:
-                budgets = (
+                accounts = (
                     await connection.execute(
-                        _project_budgets(),
+                        budgets.project_budgets(),
                         {"project_id": request.project_id, "org_id": request.org_id},
                     )
                 ).all()
-                if not budgets:
+                if not accounts:
                     return Reservation(ReservationStatus.NOT_NEEDED)
 
                 allocations: list[tuple[UUID, date]] = []
-                for budget in budgets:
+                for budget in accounts:
                     start = period_start(budget.period, today)
                     hold = {
                         "held_budget_id": budget.id,
@@ -273,14 +282,14 @@ class SqlLedger:
                         "held_limit": budget.limit_usd if budget.limit_mode == "hard" else None,
                         "held_at": now,
                     }
-                    held = await connection.execute(_hold_statement(), hold)
-                    if held.rowcount != 1:
+                    changed = await connection.execute(budgets.hold(), hold)
+                    if changed.rowcount != 1:
                         # Either there is no room, or this is the period's first
                         # reservation and there was no counter to hold it on. Tried again
                         # whichever it was: another request may have just opened it.
                         await self._open_period(connection, request, budget.id, start)
-                        held = await connection.execute(_hold_statement(), hold)
-                    if held.rowcount != 1:
+                        changed = await connection.execute(budgets.hold(), hold)
+                    if changed.rowcount != 1:
                         raise _Denied
                     allocations.append((budget.id, start))
 
@@ -313,6 +322,48 @@ class SqlLedger:
             id=reservation_id,
             amount_usd=amount_usd,
             allocations=tuple(allocations),
+        )
+
+    async def _hold_all(
+        self,
+        request: RequestStart,
+        ordinal: int,
+        amount_usd: Decimal,
+        expires_at: datetime,
+        now: datetime,
+    ) -> Reservation | None:
+        """The whole reservation in one statement, for the ordinary case (PostgreSQL).
+
+        None when it held nothing: there is no budget, this is a period's first
+        reservation, or a hard budget has no room. Which one it was is for the caller's
+        transaction to find out.
+        """
+        reservation_id = uuid4()
+        async with self._single.connect() as connection:
+            allocations = (
+                await connection.execute(
+                    budgets.hold_all(),
+                    {
+                        "held_project_id": request.project_id,
+                        "held_org_id": request.org_id,
+                        "held_day": period_start("daily", now.date()),
+                        "held_month": period_start("monthly", now.date()),
+                        "held_usd": amount_usd,
+                        "held_at": now,
+                        "held_id": reservation_id,
+                        "held_request_id": request.id,
+                        "held_attempt_ordinal": ordinal,
+                        "held_expires_at": expires_at,
+                    },
+                )
+            ).scalar_one_or_none()
+        if allocations is None:
+            return None
+        return Reservation(
+            ReservationStatus.RESERVED,
+            id=reservation_id,
+            amount_usd=amount_usd,
+            allocations=tuple(_allocation(each) for each in allocations),
         )
 
     async def _open_period(
@@ -386,7 +437,7 @@ class SqlLedger:
         """
         row = (
             await connection.execute(
-                _settle_statement(),
+                budgets.close_reservation(),
                 {
                     "settled_id": reservation_id,
                     "settled_state": state,
@@ -398,12 +449,12 @@ class SqlLedger:
         if row is None:
             return False
         held = Decimal(row.reserved_usd)
-        for allocation in row.allocations or []:
+        for budget_id, start in map(_allocation, row.allocations or []):
             await connection.execute(
-                _charge_statement(),
+                budgets.charge(),
                 {
-                    "charged_budget_id": UUID(allocation["budget_id"]),
-                    "charged_period": date.fromisoformat(allocation["period_start"]),
+                    "charged_budget_id": budget_id,
+                    "charged_period": start,
                     "charged_held": held,
                     "charged_spent": amount_usd,
                     "charged_uncertain": uncertain_usd,
@@ -429,14 +480,27 @@ class SqlLedger:
             return
         cost = attempt.record.cost
         amount = cost.amount_usd if cost is not None else ZERO
+        uncertain = amount if cost is not None and cost.uncertain else ZERO
+        if self._postgresql:
+            settlement = Write(
+                budgets.settlement(),
+                {
+                    "settled_id": attempt.reservation.id,
+                    "settled_state": "settled",
+                    "settled_amount": amount,
+                    "settled_uncertain": uncertain,
+                    "settled_time": now,
+                },
+            )
+            await self._writer.commit(settlement, *writes)
+            return
         async with self._engine.begin() as connection:
             await write_within(connection, *writes)
-            # Last, because it locks the project's counters until the commit.
             await self._settle(
                 connection,
                 attempt.reservation.id,
                 amount_usd=amount,
-                uncertain_usd=amount if cost is not None and cost.uncertain else ZERO,
+                uncertain_usd=uncertain,
                 state="settled",
                 now=now,
             )
@@ -491,6 +555,11 @@ class SqlLedger:
                 "reconciled %d expired budget reservation(s) at their upper bound", expired
             )
         return expired
+
+
+def _allocation(stored: dict[str, str]) -> tuple[UUID, date]:
+    """Where part of a hold is: a budget and its period, as the reservation records it."""
+    return UUID(stored["budget_id"]), date.fromisoformat(stored["period_start"])
 
 
 def _attempt_rows(attempt: AttemptRecord, now: datetime) -> list[Write]:
@@ -576,13 +645,6 @@ def _close_request(request: RequestStart, end: RequestEnd) -> Write:
     )
 
 
-# --- statements, built once ---------------------------------------------------------
-
-
-def _bind(name: str, column: sa.Column[Any]) -> sa.BindParameter[Any]:
-    return sa.bindparam(name, type_=column.type)
-
-
 @functools.cache
 def _close_statement() -> sa.Update:
     r = inference_requests
@@ -600,76 +662,10 @@ def _close_statement() -> sa.Update:
     return (
         sa.update(r)
         .where(
-            r.c.id == _bind("closed_id", r.c.id),
-            r.c.project_id == _bind("closed_project_id", r.c.project_id),
+            r.c.id == bind("closed_id", r.c.id),
+            r.c.project_id == bind("closed_project_id", r.c.project_id),
         )
-        .values({column.name: _bind(f"closed_{column.name}", column) for column in outcome})
-    )
-
-
-@functools.cache
-def _project_budgets() -> sa.Select[Any]:
-    b = budget_accounts
-    return (
-        sa.select(b.c.id, b.c.period, b.c.limit_usd, b.c.limit_mode)
-        .where(
-            b.c.project_id == _bind("project_id", b.c.project_id),
-            b.c.org_id == _bind("org_id", b.c.org_id),
-        )
-        # One lock order for every transaction, so two never deadlock.
-        .order_by(b.c.id)
-    )
-
-
-@functools.cache
-def _hold_statement() -> sa.Update:
-    """Hold an amount on a period's counter if its limit has room (no limit: always)."""
-    p = budget_periods
-    amount = _bind("held_usd", p.c.reserved_usd)
-    # Cast because PostgreSQL cannot tell the type of a parameter that is only NULL.
-    limit = sa.cast(_bind("held_limit", budget_accounts.c.limit_usd), p.c.spent_usd.type)
-    return (
-        sa.update(p)
-        .where(
-            p.c.budget_id == _bind("held_budget_id", p.c.budget_id),
-            p.c.period_start == _bind("held_period", p.c.period_start),
-            sa.or_(limit.is_(None), p.c.spent_usd + p.c.reserved_usd + amount <= limit),
-        )
-        .values(reserved_usd=p.c.reserved_usd + amount, updated_at=_bind("held_at", p.c.updated_at))
-    )
-
-
-@functools.cache
-def _settle_statement() -> sa.sql.dml.ReturningUpdate[Any]:
-    r = budget_reservations
-    return (
-        sa.update(r)
-        .where(r.c.id == _bind("settled_id", r.c.id), r.c.state == "reserved")
-        .values(
-            state=_bind("settled_state", r.c.state),
-            settled_usd=_bind("settled_amount", r.c.settled_usd),
-            settled_at=_bind("settled_time", r.c.settled_at),
-        )
-        .returning(r.c.reserved_usd, r.c.allocations)
-    )
-
-
-@functools.cache
-def _charge_statement() -> sa.Update:
-    """Move a hold into spend."""
-    p = budget_periods
-    return (
-        sa.update(p)
-        .where(
-            p.c.budget_id == _bind("charged_budget_id", p.c.budget_id),
-            p.c.period_start == _bind("charged_period", p.c.period_start),
-        )
-        .values(
-            reserved_usd=p.c.reserved_usd - _bind("charged_held", p.c.reserved_usd),
-            spent_usd=p.c.spent_usd + _bind("charged_spent", p.c.spent_usd),
-            uncertain_usd=p.c.uncertain_usd + _bind("charged_uncertain", p.c.uncertain_usd),
-            updated_at=_bind("charged_at", p.c.updated_at),
-        )
+        .values({column.name: bind(f"closed_{column.name}", column) for column in outcome})
     )
 
 
