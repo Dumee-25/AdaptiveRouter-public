@@ -1,4 +1,4 @@
-"""Policy canaries: a candidate version on a share of real requests (ADR 0046).
+"""Policy canaries: a candidate version on a share of real requests (ADR 0047).
 
 A canary compares two *published* versions of one policy. The gateway assigns each
 routed request to an arm by hash and writes the arm in the ledger; everything here

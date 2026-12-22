@@ -5,6 +5,53 @@ and control API (`/api/v1`), and for operators. The API versioning rule is in
 [the gateway API](docs/api/gateway.md#versioning): within `v1`, changes are additive.
 Nothing is released or tagged yet; entries are by phase.
 
+## Phase 8: adaptive quality optimisation
+
+### Applications (`/v1`)
+
+- No change to the request or response contract.
+- A share of a policy's requests may be decided under a canary's candidate version, which
+  can loosen none of the active version's hard constraints (ADR 0047).
+- Where an administrator approves it, a copy of a sampled request is sent to a second model
+  after the response is finished (ADR 0048). The response and its latency are unchanged.
+
+### Console and control API (`/api/v1`)
+
+- Quality evidence shows its sample size and 95% interval in explanations (schema version 4)
+  and on the trace page. Policies accept `quality_basis: "lower_bound"` on a gate and on
+  `weighted` routing (ADR 0046). The default is unchanged.
+- **Canaries** on a policy's page: a share of requests on another published version, with
+  guardrails that roll it back, promote and stop.
+- **Live shadow** on the Observe mode page: approve, watch and end. New permission
+  `shadow.run_live` (owner, admin).
+- A live benchmark's report says whether a policy is better than the first one, with an
+  interval, a failure analysis and a check that the cases were held out; and whether the
+  quality evidence behind gates holds on those cases (ADR 0049). New workload
+  `intent-held-out`.
+- **Insights → Calibration**: the router's predictions beside what happened.
+- Request lists and usage include calls with `origin: "shadow"`.
+
+### Operators must
+
+- Run the migrate job: revisions `0011` (canaries) and `0012` (live shadow) add tables,
+  two nullable columns on `inference_requests`, and grants for `tenax_gateway`.
+- Keep the `lab-worker` running if canaries are used. Without it no candidate is served.
+- Decide on `LIVE_SHADOW_ALLOWED_HOSTS` (gateway). It is empty by default, which turns live
+  shadow off whatever a project approves.
+
+### Added for operators
+
+- Settings `LIVE_SHADOW_ALLOWED_HOSTS` (gateway) and `CANARY_CHECK_SECONDS` (`lab-worker`, 10).
+- The metric `tenax_live_shadow_samples_total`.
+- Runbooks for a canary that was rolled back or is not served, and for stopping live shadow.
+
+### Known limits
+
+- Improvement has been demonstrated only on the mock's synthetic labelers.
+- Live requests have no known answer, so canaries and live shadow measure failures, latency
+  and cost, not answer quality.
+- No learned selection (ADR 0050).
+
 ## Phase 7: hardening and pilot readiness
 
 ### Applications (`/v1`)

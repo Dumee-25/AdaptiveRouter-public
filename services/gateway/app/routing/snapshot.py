@@ -92,7 +92,7 @@ class RoutingSnapshot:
     budget_remaining_usd: Decimal | None = None
     # Set only while the candidate may be served (see SqlRoutingStore).
     canary: LoadedCanary | None = None
-    # Set only while an approval covers exactly the shadow version above (ADR 0047).
+    # Set only while an approval covers exactly the shadow version above (ADR 0048).
     live_shadow: LiveShadowApproval | None = None
 
 

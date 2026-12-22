@@ -3,7 +3,7 @@
 Every decision stores what it believed of the deployment it chose: a latency estimate, a
 cost estimate and a reliability prior. The attempt that followed says what was true. A
 policy that ranks by these numbers can only be as good as they are, and an administrator's
-declared prior is a guess until it is held against traffic (SPEC.md 7.4, ADR 0048).
+declared prior is a guess until it is held against traffic (SPEC.md 7.4, ADR 0049).
 
 Only the deployment that was chosen and called first is judged: a retry or a fallback was
 not what the numbers were about, and nothing is known of the ones not called. Requests that

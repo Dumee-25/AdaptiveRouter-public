@@ -11,7 +11,7 @@ budget reservations are not best effort: they are written on the request path
 When the project names a shadow policy, what it would have chosen is computed and
 recorded off the response path, without any upstream call (observe mode, SPEC.md
 section 7.10); where an approval covers it, a sampled request is also sent to that
-choice once the served answer is ready (live shadow, ADR 0047).
+choice once the served answer is ready (live shadow, ADR 0048).
 """
 
 import asyncio

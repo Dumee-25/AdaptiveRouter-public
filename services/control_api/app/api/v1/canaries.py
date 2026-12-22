@@ -1,4 +1,4 @@
-"""Policy canaries over HTTP: start, watch, change the share, promote, stop (ADR 0046).
+"""Policy canaries over HTTP: start, watch, change the share, promote, stop (ADR 0047).
 
 Starting, changing, promoting and stopping need ``policies.publish``: a canary serves
 real requests under another version, which is what activating one does. Anyone who can

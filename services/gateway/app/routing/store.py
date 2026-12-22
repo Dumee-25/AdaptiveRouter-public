@@ -138,7 +138,7 @@ def _canary_pointer(row: Any, now: datetime) -> _CanaryPointer | None:
     """The canary joined to the served pointer, if its candidate may be served now.
 
     Only while its guardrails were checked recently: a canary that nobody is watching
-    would keep sending requests to a candidate nobody would roll back (ADR 0046).
+    would keep sending requests to a candidate nobody would roll back (ADR 0047).
     """
     if row is None or row.canary_id is None or row.canary_checked_at is None:
         return None

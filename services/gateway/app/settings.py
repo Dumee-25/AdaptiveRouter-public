@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     # application's call costs, so the operator opts in host by host. Empty: no live
     # Lab call at all (simulated and replayed runs never call anything).
     lab_live_allowed_hosts: str = ""
-    # Live shadow (ADR 0047): the upstream hosts an approved extra call may reach, a
+    # Live shadow (ADR 0048): the upstream hosts an approved extra call may reach, a
     # subset of the hosts above. Such a call is billed and shows an application's request
     # to another model, so the operator opts in host by host as well. Empty: none is made.
     live_shadow_allowed_hosts: str = ""

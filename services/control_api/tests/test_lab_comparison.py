@@ -1,4 +1,4 @@
-"""Comparing policies on the same cases, with uncertainty and held-out checks (ADR 0048)."""
+"""Comparing policies on the same cases, with uncertainty and held-out checks (ADR 0049)."""
 
 from datetime import UTC, datetime
 from typing import Any

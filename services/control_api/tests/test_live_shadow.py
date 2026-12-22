@@ -1,4 +1,4 @@
-"""Live shadow approvals and what the calls showed (ADR 0047)."""
+"""Live shadow approvals and what the calls showed (ADR 0048)."""
 
 import uuid
 from dataclasses import dataclass

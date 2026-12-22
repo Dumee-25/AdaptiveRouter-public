@@ -1,4 +1,4 @@
-"""Is one policy better than another? Paired, with uncertainty (SPEC.md 7.9, 15.2; ADR 0048).
+"""Is one policy better than another? Paired, with uncertainty (SPEC.md 7.9, 15.2; ADR 0049).
 
 A live benchmark sends every case to every policy, so the comparison is paired: each
 case is judged against itself, and what is uncertain is how the difference would come

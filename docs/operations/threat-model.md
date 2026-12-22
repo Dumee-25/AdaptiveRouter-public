@@ -1,7 +1,8 @@
 # Threat model and security checks
 
 The review SPEC.md 13.5 asks for before a real pilot, as of Phase 7. For each threat:
-what stops it, where that is tested, and what is left. It is an engineering review, not a
+what stops it, where that is tested, and what is left. Phase 8 added the rows on live shadow
+and canaries. It is an engineering review, not a
 certification: Tenax claims no SOC 2, GDPR or other compliance (SPEC.md 13.5).
 
 ## What is protected
@@ -38,6 +39,8 @@ ADR 0040).
 | Cross-tenant access and ID enumeration | Organization derived from the resource, membership checked; a non-member gets `404`; composite foreign keys; the gateway reads only the key's project | `test_tenant_isolation`, `test_routing_store`, cross-tenant cases in every API test file, smoke (Phase 3) | No row-level security in PostgreSQL; isolation is in the application and its tests |
 | SSRF through provider endpoints | Operator allowlist of hosts (empty permits none); metadata, link-local, multicast and unspecified addresses refused even if listed; numeric and IPv4-mapped spellings refused; no user-info, query or fragment; redirects not followed; a caller cannot name a URL or steer by header | `test_egress` (the SSRF harness), gateway `test_security`, `test_internal_probe` | Host names are not resolved and checked against private ranges (DNS rebinding of an allow-listed name); allow-list only hosts you trust and add a network egress policy in production |
 | Unbounded spend | Per-request cost cap, project hard budgets with atomic reservations in PostgreSQL, key and deployment limits, retries within the budget | `test_ledger`, `test_resilience`, `test_budgets_and_limits_api`, smoke (concurrent reservations) | Upstream prices are the operator's rate card; a wrong card is a wrong budget |
+| Application content sent to a model its policy did not choose (live shadow) | Off unless the operator lists hosts and an owner or administrator approves it, with two confirmations, a sample, a daily limit and an end date; the policy in force must accept the deployment for that request; nothing of either answer is stored | `test_live_shadow` (gateway and control API), smoke (Phase 8) | Within an approval, requests are sampled whatever they contain: do not approve it for a project whose content may not go to every deployment its policy allows |
+| A canary used to get round a constraint, or left unwatched | A candidate may not loosen a hard constraint; guardrails roll it back; the gateway stops serving it after two minutes without a check; start, change and end are audited | `test_canary`, `test_canaries`, smoke (Phase 8) | Guardrails see failures, latency and cost, not a worse answer |
 | Routing policy injection | Strict schema, unknown fields rejected; no expressions, code or SQL in a policy; values bounded | `adaptive_router` tests, `test_policies_api` | |
 | Resource exhaustion | Body size limit, strict schemas, timeouts (`connect < first byte <= deadline`), concurrency limits, bounded queues, per-address sign-in and sign-up limits, graceful shutdown | `test_body_limit`, `test_auth_hardening`, `tasks.py load` | No global per-IP limit on the gateway's public port; put the proxy's or a WAF's in front for an open network |
 | Secret leakage | Credentials opened in one place and kept nowhere; never in a response, log, error, audit event or metric; secrets from files, not the environment | gateway and control API `test_security`, `test_credentials`, `test_chat_completions`, `test_audit_coverage`, `tasks.py scan` (gitleaks), staging check (no secret in a container's environment) | The private keys are files, not a KMS (ADR 0038) |

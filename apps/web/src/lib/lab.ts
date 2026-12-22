@@ -250,7 +250,7 @@ export interface PriorCheck {
   consistent: boolean;
 }
 
-/** A live run's paired comparison with its first policy (ADR 0048). */
+/** A live run's paired comparison with its first policy (ADR 0049). */
 export interface Comparison {
   reference: string;
   held_out: { status: string; overlapping_cases_left_out: number };

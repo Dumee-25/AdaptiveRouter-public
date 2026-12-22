@@ -1,6 +1,6 @@
 """What live shadow calls showed: the served and the shadow route of the same requests.
 
-Unlike observe mode's estimates, both sides were measured (ADR 0047). Each pair is one
+Unlike observe mode's estimates, both sides were measured (ADR 0048). Each pair is one
 request, so the comparison is paired: differences are taken within a request, and the
 interval says how far chance alone could have moved them.
 

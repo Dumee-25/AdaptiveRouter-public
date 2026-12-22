@@ -52,7 +52,7 @@ class _Model(BaseModel):
 class _QualityBased(_Model):
     """A rule that reads a quality result, and on which basis.
 
-    ``quality_basis`` was added after policies had been published (ADR 0045). It is
+    ``quality_basis`` was added after policies had been published (ADR 0046). It is
     written only when it is not the default, so the canonical form and the hash of
     every document published before it stay what they were.
     """

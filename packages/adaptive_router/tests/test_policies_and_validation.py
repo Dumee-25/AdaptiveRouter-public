@@ -336,7 +336,7 @@ def test_general_is_always_a_valid_gate_class() -> None:
     assert report.ok
 
 
-# --- quality_basis, added after policies had been published (ADR 0045) -----------------
+# --- quality_basis, added after policies had been published (ADR 0046) -----------------
 
 
 def test_documents_published_before_quality_basis_keep_their_hash() -> None:

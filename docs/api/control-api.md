@@ -114,7 +114,7 @@ Roles are per organization ([ADR 0018](../adr/0018-identity-sessions-and-roles.m
 | `org.manage` | ✓ | | | | |
 | `lab.read` | ✓ | ✓ | ✓ | ✓ | |
 | `lab.run` | ✓ | ✓ | ✓ | | |
-| `lab.run_live`, `evaluations.manage` | ✓ | ✓ | | | |
+| `lab.run_live`, `evaluations.manage`, `shadow.run_live` | ✓ | ✓ | | | |
 
 An administrator may add, change or remove only engineers, analysts and viewers, so an
 administrator cannot promote themselves or a peer, nor touch an owner.
@@ -128,6 +128,8 @@ was and how it went, not what it cost or what any one request did
 playground, which calls one deployment on the Lab list once per press. Anything that calls
 models in bulk and so can cost money (a live benchmark, an evaluation run) needs
 `lab.run_live` or `evaluations.manage`, `confirm_billable: true` and a spending limit.
+`shadow.run_live` approves live shadow calls, which can cost money and send copies of
+application requests to another model.
 
 ## Endpoints
 
@@ -213,7 +215,28 @@ Every key in a list carries its `limits`.
 | `POST /projects/{project_id}/policies` | Publish `{document}` as the next immutable version; an identical document adds nothing | `policies.publish` |
 | `POST .../policies/{name}/versions/{n}/activate`, `POST .../policies/{name}/rollback` | Move the pointer that new requests use | `policies.publish` |
 | `PUT /projects/{project_id}/default-policy` | The policy `tenax/auto` routes under | `policies.publish` |
-| `PUT` / `DELETE /projects/{project_id}/shadow-policy` | Choose, or stop, the version observe mode evaluates | `policies.publish` |
+| `PUT` / `DELETE /projects/{project_id}/shadow-policy` | Choose, or stop, the version observe mode evaluates. Either ends a live shadow approval for another version | `policies.publish` |
+
+**Canaries** ([ADR 0047](../adr/0047-policy-canaries.md))
+
+A canary serves a share of a policy's requests under another of its published versions.
+
+| | | Needs |
+|---|---|---|
+| `POST /projects/{project_id}/policies/{name}/canaries` | `{candidate_version, percent, guardrails?}`. `percent` is 1 to 50. `guardrails` are `min_samples` (50, at least 10), `max_failure_rate_increase` (0.02), `max_latency_p95_ratio` (1.5, or `null`) and `max_mean_cost_ratio` (2, or `null`). `400` if the candidate loosens a hard constraint of the active version (the message names it); `409` if a canary is already running, the policy has no active version, or the candidate is the active version | `policies.publish` |
+| `GET /projects/{project_id}/policies/{name}/canaries` | The policy's canaries, newest first | `policies.read` |
+| `GET /projects/{project_id}/canaries/{canary_id}` | One canary with its `comparison`: per arm, finished requests, failures, p50/p95 and mean cost (`null` without `spend.read`), the difference in failure rate with its 95% interval, `state` (`collecting`, `within_guardrails`, `breached`) and what is breached. Computed from the ledger while it runs, and as of its end afterwards. `candidate_served` says whether the gateway is sending the candidate its share now | `policies.read` |
+| `PATCH /projects/{project_id}/canaries/{canary_id}` | `{percent}`. Starts a new stage: only requests from then on are compared | `policies.publish` |
+| `POST /projects/{project_id}/canaries/{canary_id}/promote` | `{accept_insufficient_evidence?}`. Makes the candidate the active version. `409` on a breached guardrail, or below `min_samples` unless accepted | `policies.publish` |
+| `POST /projects/{project_id}/canaries/{canary_id}/stop` | Ends it; the active version stays | `policies.publish` |
+
+**Live shadow** ([ADR 0048](../adr/0048-live-shadow-calls.md))
+
+| | | Needs |
+|---|---|---|
+| `GET /projects/{project_id}/live-shadow` | The shadow version an approval would be for, the approval in force, and today's calls and spend (`null` without `spend.read`) | `policies.read` |
+| `PUT /projects/{project_id}/live-shadow` | `{sample_percent, daily_limit_usd, expires_in_days, confirm_billable, confirm_content_sharing}`. 1 to 50 percent, 1 to 30 days, both confirmations `true`. For the current shadow version; `409` without one | `shadow.run_live` |
+| `DELETE /projects/{project_id}/live-shadow` | End it | `shadow.run_live` |
 
 **Insights**
 
@@ -235,7 +258,9 @@ take `project_id`, which must name a project of that organization (else `404`).
 | `GET /organizations/{org_id}/insights/usage` | Spend, tokens, requests and calls by `group_by`: `project` (default), `model` (the deployment called), `provider`, `task_class`, `key` (needs `keys.read`) or `day`, most spend first, paginated, with `totals` over every group. A request that fell back counts under each deployment it called | `spend.read` |
 | `GET /organizations/{org_id}/insights/latency` | A series of `bucket` (`hour` or `day`; default hourly up to 48 hours, hourly needs at most 7 days), every bucket of the window including empty ones: requests by status, how many fell back, duration and first-byte p50/p95. Then per deployment: calls, outcomes, success rate, errors and skips by code, first-byte and duration percentiles; and the requests that did not succeed, by status and error code | `insights.read` |
 | `GET /projects/{project_id}/insights/observe-mode` | The active and shadow policies, how many shadow decisions were recorded (by shadow version), how often both chose the same alias, the pairs of choices, and (with `spend.read`) the router's estimated cost and latency for both routes, labelled `estimated`, with the methodology. Windowed by when the shadow decision was recorded | `insights.read` |
-| `GET /organizations/{org_id}/requests` | Request history, newest first: status, error code, task class, the alias, deployment and provider that served, policy version, calls, retries, fallbacks, skips, duration, cost (with `spend.read`; `cost_uncertain` when any part was an upper bound) and whether the decision was recorded. Filters: `project_id`, `key_id` (needs `keys.read`), `status`, `error` (the request's code or any attempt's error type), `task_class`, `provider` (any call), `alias` (that served), `policy` (name, any version), `request_id`, `has_fallback`, `origin` (`api` for applications, `lab` for calls Tenax Lab made; every summary carries it). `sort` is `started_at`, `duration_ms` or `cost_usd` (needs `spend.read`), `order` `desc` or `asc`. `keys_visible` and `spend_visible` say what the caller's role shows | `traces.read` |
+| `GET /projects/{project_id}/insights/live-shadow` | The served and the shadow route of the same requests, both called: how many samples succeeded, failed or were skipped (by reason), paired differences in failures, latency and cost (`null` without `spend.read`) with 95% intervals, how often the answers were the same text, and the pairs of routes. `shadow_version_id` narrows (default: the current version) | `insights.read` |
+| `GET /projects/{project_id}/insights/calibration` | Per deployment a decision chose: reliability, latency and cost (`null` without `spend.read`) as predicted, and as its first call measured them, with 95% intervals. At most the newest 2,000 requests of the window | `insights.read` |
+| `GET /organizations/{org_id}/requests` | Request history, newest first: status, error code, task class, the alias, deployment and provider that served, policy version, calls, retries, fallbacks, skips, duration, cost (with `spend.read`; `cost_uncertain` when any part was an upper bound) and whether the decision was recorded. Filters: `project_id`, `key_id` (needs `keys.read`), `status`, `error` (the request's code or any attempt's error type), `task_class`, `provider` (any call), `alias` (that served), `policy` (name, any version), `request_id`, `has_fallback`, `origin` (`api` for applications, `lab` for calls Tenax Lab made, `shadow` for live shadow calls; every summary carries it, and the canary arm if any). `sort` is `started_at`, `duration_ms` or `cost_usd` (needs `spend.read`), `order` `desc` or `asc`. `keys_visible` and `spend_visible` say what the caller's role shows | `traces.read` |
 | `GET /requests/{request_id}` | One request (`req_...`, the id in `x-tenax-request-id`): the summary, every attempt with its offset from the start, timings, usage (`reported` or `upper_bound`) and cost (amount, source, `uncertain`, the rate card version), budget reservations, the routing decision with candidates, ranking and margin, and the shadow decision | `traces.read` |
 | `GET /requests/{request_id}/attempts` | The attempts alone | `traces.read` |
 | `GET /requests/{request_id}/decision` | The decision and shadow decision; `recorded: false` when it was dropped under load | `traces.read` |
@@ -270,7 +295,7 @@ through the gateway to deployments on the operator's Lab list, `LAB_LIVE_ALLOWED
 | `GET /projects/{project_id}/lab/workloads` | The fixture workloads (all synthetic): name, version, digest, task classes, cases, samples per repetition | `lab.read` |
 | `POST /projects/{project_id}/lab/benchmarks` | `{kind, name, workload?, window?, policies, baselines?, seed?, repetitions?, confirm_billable?, max_spend_usd?}`. `kind` is `simulated` or `live` (with `workload: {name, version}`) or `replayed` (with `window: {start, end}`, ended in the past, at most 31 days, with recorded requests). `policies` (1 to 4) are `{name, version?}`; omitted, the active version. `baselines` (up to 4) take the first policy's pool and hard constraints with another strategy: `cheapest`, `fastest`, `priority` or `fixed` (with `alias`). `seed` is recorded (chosen when omitted). `live` also needs `lab.run_live`, `confirm_billable: true` and a `max_spend_usd` at least the run's estimated upper bound; it reaches only deployments on the Lab list, and calls sample by sample with the policies in a seeded order per sample. `503` if the gateway cannot be asked | `lab.run` |
 | `GET /projects/{project_id}/lab/benchmarks` | Runs, newest first; `kind` narrows | `lab.read` |
-| `GET /lab/benchmarks/{run_id}` | The run, its compared policies and, when finished, its report: workload and digest, seed, repetitions, window, snapshot digest and capture time, deployments with capability versions and rate cards, each policy's version and hard constraints, sample size, and per policy: outcomes, success rate, latency and first-byte p50/p95 (with sample counts), fallback rate, mean attempts, cost (`calculated_usd` and `upper_bound_usd`), quality where scored, what it selected and what served, and with more than one repetition each repetition's success rate and p50/p95 with the range across them; then caveats and the result and decision digests | `lab.read` |
+| `GET /lab/benchmarks/{run_id}` | The run, its compared policies and, when finished, its report: workload and digest, seed, repetitions, window, snapshot digest and capture time, deployments with capability versions and rate cards, each policy's version and hard constraints, sample size, and per policy: outcomes, success rate, latency and first-byte p50/p95 (with sample counts), fallback rate, mean attempts, cost (`calculated_usd` and `upper_bound_usd`), quality where scored, what it selected and what served, and with more than one repetition each repetition's success rate and p50/p95 with the range across them; a `comparison` for a live run ([ADR 0049](../adr/0049-showing-that-a-policy-is-better.md): each policy against the first, case by case, with 95% intervals, the exact test, whether the cases were held out, constraints loosened, failures and the check of quality priors; `null` for other kinds); then caveats and the result and decision digests | `lab.read` |
 | `GET /lab/benchmarks/{run_id}/results` | Result rows (one per policy and sample), paginated; `policy_key` narrows | `lab.read` |
 | `GET /lab/benchmarks/{run_id}/export` | `format=json` (the run, report, policy documents and every row) or `csv` (one row per result, the label first). `409` until the run finished | `lab.read` |
 | `POST /lab/benchmarks/{run_id}/rerun` | `{confirm_billable?}`. The same kind, workload or window, policy versions, seed and snapshot, as a new run; a simulated or replayed rerun gives the same `results_digest`. A live rerun needs what a live run needs | `lab.run` |
@@ -298,12 +323,14 @@ holding identifiers and versions and never secrets or content. Events:
 `deployment.created`, `deployment.updated`, `deployment.deleted`, `alias.created`,
 `alias.updated`, `alias.deleted`, `key.created`, `key.rotated`, `key.revoked`,
 `policy.published`, `policy.activated`, `policy.default_set`, `policy.shadow_set`,
-`policy.shadow_cleared`, `key.limits_updated`, `budget.created`, `budget.updated`,
+`policy.shadow_cleared`, `canary.started`, `canary.percent_changed`, `canary.promoted`,
+`canary.stopped`, `canary.rolled_back`, `live_shadow.approved`, `live_shadow.ended`, `key.limits_updated`, `budget.created`, `budget.updated`,
 `budget.deleted`, `auth.locked`, `auth.password_changed`, `lab.benchmark_requested`, `lab.playground_called`,
 `lab.evaluation_set_created`, `lab.evaluation_set_versioned`, `lab.evaluation_items_purged`,
 `lab.evaluation_run_requested` and `lab.quality_result_recorded`. The operator's account
 CLI records `auth.password_reset`, `auth.unlocked`, `auth.sessions_revoked`,
-`user.disabled`, `user.enabled` and `member.added` with the actor `cli:<operator>`.
+`user.disabled`, `user.enabled` and `member.added` with the actor `cli:<operator>`. A canary
+that a guardrail ended has the actor `system:canary-watch`.
 
 ## Not in this phase
 

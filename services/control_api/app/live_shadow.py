@@ -1,4 +1,4 @@
-"""Approving live shadow calls (SPEC.md 7.10, ADR 0047).
+"""Approving live shadow calls (SPEC.md 7.10, ADR 0048).
 
 Observe mode costs nothing and sends nothing. Live shadow makes an extra, billed call to
 another model with a copy of an application's request, so somebody who may spend and may

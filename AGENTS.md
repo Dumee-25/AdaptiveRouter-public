@@ -38,8 +38,8 @@ A phase is done only when its listed checks have been **run** and pass.
 | 4 | Resilience and governed spend: second native provider, retries, fallback, circuit breakers, rate limits, budgets/reservations. **Done.** |
 | 5 | Insights dashboard on real persisted data: request history, cost by project and model, latency and error charts, traces with the attempt waterfall, decision explanations, observe-mode comparison, alerts. **Done.** |
 | 6 | Lab: playground, benchmarks, baselines, quality-gate evaluation runs. **Done.** |
-| 7 | Hardening and pilot readiness: gateway database role, private listener and metrics, decision with every routed request, account hardening, retention, backups and restore drill, security and load tests, scanning, staging behind TLS, runbooks and the pilot envelope. **Done** (on branch `phase-7-hardening-pilot-readiness` until merged). |
-| 8 | Adaptive quality optimisation (optional) |
+| 7 | Hardening and pilot readiness: gateway database role, private listener and metrics, decision with every routed request, account hardening, retention, backups and restore drill, security and load tests, scanning, staging behind TLS, runbooks and the pilot envelope. **Done.** |
+| 8 | Adaptive quality optimisation: quality evidence with sample sizes and intervals, paired comparisons on held-out cases with failure analysis, calibration, approved live shadow calls, policy canaries with rollback. No contextual bandit (ADR 0050). **Done** (on branch `phase-8-adaptive-quality` until merged). |
 
 Tenant-owned tables carry `org_id` and `project_id` from Phase 2, so Phase 3
 added multitenancy without a schema rewrite.
@@ -157,6 +157,17 @@ is an allowlist). Create directories and files only when something uses them.
 - A new reason code or selection reason is a change to the explanation schema:
   bump its `schema_version`, update `docs/architecture/adaptive-router.md`, and
   never rewrite stored decisions.
+- Uncertainty (ADR 0046) comes from `adaptive_router.statistics` only, at one level (95%).
+  Do not write another interval or test elsewhere, in Python, SQL or TypeScript.
+- Canaries (ADR 0047): the arm is a hash of recorded ids, never a random draw, and is written
+  in the ledger row. The candidate may loosen no hard constraint (`loosened_constraints`: a
+  new constraint field must be added there). It is served only while the guardrails were
+  checked within `GUARDRAIL_MAX_AGE_SECONDS`. The canary is read in the policy pointer's own
+  statement; keep it so.
+- Live shadow (ADR 0048) runs after the served response, from a bounded queue that drops. A
+  call needs an approval in force, a host on `LIVE_SHADOW_ALLOWED_HOSTS`, the *served* policy's
+  permission for that deployment, and room in the daily limit, charged before the call. Store
+  outcomes, never a request or an answer. Its ledger rows have `origin = 'shadow'`.
 - A new provider is a new adapter satisfying `providers/base.ProviderAdapter`,
   with contract tests against `httpx2.MockTransport` fixtures. Do not branch on
   provider type anywhere above the adapter.
@@ -241,7 +252,7 @@ is an allowlist). Create directories and files only when something uses them.
   or estimated number as a measurement or a saving; a replay claims an outcome only where
   the policy chose what was served. Reports carry their caveats.
 - Runs execute in the `lab-worker` process, never in a request handler or on the gateway's
-  request path. A run's routing snapshot is captured from the gateway when the run is
+  request path. The same process checks canary guardrails (`app/canaries.py`). A run's routing snapshot is captured from the gateway when the run is
   created and stored with it; every decision is `decide()` over that stored document.
   Policies are pinned versions; workloads are versioned synthetic files with a digest;
   simulated draws are hashes of (seed, purpose, sample, deployment, attempt), never a shared
@@ -255,6 +266,13 @@ is an allowlist). Create directories and files only when something uses them.
   the worker holds. No route, log, error, audit event or fixture returns an item, an
   instruction, a workload prompt or an answer; store only outcomes. Lab's calls are ledger
   rows with `origin = 'lab'` and no content; replays read `origin = 'api'` only.
+- A comparison (ADR 0049) exists for live runs only, counts each case once, treats a refusal
+  or a failure as wrong, and claims an improvement only when the interval excludes zero, the
+  exact test agrees, the cases were held out and no hard constraint was loosened. "Not shown"
+  is never reported as "no difference". Do not edit `intent-held-out` or copy its cases into an
+  evaluation set or a mock rule: it is only worth something while nothing was fitted to it.
+- Agreement between two answers, and a canary within its guardrails, are not answer quality;
+  never label them so.
 - A change to the report's shape updates `apps/web/src/lib/lab.ts` (`readReport`) and the
   comparison in `scripts/smoke_lab.py`.
 

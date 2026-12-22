@@ -59,7 +59,7 @@ class Permission(StrEnum):
     LAB_RUN_LIVE = "lab.run_live"
     EVALUATIONS_MANAGE = "evaluations.manage"
     # Phase 8: approving extra, billed calls that send copies of application requests to
-    # the model a shadow policy chooses (ADR 0047).
+    # the model a shadow policy chooses (ADR 0048).
     SHADOW_RUN_LIVE = "shadow.run_live"
 
 

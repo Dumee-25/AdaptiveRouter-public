@@ -4,7 +4,7 @@ Revision ID: 0012
 Revises: 0011
 Create Date: 2026-12-22
 
-Phase 8 (SPEC.md sections 7.10 and 19; ADR 0047). Observe mode records what a shadow
+Phase 8 (SPEC.md sections 7.10 and 19; ADR 0048). Observe mode records what a shadow
 policy would have chosen and calls nothing. Live shadow also makes that call, for a
 sample of requests, after the served answer has gone out. It costs money and sends
 the request to another model, so it runs only under an approval:

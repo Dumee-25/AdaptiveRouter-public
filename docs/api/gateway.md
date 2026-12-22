@@ -229,6 +229,17 @@ the gateway also records what that policy would have chosen, from the same
 snapshot, off the response path. It makes no upstream call and never changes the
 served route; the difference is an **estimate**, not a measured saving.
 
+**Live shadow.** Where an administrator approved it, a share of the requests whose shadow
+route differs is also sent there, after the served answer is finished
+([ADR 0048](../adr/0048-live-shadow-calls.md)). The caller never waits for it or sees it.
+Only hosts on `LIVE_SHADOW_ALLOWED_HOSTS` are called, and the policy in force must allow the
+deployment for that request. Neither answer is stored.
+
+**Canaries.** While a policy has a canary, a share of the requests it routes is decided under
+its candidate version ([ADR 0047](../adr/0047-policy-canaries.md)). The version that decided is
+in the request's decision, and the arm in its ledger row. A request that names an alias is not
+part of it.
+
 ## Retries and fallback
 
 The policy's `reliability` section bounds what the gateway does when an attempt fails
@@ -327,6 +338,7 @@ label only for the five built-in classes; any other is `other`.
 | `tenax_budget_rejections_total` | counter | `scope` | `project` (hard budget) or `request` (per-request cap) |
 | `tenax_rate_limit_rejections_total` | counter | `scope` | `key` or `deployment` limits |
 | `tenax_calculated_upstream_cost_total`, `tenax_estimated_upstream_cost_total` | counter | `currency` | Upstream cost from reported usage, and cost charged at an upper bound because usage was missing |
+| `tenax_live_shadow_samples_total` | counter | `outcome` | Live shadow samples: `succeeded`, `failed`, `skipped` (a limit, the policy in force or a host refused it) or `dropped` (the queue was full or the sample too old) |
 | `tenax_telemetry_events_dropped_total` | counter | | Off-path records dropped under load (shadow decisions, output-token observations, key last-used times); never a request's ledger row or decision ([ADR 0034](../adr/0034-the-decision-is-recorded-with-the-request.md)) |
 
 Suggested alerts are in [runbooks](../operations/runbooks.md#alerts).

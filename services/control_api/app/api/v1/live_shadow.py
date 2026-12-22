@@ -1,4 +1,4 @@
-"""Live shadow over HTTP: see, approve and end a project's approval (ADR 0047).
+"""Live shadow over HTTP: see, approve and end a project's approval (ADR 0048).
 
 Approving needs ``shadow.run_live`` and both confirmations: the calls are billed, and they
 send copies of application requests to another model. What the calls showed is in Insights

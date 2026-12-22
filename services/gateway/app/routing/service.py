@@ -117,7 +117,7 @@ class Assignment:
 def assign_policy(
     snapshot: RoutingSnapshot, served: LoadedPolicy, *, request_id: str, explicit: bool
 ) -> Assignment:
-    """The baseline, or the candidate for its share of a running canary (ADR 0046).
+    """The baseline, or the candidate for its share of a running canary (ADR 0047).
 
     A request that names its deployment makes no routing choice, so it is in neither
     arm: counting it would dilute the comparison.

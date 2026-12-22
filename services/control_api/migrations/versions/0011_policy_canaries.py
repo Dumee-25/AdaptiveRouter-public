@@ -4,7 +4,7 @@ Revision ID: 0011
 Revises: 0010
 Create Date: 2026-12-22
 
-Phase 8 (SPEC.md section 7.9 step 6 and section 19; ADR 0046).
+Phase 8 (SPEC.md section 7.9 step 6 and section 19; ADR 0047).
 
 - ``policy_canaries``: one row per canary of a policy. It names two published versions
   (the baseline is the policy's active one), the candidate's share of requests, its

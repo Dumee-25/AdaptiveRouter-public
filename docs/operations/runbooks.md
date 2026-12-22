@@ -29,6 +29,8 @@ gateway's log line.
 | [A secret leaked](#a-secret-leaked) | Provider key, private key, token, database password |
 | [An account is locked, lost or compromised](#an-account-is-locked-lost-or-compromised) | People |
 | [Roll back a policy](#roll-back-a-policy) | A policy change made routing worse |
+| [A canary was rolled back, or is not served](#a-canary-was-rolled-back-or-is-not-served) | Policy canaries |
+| [Stop live shadow calls](#stop-live-shadow-calls) | Extra calls cost too much or went wrong |
 | [The recorder queue is backing up](#the-recorder-queue-is-backing-up) | Dropped shadow decisions and observations |
 | [A request has no trace](#a-request-has-no-trace) | Tracing gap |
 | [An organization asks for its data to be deleted](#an-organization-asks-for-its-data-to-be-deleted) | Retention and deletion |
@@ -171,6 +173,32 @@ belongs to.
    with. Nothing is restarted and no version is edited (versions are immutable).
 3. The audit log has a `policy.activated` event with the version.
 
+## A canary was rolled back, or is not served
+
+**Rolled back:** the audit log has `canary.rolled_back` by `system:canary-watch`, with the
+guardrail in its reason. All requests use the active version again; nothing needs undoing.
+
+1. Open the canary on the policy's page. The comparison is kept as of its end.
+2. In the Decision Explorer, filter by the policy and *failed*, and open requests that the
+   candidate decided.
+3. Fix the policy, publish a new version, and compare it in [Lab](lab.md#is-it-better) before
+   the next canary. If the comparison looks like chance (few requests, an interval close to
+   zero), start it again with a higher `min_samples` or a larger share.
+
+**Running but not served** (`candidate_served: false`): nobody checked its guardrails in the
+last two minutes, so the gateway serves the active version. Check the `lab-worker` container
+and its log, and its connection to PostgreSQL. It resumes by itself after the next check. A new
+canary is in this state until its first check, normally for under 10 seconds.
+
+## Stop live shadow calls
+
+1. **For one project:** **Insights → Observe mode → End live shadow**, or `DELETE
+   /projects/{id}/live-shadow`. No new sample is taken from the next request; calls already
+   queued may still finish (at most 32 per gateway).
+2. **Everywhere:** set `LIVE_SHADOW_ALLOWED_HOSTS` to empty on the gateway and restart it.
+3. What they cost is in **Usage and cost**, and each call is in the Decision Explorer, made by
+   *Live shadow*.
+
 ## The recorder queue is backing up
 
 **Notice:** `tenax_telemetry_events_dropped_total` grows; the gateway logs that it dropped
@@ -195,7 +223,8 @@ and served decisions are written on the request path and are never dropped (ADR 
 2. Was it older than the retention window (`RETENTION_TRACE_DAYS`, default 90)? Then it
    was deleted.
 3. Was it one of Lab's own calls (`origin = lab` in Insights)? Its decision is in the Lab
-   run that made it, not in the request's trace (ADR 0030).
+   run that made it, not in the request's trace (ADR 0030). A live shadow call
+   (`origin = shadow`) has none either: its trace says which policy chose it.
 4. Otherwise it should exist: every application request that passed authentication and
    routing has a ledger row and its decision, written before any provider was called. The smoke test
    checks this (`every routed request has its decision`). If one is missing, it is a bug:

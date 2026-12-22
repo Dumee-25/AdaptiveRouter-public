@@ -67,8 +67,9 @@ abridged:
 | `routing.allowed_model_aliases` | The pool `tenax/auto` and `tenax/<class>` choose among |
 | `routing.objective_weights`, `normalization` | `weighted` only. Weights are non-negative and sum to 1; the ranges are the fixed bounds utilities are scaled against |
 | `routing.missing_quality` | What a missing quality estimate means: `conservative_prior`, `disable_weight`, `reject`. Required when the quality weight is above 0 |
+| `routing.quality_basis` | `weighted` with a quality weight only: score the measured `pass_rate` (the default) or the `lower_bound` of its 95% interval, which favours evidence from more examples |
 | `routing.output_token_estimate` | The two output-token numbers (scoring and reservation) |
-| `constraints` | Hard constraints: cost cap, deadline, provider and region allowlists, streaming compatibility, quality gates |
+| `constraints` | Hard constraints: cost cap, deadline, provider and region allowlists, streaming compatibility, quality gates. A gate's `quality_basis: "lower_bound"` asks that the lower end of the interval reach `min_pass_rate`, not just the rate itself ([ADR 0046](../adr/0046-quality-evidence-has-a-sample-size-and-an-interval.md)) |
 | `reliability` | The timeout budget (`connect < first byte <= deadline`), which also caps the upstream call. `max_total_attempts` bounds the upstream calls of one request; `retry_transient_statuses` lists the statuses worth another try; `fallback_before_first_byte` lets `tenax/auto` fall back through the ranking ([resilience and spend](resilience-and-spend.md)) |
 
 Validation rejects a document with weights that do not sum to 1, an
@@ -161,7 +162,7 @@ evidence in the database, so a policy cannot name a model the project does not h
 ### The seed
 
 `docker compose up` runs the seed job, which creates the development organization's
-catalog (see [Connect](connect.md)), publishes the four policies below and records
+catalog (see [Connect](connect.md)), publishes the policies below and records
 the synthetic quality evidence. It is idempotent and **never
 overrides an operator**: a policy that has an active version keeps it, and a
 default or shadow pointer that has ever been set or cleared stays as left. If a
@@ -176,9 +177,13 @@ reported as "not activated"; promote it with `activate`.
 | `cheapest` (the shadow) | `lowest_estimated_cost` | Cost-sensitive bulk work; also what observe mode compares against |
 | `fastest` | `lowest_predicted_latency` | Latency-sensitive calls |
 | `escalation` | `weighted`: reliability 0.5, quality 0.3 | Work that must not fail |
+| `failover` | `priority`, over deployments that fail | Seeing a fallback ([resilience](resilience-and-spend.md)) |
+| `quality-gated` | `lowest_estimated_cost` with a 0.90 gate on `support-intents` | Seeing a gate act on a Lab result ([Lab](lab.md)) |
+| `labels-cheapest` | The same two labelers with no gate | The reference to compare `quality-gated` with |
+| `quality-confident` | The same, with a `lower_bound` gate at 0.80 | An example of `quality_basis` |
 
 The quality results are **synthetic fixtures**, not measurements of any model
-(Tenax Lab produces real ones in Phase 6). For the `support-classify-examples`
+(Tenax Lab measures them). For the `support-classify-examples`
 set (200 examples, scored by exact match):
 
 | Deployment | Result | Valid for | Effect on `tenax/classify` |
@@ -242,16 +247,75 @@ difference is an *estimate*, not a measured saving: the shadow route was never
 executed and its output quality never observed. When you are satisfied, make the
 observed policy the default.
 
+## Changing a policy with evidence
+
+From cheapest and safest to most telling. Each step can stop the change.
+
+1. **Compare in Lab.** A live benchmark on labelled cases, with the version in force as the
+   first policy. The report says whether the new one is better, by how much, with what
+   uncertainty, and which cases it breaks ([Lab](lab.md#is-it-better)). This is the only step
+   that measures **answer quality**.
+2. **Observe it**, then, if you want measurements instead of estimates, approve **live
+   shadow**.
+3. **Run a canary** on a small share of real requests, watched by guardrails.
+4. **Promote** it.
+
+### Live shadow
+
+An owner or administrator can approve extra calls for the current shadow version, on
+**Insights → Observe mode** or with `PUT /projects/{id}/live-shadow`. For a share of the
+requests whose routes differ, the gateway then also calls what the shadow policy chose, after
+the application has its answer ([ADR 0048](../adr/0048-live-shadow-calls.md)).
+
+> **It costs money and shares content.** Every extra call may be billed, and a copy of the
+> application's request goes to a model its policy did not choose. Approving asks you to
+> confirm both.
+
+| Limit | Set by |
+|---|---|
+| Hosts that may be called | The operator: `LIVE_SHADOW_ALLOWED_HOSTS` (empty: none) |
+| Share of requests (1 to 50%), US dollars per UTC day, days (1 to 30) | The approval |
+| Region, provider, price, budget, circuit and quality gate | The policy in force, exactly as for a served request |
+
+Choosing another shadow policy, or clearing it, ends the approval. The daily limit counts what
+was already spent today under an earlier approval. The page then shows, for the same requests
+on both routes, the difference in failures, latency and cost with intervals, and how often the
+answers were identical. **Identical is not the same as right**: live requests have no known
+answer.
+
+Shadow calls also use the project's budgets and the deployment's rate and concurrency caps, and
+their failures count towards its circuit breaker.
+
+### Canaries
+
+*Canary* on a policy's page, or `POST /projects/{id}/policies/{name}/canaries`, serves a share
+(1 to 50%) of the requests that policy governs under another of its published versions
+([ADR 0047](../adr/0047-policy-canaries.md)).
+
+- **It starts at the first guardrail check**, within `CANARY_CHECK_SECONDS` (10), and is served
+  only while the checks keep running. If the `lab-worker` stops, the gateway goes back to the
+  active version by itself after two minutes.
+- **A candidate that loosens a hard constraint is refused.** The message names it.
+- **It rolls itself back** when the candidate fails clearly more often than the active version,
+  is clearly slower, or costs more than allowed. The limits are set when it starts.
+- **Promote** is refused while a guardrail is breached, and with too few requests unless you
+  accept that.
+- Changing the share starts the comparison again.
+- A request that names a model alias is never part of a canary.
+- `rollback`, `activate` or a new version in force ends it.
+
+The guardrails compare failures, latency and cost. They cannot see a worse answer: do step 1
+first.
+
 ## Limits
 
 - Fallback follows the ranking of one decision, before the first byte only, and
   only for `tenax/auto` and `tenax/<task-class>`; a named alias is never replaced.
-- Latency and reliability are declared priors, not live measurements.
+- Latency and reliability are declared priors, not live measurements. **Insights →
+  Calibration** shows where they are off; correcting one is a change to the deployment.
 - Output lengths are learned only from provider-reported usage on completed
   requests; a new deployment starts from the policy default.
 - Policies are edited as JSON with server-side validation, not through a form for
   every field ([ADR 0021](../adr/0021-web-console-server-side-only.md)). There are
   no stored drafts: **Check** validates, publish stores.
-- Decisions are read from the database. The Decision Explorer arrives with Insights
-  (Phase 5).
-- No budgets or rate limits (Phase 4).
+- One canary per policy at a time, and one shadow version per project.

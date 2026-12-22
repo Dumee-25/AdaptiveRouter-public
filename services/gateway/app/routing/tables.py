@@ -36,7 +36,7 @@ routing_policy_versions = sa.Table(
     sa.Column("document_hash", sa.String),
 )
 
-# A candidate version on a share of a policy's requests (ADR 0046). Read only.
+# A candidate version on a share of a policy's requests (ADR 0047). Read only.
 policy_canaries = sa.Table(
     "policy_canaries",
     metadata,
@@ -50,7 +50,7 @@ policy_canaries = sa.Table(
     sa.Column("checked_at", sa.DateTime(timezone=True)),
 )
 
-# Approved extra calls for a shadow policy's choice (ADR 0047).
+# Approved extra calls for a shadow policy's choice (ADR 0048).
 live_shadow_configs = sa.Table(
     "live_shadow_configs",
     metadata,

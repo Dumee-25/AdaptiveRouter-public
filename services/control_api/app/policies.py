@@ -298,7 +298,7 @@ def set_default_policy(
 
 
 def find_live_shadow(session: Session, project: Project) -> LiveShadowConfig | None:
-    """The project's live shadow approval, expired or not (ADR 0047)."""
+    """The project's live shadow approval, expired or not (ADR 0048)."""
     return session.scalar(select(LiveShadowConfig).where(LiveShadowConfig.project_id == project.id))
 
 

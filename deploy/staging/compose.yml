@@ -194,6 +194,7 @@ services:
       <<: *common-env
       INTERNAL_PORT: "9090"
       LAB_LIVE_ALLOWED_HOSTS: mock-llm
+      LIVE_SHADOW_ALLOWED_HOSTS: mock-llm
     secrets:
       - { source: gateway_database_url, target: database_url }
       - redis_url

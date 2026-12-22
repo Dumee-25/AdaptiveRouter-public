@@ -9,7 +9,7 @@ age. ``--check`` prints whether that file is fresh and exits 0 or 1.
 
 The same process watches running policy canaries (``app.canaries``), on a thread of
 its own so that a long benchmark cannot leave a canary unwatched. If the thread or
-the process stops, the gateway stops serving candidates by itself (ADR 0046).
+the process stops, the gateway stops serving candidates by itself (ADR 0047).
 """
 
 import argparse

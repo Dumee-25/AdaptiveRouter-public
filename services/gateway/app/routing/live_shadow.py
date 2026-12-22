@@ -1,4 +1,4 @@
-"""Live shadow: calling what the shadow policy would have chosen (SPEC.md 7.10, ADR 0047).
+"""Live shadow: calling what the shadow policy would have chosen (SPEC.md 7.10, ADR 0048).
 
 Observe mode records the shadow policy's choice and calls nothing. Where an
 administrator approved it, a sample of a project's requests is also sent to that

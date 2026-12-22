@@ -1,4 +1,4 @@
-"""Live shadow (ADR 0047): an approved extra call, off the response path, that never
+"""Live shadow (ADR 0048): an approved extra call, off the response path, that never
 sends content where the policy in force would not and never spends past its limit."""
 
 import asyncio

@@ -196,7 +196,7 @@ class RoutingPolicyVersion(Base):
 
 
 class PolicyCanary(Base):
-    """A candidate version serving a share of a policy's requests (ADR 0046).
+    """A candidate version serving a share of a policy's requests (ADR 0047).
 
     The baseline is the policy's active version when it starts. The row holds the
     guardrails, the last check and how it ended; the numbers come from the ledger.
@@ -836,7 +836,7 @@ def _project_fk(table: str) -> sa.ForeignKeyConstraint:
 
 
 class LiveShadowConfig(Base):
-    """Permission to call a shadow policy's choice for a sample of requests (ADR 0047).
+    """Permission to call a shadow policy's choice for a sample of requests (ADR 0048).
 
     For exactly one shadow version, up to a daily spend, until a date. ``id`` changes
     with every approval, so samples of two approvals are drawn independently.
@@ -982,9 +982,9 @@ class InferenceRequest(Base):
     task_class: Mapped[str] = mapped_column(sa.String(32))
     streamed: Mapped[bool] = mapped_column(sa.Boolean)
     # "api": an application's request; "lab": a call Tenax Lab made; "shadow": an approved
-    # live shadow call (ADR 0047). Only the first has a key and a routing decision.
+    # live shadow call (ADR 0048). Only the first has a key and a routing decision.
     origin: Mapped[str] = mapped_column(sa.String(10), server_default="api")
-    # The canary this request was part of, and the arm that served it (ADR 0046).
+    # The canary this request was part of, and the arm that served it (ADR 0047).
     canary_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, nullable=True)
     canary_arm: Mapped[str | None] = mapped_column(sa.String(10), nullable=True)
     status: Mapped[str] = mapped_column(sa.String(20))

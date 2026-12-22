@@ -79,9 +79,9 @@ class RequestStart:
     started_at: datetime
     # "api": an application's request. "lab": a call Tenax Lab made (a live benchmark,
     # an evaluation run or the playground). "shadow": an approved live shadow call
-    # (ADR 0047). Only the first has a key and a routing decision.
+    # (ADR 0048). Only the first has a key and a routing decision.
     origin: str = "api"
-    # The canary it is part of and the arm that serves it: both or neither (ADR 0046).
+    # The canary it is part of and the arm that serves it: both or neither (ADR 0047).
     canary_id: UUID | None = None
     canary_arm: str | None = None
 

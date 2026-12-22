@@ -1,6 +1,6 @@
 /**
  * A live run's paired comparison: does a policy differ from the reference, and
- * where did it go wrong (ADR 0048). Every number is from the stored report.
+ * where did it go wrong (ADR 0049). Every number is from the stored report.
  */
 import { Badge, Mono, Notice, Panel } from "@/components/ui";
 import {

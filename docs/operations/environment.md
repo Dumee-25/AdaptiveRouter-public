@@ -25,6 +25,7 @@ without putting them in a container's environment ([ADR 0035](../adr/0035-secret
 | `DEV_MOCK_PROVIDER_KEY`, `DEV_MOCK_PROVIDER_KEY_SECOND` | `dev-mock-provider-key-not-a-secret`, `dev-mock-provider-key-second-not-a-secret` | The two credentials the bundled mock upstream accepts. The seed seals the first into the database; the smoke test gives the second to a second organization. Never in the gateway's environment | no (dev only) |
 | `UPSTREAM_ALLOWED_HOSTS` | `mock-llm,host.docker.internal` | The only hosts an organization's provider accounts may name. Passed to the gateway, control API and seed | no |
 | `LAB_LIVE_ALLOWED_HOSTS` | `mock-llm` | The hosts Tenax Lab may call (live benchmarks, evaluation runs, the playground). Passed to the gateway. See [Lab](lab.md) | no |
+| `LIVE_SHADOW_ALLOWED_HOSTS` | `mock-llm` | The hosts live shadow may call. Passed to the gateway. See [routing policies](routing-policies.md#live-shadow) | no |
 | `TENAX_WEB_PORT` | `13000` | Host port for the web app (127.0.0.1 only) | no |
 | `TENAX_GATEWAY_PORT` | `18080` | Host port for the gateway | no |
 | `TENAX_CONTROL_API_PORT` | `18081` | Host port for the control API | no |
@@ -82,6 +83,7 @@ Compose sets the ones marked "set by Compose"; the rest take their defaults.
 | `RESERVATION_GRACE_SECONDS` | `60` | number > 0 | How long a budget reservation or concurrency lease outlives the longest request before it is reclaimed as abandoned |
 | `RECONCILE_INTERVAL_SECONDS` | `30` | number > 0 | How often each instance settles expired budget reservations (charging their reserved amount as uncertain) |
 | `LAB_LIVE_ALLOWED_HOSTS` | empty | comma-separated host names | The hosts Tenax Lab's calls may reach, intersected with `UPSTREAM_ALLOWED_HOSTS`. **Empty permits none**: live benchmarks, evaluation runs and the playground are then refused. Compose sets `mock-llm`. Adding a paid provider's host lets Lab runs be billed ([Lab](lab.md)) |
+| `LIVE_SHADOW_ALLOWED_HOSTS` | empty | comma-separated host names | The hosts live shadow calls may reach, intersected with `UPSTREAM_ALLOWED_HOSTS`. **Empty permits none**, whatever an administrator approves. Compose sets `mock-llm`. Adding a host lets projects send copies of real requests there, and be billed for them ([routing policies](routing-policies.md#live-shadow)) |
 
 A deployment's timeouts and deadline can be overridden for that deployment in the console or
 API. The effective values must satisfy `connect < first byte <= request deadline`; a
@@ -139,6 +141,7 @@ The same image as the control API, running `python -m app.lab.worker`
 | `LAB_DATA_PRIVATE_KEYS` | none | JSON `{"<key id>": "<base64url 32-byte X25519 private key>"}` | The keys that open evaluation items. A **secret**: give it to the worker only. Without it (or the development placeholder) evaluation runs fail with `LAB_DATA_KEYS_MISSING` |
 | `LAB_POLL_SECONDS` | `1.0` | 0 < x <= 60 | How often the worker looks for a queued run when idle |
 | `LAB_STALE_AFTER_SECONDS` | `120` | integer >= 10 | A running run whose heartbeat is older than this is failed with `WORKER_LOST` |
+| `CANARY_CHECK_SECONDS` | `10` | 0 < x <= 60 | How often the worker checks the guardrails of running canaries. The gateway stops serving a candidate whose last check is 120 seconds old ([ADR 0047](../adr/0047-policy-canaries.md)) |
 | `LAB_HEARTBEAT_FILE` | `/tmp/tenax-lab-worker.heartbeat` | a path | Touched on every loop and during a run; `--check` (the health check) reads its age |
 
 ### Web
@@ -171,6 +174,7 @@ The defaults are placeholders. Before a shared or hosted environment:
 | `INTERNAL_API_TOKEN` | A long random value shared by the control API, the gateway and the lab-worker only |
 | `LAB_DATA_PUBLIC_KEYS` and `LAB_DATA_ACTIVE_KEY_ID` (control API), `LAB_DATA_PRIVATE_KEYS` (lab-worker) | A keypair of their own, generated like the credential one. The private key goes to the worker only |
 | `LAB_LIVE_ALLOWED_HOSTS` | Only hosts whose calls you are willing to pay for from Lab; empty disables live Lab calls |
+| `LIVE_SHADOW_ALLOWED_HOSTS` | Only hosts that may see a copy of application requests; empty disables live shadow |
 | `UPSTREAM_ALLOWED_HOSTS` | Exactly the provider hosts you approve. Nothing else is reachable |
 | `UPSTREAM_REQUIRE_HTTPS` | `true` |
 | `WEB_ORIGINS` | The web app's public origin(s), exactly |

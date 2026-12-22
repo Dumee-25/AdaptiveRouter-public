@@ -119,7 +119,7 @@ class Settings(BaseSettings):
     # whose heartbeat stopped is declared lost.
     lab_poll_seconds: float = Field(default=1.0, gt=0, le=60)
     lab_stale_after_seconds: int = Field(default=120, ge=10)
-    # How often the worker checks the guardrails of running policy canaries (ADR 0046).
+    # How often the worker checks the guardrails of running policy canaries (ADR 0047).
     # Well under two minutes: the gateway stops serving a candidate whose guardrails
     # were last checked longer ago than that.
     canary_check_seconds: float = Field(default=10.0, gt=0, le=60)
