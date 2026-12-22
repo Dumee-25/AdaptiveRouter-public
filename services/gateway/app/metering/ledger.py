@@ -25,7 +25,7 @@ Budget periods are UTC days and UTC calendar months (SPEC.md section 14.2).
 """
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
@@ -157,14 +157,6 @@ class AttemptRecord:
     duration_ms: int | None = None
     usage: UsageRecord | None = None
     cost: CostRecord | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class BudgetView:
-    """A project's hard budgets as seen at routing time (not the atomic check)."""
-
-    remaining_usd: Decimal | None = None  # the tightest hard budget; None if none
-    budgets: tuple[UUID, ...] = field(default=())
 
 
 class Ledger(Protocol):
@@ -527,46 +519,6 @@ class SqlLedger:
                 "reconciled %d expired budget reservation(s) at their upper bound", expired
             )
         return expired
-
-
-async def budget_view(
-    connection: AsyncConnection, *, org_id: UUID | None, project_id: UUID, today: date
-) -> BudgetView:
-    """What the project's hard budgets have left this period, for the routing snapshot."""
-    rows = (
-        await connection.execute(
-            sa.select(
-                budget_accounts.c.id, budget_accounts.c.period, budget_accounts.c.limit_usd
-            ).where(
-                budget_accounts.c.project_id == project_id,
-                budget_accounts.c.limit_mode == "hard",
-                *([budget_accounts.c.org_id == org_id] if org_id is not None else []),
-            )
-        )
-    ).all()
-    if not rows:
-        return BudgetView()
-    keys = [(row.id, period_start(row.period, today)) for row in rows]
-    p = budget_periods
-    counters = {
-        (counter.budget_id, counter.period_start): counter
-        for counter in (
-            await connection.execute(
-                sa.select(p.c.budget_id, p.c.period_start, p.c.spent_usd, p.c.reserved_usd).where(
-                    p.c.budget_id.in_([budget_id for budget_id, _ in keys]),
-                    p.c.period_start >= min(start for _, start in keys),
-                )
-            )
-        ).all()
-    }
-    remaining: list[Decimal] = []
-    for row, key in zip(rows, keys, strict=True):
-        counter = counters.get(key)
-        used = (
-            ZERO if counter is None else Decimal(counter.spent_usd) + Decimal(counter.reserved_usd)
-        )
-        remaining.append(max(ZERO, Decimal(row.limit_usd) - used))
-    return BudgetView(remaining_usd=min(remaining), budgets=tuple(row.id for row in rows))
 
 
 def reservation_expiry(now: datetime, *, seconds: float) -> datetime:

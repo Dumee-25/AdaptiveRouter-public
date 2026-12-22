@@ -6,10 +6,11 @@ TTL cache would keep accepting it. Revisit with explicit invalidation if the
 lookup ever shows up in the latency budget.
 """
 
+import functools
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -66,35 +67,8 @@ class SqlKeyStore:
         self._reads = engine.execution_options(isolation_level="AUTOCOMMIT")
 
     async def find(self, key_hash: str) -> KeyRecord | None:
-        statement = (
-            sa.select(
-                virtual_api_keys.c.id,
-                virtual_api_keys.c.key_prefix,
-                virtual_api_keys.c.org_id,
-                virtual_api_keys.c.project_id,
-                virtual_api_keys.c.scopes,
-                virtual_api_keys.c.expires_at,
-                virtual_api_keys.c.revoked_at,
-                virtual_api_keys.c.rate_limit_rpm,
-                virtual_api_keys.c.rate_limit_tpm,
-                virtual_api_keys.c.max_concurrent_requests,
-                projects.c.environment,
-                projects.c.task_classes,
-                organizations.c.status.label("org_status"),
-            )
-            .select_from(
-                virtual_api_keys.join(
-                    projects,
-                    sa.and_(
-                        projects.c.id == virtual_api_keys.c.project_id,
-                        projects.c.org_id == virtual_api_keys.c.org_id,
-                    ),
-                ).join(organizations, organizations.c.id == virtual_api_keys.c.org_id)
-            )
-            .where(virtual_api_keys.c.key_hash == key_hash)
-        )
         async with self._reads.connect() as connection:
-            row = (await connection.execute(statement)).first()
+            row = (await connection.execute(_key_statement(), {"key_hash": key_hash})).first()
         if row is None:
             return None
         return KeyRecord(
@@ -120,3 +94,35 @@ class SqlKeyStore:
         except sa.exc.SQLAlchemyError:
             return False
         return True
+
+
+@functools.cache
+def _key_statement() -> sa.Select[Any]:
+    """The key lookup, built once with its parameter bound per call."""
+    return (
+        sa.select(
+            virtual_api_keys.c.id,
+            virtual_api_keys.c.key_prefix,
+            virtual_api_keys.c.org_id,
+            virtual_api_keys.c.project_id,
+            virtual_api_keys.c.scopes,
+            virtual_api_keys.c.expires_at,
+            virtual_api_keys.c.revoked_at,
+            virtual_api_keys.c.rate_limit_rpm,
+            virtual_api_keys.c.rate_limit_tpm,
+            virtual_api_keys.c.max_concurrent_requests,
+            projects.c.environment,
+            projects.c.task_classes,
+            organizations.c.status.label("org_status"),
+        )
+        .select_from(
+            virtual_api_keys.join(
+                projects,
+                sa.and_(
+                    projects.c.id == virtual_api_keys.c.project_id,
+                    projects.c.org_id == virtual_api_keys.c.org_id,
+                ),
+            ).join(organizations, organizations.c.id == virtual_api_keys.c.org_id)
+        )
+        .where(virtual_api_keys.c.key_hash == sa.bindparam("key_hash", type_=sa.String))
+    )

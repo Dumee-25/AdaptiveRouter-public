@@ -21,7 +21,6 @@ from app.metering.ledger import (
     ReservationStatus,
     SqlLedger,
     UsageRecord,
-    budget_view,
     period_start,
 )
 from app.metering.tables import (
@@ -447,28 +446,6 @@ async def test_concurrent_reservations_never_overspend_a_hard_budget(
     assert len(granted) == 6  # 6 x 0.15 = 0.90; a seventh would pass 1.00
     spent, reserved, _ = await counters(engine, budget)
     assert spent + reserved <= Decimal("1.00")
-
-
-async def test_the_routing_view_reports_the_tightest_hard_budget(
-    engine: AsyncEngine, ledger: SqlLedger
-) -> None:
-    await add_budget(engine, "5", period="monthly")
-    await add_budget(engine, "1", period="daily")
-    await add_budget(engine, "0.01", period="weekly_is_not_a_period", mode="soft")
-    request = start()
-    await ledger.begin(request)
-    await ledger.reserve(request, ordinal=1, amount_usd=Decimal("0.25"), expires_at=LATER)
-
-    async with engine.connect() as connection:
-        view = await budget_view(
-            connection, org_id=ORG, project_id=PROJECT, today=datetime.now(UTC).date()
-        )
-        empty = await budget_view(
-            connection, org_id=ORG, project_id=uuid.UUID(int=77), today=datetime.now(UTC).date()
-        )
-
-    assert view.remaining_usd == Decimal("0.75")
-    assert empty.remaining_usd is None
 
 
 def test_periods_are_utc_days_and_calendar_months() -> None:
