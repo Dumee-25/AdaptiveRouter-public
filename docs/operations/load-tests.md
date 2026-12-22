@@ -72,6 +72,40 @@ enough to accept or reject a 25 ms or 75 ms hypothesis, which are bucket bounds.
 
 ## Results
 
+### Phase 8, adaptive quality (2026-12-22)
+
+At `1224eb0`, on a fresh stack (the machine below), `tasks.py load --failures --rate 12`
+passed 19 of 19 on its first run:
+
+| Phase | Requests | req/s | Statuses | End to end p50 / p95 / p99 (ms) | Slowest (ms) | Overhead p50 / p95 |
+|---|---|---|---|---|---|---|
+| Paced, 12 a second | 247 | 12.4 | 247 × 200 | 42 / 82 / 102 | 110 | <= 50 / **<= 75 ms** |
+| Saturating, non-streaming | 1,225 | 60.7 | 1,225 × 200 | 250 / 323 / 513 | 672 | <= 250 / <= 500 ms |
+| Saturating, streaming | 1,129 | 56.1 | 1,129 × 200 | 280 / 339 / 404 | 420 | <= 250 / <= 250 ms |
+| A failing upstream (1 in 4) | 1,440 | 71.6 | 1,072 × 200, 368 × 503 | 236 / 272 / 331 | 580 | <= 250 / <= 500 ms |
+| Redis stopped for a third | 982 | 48.9 | 726 × 200, 256 × 503 | 250 / 315 / 747 | 794 | <= 250 / <= 500 ms |
+| PostgreSQL paused for a third | 859 | 42.6 | 818 × 200, 41 × 503 | 249 / 333 / 1,362 | **2,236** | <= 250 / <= 500 ms |
+
+Routing p95 was under 0.5 ms in every phase.
+
+Every request now also reads whether its policy has a canary and its project an approved
+live shadow, in statements it already ran. To see what that costs, the gateway of `main`
+(`b85140c`) and of this phase ran in turn on one stack and database, four runs each in the
+order old, new, new, old, old, new, new, old (`--duration 30 --rate 12`). No canary or live
+shadow was active. All eight runs passed.
+
+| | Before | After |
+|---|---|---|
+| Paced at 12 a second, end to end p50 | 37.6, 37.3, 36.9, 38.2 ms | 40.7, 38.7, 39.3, 39.1 ms |
+| Paced at 12 a second, end to end p95 | 72, 76, 71, 80 ms | 77, 79, 69, 74 ms |
+| Saturating, non-streaming | 64.5, 65.7, 67.1, 57.4 req/s | 60.0, 60.4, 62.5, 62.8 req/s |
+| Saturating, streaming | 54.6, 56.3, 56.4, 49.9 req/s | 52.9, 52.3, 52.8, 54.0 req/s |
+
+A typical request takes about 2 ms longer (every run after is above every run before). The
+p95 did not move. Throughput was 2 to 4% lower on average, which is within the spread of
+the four runs before, so these runs do not show whether it changed. The cost of a request
+in a running canary, or one sampled for live shadow, was not measured under load.
+
 ### Phase 7, a request waits out one database timeout (2026-12-19)
 
 ADR 0044. First, one request at a time against a 60 s pause (`docker compose pause
