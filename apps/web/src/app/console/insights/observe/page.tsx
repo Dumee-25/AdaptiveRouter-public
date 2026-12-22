@@ -4,6 +4,7 @@ import { Suspense } from "react";
 
 import { LiveRefresh } from "@/components/client/live-refresh";
 import { Provenance, WindowNote } from "@/components/insights";
+import { LiveShadowPanel, LiveShadowResults } from "@/components/live-shadow";
 import { StatTile, Tiles } from "@/components/insights-charts";
 import {
   Badge,
@@ -94,7 +95,7 @@ async function Observe({
             value={policyText(report.shadow_policy)}
             note={
               report.shadow_policy
-                ? "Evaluated beside it; never serves"
+                ? "Evaluated beside it; its choice is never the answer served"
                 : "Not set for this project"
             }
           />
@@ -116,6 +117,9 @@ async function Observe({
           </p>
         ) : null}
       </Panel>
+
+      <LiveShadowPanel context={context} />
+      <LiveShadowResults context={context} since={sinceFor(range, now)} />
 
       {report.shadow_decisions === 0 ? (
         <EmptyState title="No data: no shadow decisions in this window">

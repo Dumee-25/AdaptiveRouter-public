@@ -22,6 +22,7 @@ import type {
   RequestTrace,
   ShadowDecisionOut,
 } from "@/lib/control-api.types";
+import { rateInterval } from "@/lib/adaptive";
 import { attempt, call, requireConsoleContext } from "@/lib/dal";
 import {
   formatDuration,
@@ -302,6 +303,12 @@ function Candidates({
               <td className="num">{c.reliability ?? "—"}</td>
               <td>
                 {c.quality ? `${c.quality.value ?? "—"}` : "—"}
+                {c.quality?.interval ? (
+                  <span className="row-sub">
+                    {c.quality.samples} items;{" "}
+                    {rateInterval(c.quality.interval)}
+                  </span>
+                ) : null}
                 {c.quality?.source ? (
                   <span className="row-sub">{c.quality.source}</span>
                 ) : null}
@@ -339,6 +346,12 @@ function Margin({ margin }: { margin: MarginOut | null | undefined }) {
           ],
         ]}
       />
+      {margin.quality_intervals_overlap ? (
+        <p className="muted">
+          The two candidates&apos; quality intervals overlap: the evidence is
+          too thin to say which of them answers better.
+        </p>
+      ) : null}
       {flips.length > 0 ? (
         <>
           <p className="muted">
@@ -546,6 +559,16 @@ async function Trace({
               ),
             ],
             ["Provider", dash(r.served_provider)],
+            ...(r.canary
+              ? ([
+                  [
+                    "Canary",
+                    r.canary.arm === "candidate"
+                      ? "decided by the candidate version"
+                      : "decided by the active version",
+                  ],
+                ] as const)
+              : []),
             ["Route id", <Mono key="r">{r.route_id}</Mono>],
             ...(trace.keys_visible
               ? ([
@@ -618,6 +641,12 @@ async function Trace({
       >
         {trace.decision ? (
           <Decision decision={trace.decision} />
+        ) : trace.request.origin === "shadow" ? (
+          <Notice tone="neutral" title="A live shadow call">
+            The gateway made this call beside a served request, to the
+            deployment the shadow policy chose for it. The served request holds
+            the decisions.
+          </Notice>
         ) : trace.request.origin === "lab" ? (
           <Notice tone="neutral" title="Made by Tenax Lab">
             Tenax Lab made this call, so no routing decision is stored with it.

@@ -94,10 +94,13 @@ export function WindowFilters({
 }
 
 export function WindowNote({ window }: { window: InsightsWindow }) {
-  const basis =
-    window.basis === "request_started_at"
-      ? "Requests are placed by when they started; their attempts, usage and cost count with them."
-      : "Shadow decisions are placed by when they were recorded.";
+  const basis = {
+    request_started_at:
+      "Requests are placed by when they started; their attempts, usage and cost count with them.",
+    shadow_decision_created_at:
+      "Shadow decisions are placed by when they were recorded.",
+    live_shadow_created_at: "Live shadow calls are placed by when they ended.",
+  }[window.basis];
   return (
     <p className="muted window-note">
       {formatTimestamp(window.since)} to {formatTimestamp(window.until)}.{" "}

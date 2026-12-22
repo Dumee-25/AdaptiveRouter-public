@@ -33,6 +33,7 @@ export const PERMISSIONS = {
   labRun: "lab.run",
   labRunLive: "lab.run_live",
   evaluationsManage: "evaluations.manage",
+  shadowRunLive: "shadow.run_live",
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];

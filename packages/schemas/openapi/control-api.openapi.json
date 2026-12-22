@@ -1470,7 +1470,7 @@
             "type": "integer"
           },
           "guardrails": {
-            "$ref": "#/components/schemas/Guardrails-Input"
+            "$ref": "#/components/schemas/Guardrails"
           },
           "percent": {
             "description": "The candidate's share of routed requests",
@@ -1555,7 +1555,7 @@
             "title": "Ended At"
           },
           "guardrails": {
-            "$ref": "#/components/schemas/Guardrails-Output"
+            "$ref": "#/components/schemas/GuardrailsOut"
           },
           "id": {
             "format": "uuid",
@@ -1689,7 +1689,7 @@
             "title": "Ended At"
           },
           "guardrails": {
-            "$ref": "#/components/schemas/Guardrails-Output"
+            "$ref": "#/components/schemas/GuardrailsOut"
           },
           "id": {
             "format": "uuid",
@@ -4069,7 +4069,7 @@
         "title": "FlipConditionOut",
         "type": "object"
       },
-      "Guardrails-Input": {
+      "Guardrails": {
         "additionalProperties": false,
         "description": "When a canary is rolled back. Every limit compares the candidate with the baseline.",
         "properties": {
@@ -4136,13 +4136,10 @@
         "title": "Guardrails",
         "type": "object"
       },
-      "Guardrails-Output": {
-        "additionalProperties": false,
-        "description": "When a canary is rolled back. Every limit compares the candidate with the baseline.",
+      "GuardrailsOut": {
+        "description": "The limits as stored: decimals as text, like every amount this API returns.",
         "properties": {
           "max_failure_rate_increase": {
-            "default": "0.02",
-            "description": "Rolled back when the candidate's failure rate is higher by more than this and the 95% interval of the difference is above zero",
             "title": "Max Failure Rate Increase",
             "type": "string"
           },
@@ -4155,8 +4152,6 @@
                 "type": "null"
               }
             ],
-            "default": "1.5",
-            "description": "Rolled back when clearly more than 5% of the candidate's requests take longer than this many times the baseline's p95. Null: not judged",
             "title": "Max Latency P95 Ratio"
           },
           "max_mean_cost_ratio": {
@@ -4168,20 +4163,20 @@
                 "type": "null"
               }
             ],
-            "default": "2",
-            "description": "Rolled back when the candidate's mean cost per request exceeds this many times the baseline's. Null: not judged",
             "title": "Max Mean Cost Ratio"
           },
           "min_samples": {
-            "default": 50,
-            "description": "Finished requests each arm needs before latency and cost are judged, and before the canary may be promoted",
-            "maximum": 10000.0,
-            "minimum": 10.0,
             "title": "Min Samples",
             "type": "integer"
           }
         },
-        "title": "Guardrails",
+        "required": [
+          "min_samples",
+          "max_failure_rate_increase",
+          "max_latency_p95_ratio",
+          "max_mean_cost_ratio"
+        ],
+        "title": "GuardrailsOut",
         "type": "object"
       },
       "HealthHistory": {

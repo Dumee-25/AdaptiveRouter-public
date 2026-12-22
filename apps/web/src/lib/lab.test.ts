@@ -245,6 +245,22 @@ describe("readReport", () => {
       caveats: ["Not measurements."],
     };
     expect(readReport(report)).not.toBeNull();
+    // Reports stored before live runs were compared have no such part.
+    expect(readReport(report)?.comparison).toBeNull();
+    const comparison = {
+      reference: "p1",
+      held_out: { status: "held_out", overlapping_cases_left_out: 0 },
+      policies: [],
+      calibration: [],
+      notes: [],
+    };
+    expect(readReport({ ...report, comparison })?.comparison).toEqual(
+      comparison,
+    );
+    expect(
+      readReport({ ...report, comparison: { ...comparison, policies: [{}] } })
+        ?.comparison,
+    ).toBeNull();
     expect(readReport({ ...report, policies: [{ key: "p1" }] })).toBeNull();
     expect(readReport(null)).toBeNull();
   });

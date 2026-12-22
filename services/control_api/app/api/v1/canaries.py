@@ -54,13 +54,22 @@ class CanaryPromote(StrictModel):
     )
 
 
+class GuardrailsOut(BaseModel):
+    """The limits as stored: decimals as text, like every amount this API returns."""
+
+    min_samples: int
+    max_failure_rate_increase: str
+    max_latency_p95_ratio: str | None
+    max_mean_cost_ratio: str | None
+
+
 class CanaryOut(BaseModel):
     id: UUID
     policy: str
     baseline_version: int
     candidate_version: int
     percent: int
-    guardrails: Guardrails
+    guardrails: GuardrailsOut
     status: str = Field(description="running, promoted, rolled_back or stopped")
     end_reason: str | None
     created_at: datetime
@@ -130,7 +139,7 @@ def _fields(db: Db, canary: PolicyCanary, policy: RoutingPolicy, now: datetime) 
         baseline_version=numbers[canary.baseline_version_id],
         candidate_version=numbers[canary.candidate_version_id],
         percent=canary.percent,
-        guardrails=Guardrails.model_validate(canary.guardrails),
+        guardrails=GuardrailsOut.model_validate(canary.guardrails),
         status=canary.status,
         end_reason=canary.end_reason,
         created_at=utc(canary.created_at),

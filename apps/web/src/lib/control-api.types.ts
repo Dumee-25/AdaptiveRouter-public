@@ -230,7 +230,7 @@ export interface CalibrationReport {
 
 export interface CanaryCreate {
   candidate_version: number;
-  guardrails?: Guardrails-Input;
+  guardrails?: Guardrails;
   percent: number;
 }
 
@@ -243,7 +243,7 @@ export interface CanaryDetail {
   created_at: string;
   end_reason: string | null;
   ended_at: string | null;
-  guardrails: Guardrails-Output;
+  guardrails: GuardrailsOut;
   id: string;
   percent: number;
   policy: string;
@@ -266,7 +266,7 @@ export interface CanaryOut {
   created_at: string;
   end_reason: string | null;
   ended_at: string | null;
-  guardrails: Guardrails-Output;
+  guardrails: GuardrailsOut;
   id: string;
   percent: number;
   policy: string;
@@ -637,6 +637,22 @@ export interface FlipConditionOut {
   objective: string;
   reason?: string | null;
   runner_up_needs?: Record<string, unknown> | null;
+}
+
+/** When a canary is rolled back. Every limit compares the candidate with the baseline. */
+export interface Guardrails {
+  max_failure_rate_increase?: number | string;
+  max_latency_p95_ratio?: number | string | null;
+  max_mean_cost_ratio?: number | string | null;
+  min_samples?: number;
+}
+
+/** The limits as stored: decimals as text, like every amount this API returns. */
+export interface GuardrailsOut {
+  max_failure_rate_increase: string;
+  max_latency_p95_ratio: string | null;
+  max_mean_cost_ratio: string | null;
+  min_samples: number;
 }
 
 export interface HealthHistory {

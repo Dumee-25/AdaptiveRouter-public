@@ -75,6 +75,12 @@ const GROUPS: ReadonlyArray<{ title: string; items: readonly NavItem[] }> = [
         needs: PERMISSIONS.insightsRead,
         project: true,
       },
+      {
+        href: "/console/insights/calibration",
+        label: "Calibration",
+        needs: PERMISSIONS.insightsRead,
+        project: true,
+      },
     ],
   },
   {
