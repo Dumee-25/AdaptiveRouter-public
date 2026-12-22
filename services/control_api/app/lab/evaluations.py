@@ -34,8 +34,10 @@ from tenax_security.lab_data import LabDataOpener, LabDataSealer, item_context
 from tenax_security.vault import VaultError
 
 from app import audit
+from app.lab.comparison import HeldOutCheck, normalized
 from app.lab.gateway import LabGateway
 from app.lab.scoring import score
+from app.lab.workloads import Workload
 from app.models import (
     EvaluationItem,
     EvaluationRun,
@@ -208,6 +210,72 @@ def _instructions(opener: LabDataOpener, evaluation_set: EvaluationSet, version:
         context=item_context(
             evaluation_set.org_id, evaluation_set.id, version, INSTRUCTIONS_ORDINAL
         ),
+    )
+
+
+def held_out_check(
+    session: Session,
+    *,
+    project_id: UUID,
+    snapshot: RoutingSnapshotDocument,
+    workload: Workload,
+    opener: LabDataOpener | None,
+) -> HeldOutCheck:
+    """Which of the workload's cases repeat an item of the evaluation sets behind the
+    snapshot's quality evidence (SPEC.md 7.9: dataset leakage checks).
+
+    Items are opened here, in the worker, compared in memory and dropped; what leaves is
+    a count, and case ids that the report never lists."""
+    inputs: dict[str, set[str]] = {}
+    for case in workload.cases:
+        for message in case.messages:
+            if message.role == "user":
+                inputs.setdefault(normalized(message.content), set()).add(case.id)
+    unchecked: dict[str, str] = {}
+    checked: set[str] = set()
+    overlapping: set[str] = set()
+    items = 0
+    versions = {
+        found.name: found.version
+        for evidence in snapshot.evidence.values()
+        for found in evidence.evaluation_sets
+    }
+    for name, version in sorted(versions.items()):
+        evaluation_set = session.scalar(
+            select(EvaluationSet).where(
+                EvaluationSet.project_id == project_id, EvaluationSet.name == name
+            )
+        )
+        if evaluation_set is None or evaluation_set.version != version:
+            unchecked[name] = "VERSION_CHANGED"
+            continue
+        rows = session.scalars(
+            select(EvaluationItem).where(
+                EvaluationItem.evaluation_set_id == evaluation_set.id,
+                EvaluationItem.set_version == version,
+            )
+        ).all()
+        if not rows or len(rows) != evaluation_set.item_count:
+            unchecked[name] = "ITEMS_UNAVAILABLE"
+            continue
+        if opener is None:
+            unchecked[name] = "LAB_DATA_KEYS_MISSING"
+            continue
+        try:
+            for row in rows:
+                context = item_context(row.org_id, evaluation_set.id, version, row.ordinal)
+                content = json.loads(opener.open(row.sealed, context=context))
+                overlapping |= inputs.get(normalized(str(content["input"])), set())
+        except (VaultError, ValueError, KeyError):
+            unchecked[name] = "ITEMS_UNREADABLE"
+            continue
+        checked.add(name)
+        items += len(rows)
+    return HeldOutCheck(
+        items=items,
+        unchecked=unchecked,
+        checked=frozenset(checked),
+        overlapping=frozenset(overlapping),
     )
 
 

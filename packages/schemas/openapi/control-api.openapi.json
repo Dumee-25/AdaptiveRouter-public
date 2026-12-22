@@ -1401,6 +1401,65 @@
         "title": "BudgetUpdate",
         "type": "object"
       },
+      "CalibrationReport": {
+        "description": "What routing believed of the deployments it chose, against what then happened.",
+        "properties": {
+          "caveats": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Caveats",
+            "type": "array"
+          },
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "deployments": {
+            "items": {
+              "$ref": "#/components/schemas/DeploymentCalibration"
+            },
+            "title": "Deployments",
+            "type": "array"
+          },
+          "project": {
+            "$ref": "#/components/schemas/ProjectRef"
+          },
+          "provenance": {
+            "const": "measured",
+            "default": "measured",
+            "title": "Provenance",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "sample_limit": {
+            "title": "Sample Limit",
+            "type": "integer"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "window": {
+            "$ref": "#/components/schemas/InsightsWindow"
+          }
+        },
+        "required": [
+          "window",
+          "project",
+          "confidence",
+          "sample_limit",
+          "truncated",
+          "requests",
+          "deployments",
+          "caveats"
+        ],
+        "title": "CalibrationReport",
+        "type": "object"
+      },
       "CanaryCreate": {
         "additionalProperties": false,
         "properties": {
@@ -2150,6 +2209,42 @@
         "title": "Comparison",
         "type": "object"
       },
+      "CostCalibration": {
+        "properties": {
+          "calculated_usd": {
+            "title": "Calculated Usd",
+            "type": "string"
+          },
+          "estimated_usd": {
+            "title": "Estimated Usd",
+            "type": "string"
+          },
+          "pairs": {
+            "title": "Pairs",
+            "type": "integer"
+          },
+          "ratio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Calculated over estimated; 1.00 is a perfect estimate",
+            "title": "Ratio"
+          }
+        },
+        "required": [
+          "pairs",
+          "estimated_usd",
+          "calculated_usd",
+          "ratio"
+        ],
+        "title": "CostCalibration",
+        "type": "object"
+      },
       "CostOut": {
         "properties": {
           "amount_usd": {
@@ -2434,6 +2529,55 @@
           "policy"
         ],
         "title": "DefaultPolicyBody",
+        "type": "object"
+      },
+      "DeploymentCalibration": {
+        "properties": {
+          "alias": {
+            "title": "Alias",
+            "type": "string"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CostCalibration"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null without `spend.read`"
+          },
+          "deployment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeploymentRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latency": {
+            "$ref": "#/components/schemas/LatencyCalibration"
+          },
+          "reliability": {
+            "$ref": "#/components/schemas/ReliabilityCalibration"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "alias",
+          "deployment",
+          "requests",
+          "reliability",
+          "latency",
+          "cost"
+        ],
+        "title": "DeploymentCalibration",
         "type": "object"
       },
       "DeploymentCreate": {
@@ -4631,6 +4775,80 @@
         "title": "KeyRotate",
         "type": "object"
       },
+      "LatencyCalibration": {
+        "properties": {
+          "consistent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the interval includes no difference",
+            "title": "Consistent"
+          },
+          "median_difference_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RateInterval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null below six pairs"
+          },
+          "median_difference_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Difference Ms"
+          },
+          "observed_median_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed Median Ms"
+          },
+          "pairs": {
+            "title": "Pairs",
+            "type": "integer"
+          },
+          "predicted_median_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predicted Median Ms"
+          }
+        },
+        "required": [
+          "pairs",
+          "predicted_median_ms",
+          "observed_median_ms",
+          "median_difference_ms",
+          "median_difference_interval",
+          "consistent"
+        ],
+        "title": "LatencyCalibration",
+        "type": "object"
+      },
       "LatencyPoint": {
         "properties": {
           "bucket_start": {
@@ -5394,6 +5612,18 @@
             },
             "title": "Flip Conditions",
             "type": "array"
+          },
+          "quality_intervals_overlap": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "True when the evidence is too thin to say which of the two is better",
+            "title": "Quality Intervals Overlap"
           },
           "runner_up_deployment": {
             "title": "Runner Up Deployment",
@@ -6853,8 +7083,115 @@
         "title": "PublishedOut",
         "type": "object"
       },
-      "QualityOut": {
+      "QualityIntervalOut": {
         "properties": {
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "lower": {
+            "title": "Lower",
+            "type": "number"
+          },
+          "upper": {
+            "title": "Upper",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lower",
+          "upper"
+        ],
+        "title": "QualityIntervalOut",
+        "type": "object"
+      },
+      "QualityOut": {
+        "description": "A quality prior and what it rests on (explanation schema 4; earlier ones lack it).",
+        "properties": {
+          "capability_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capability Version"
+          },
+          "evaluated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluated At"
+          },
+          "evaluation_set": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluation Set"
+          },
+          "evaluation_set_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluation Set Version"
+          },
+          "interval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QualityIntervalOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "samples": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Samples"
+          },
+          "scored": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scored"
+          },
           "source": {
             "anyOf": [
               {
@@ -7197,6 +7534,58 @@
           "checks"
         ],
         "title": "ReadyResponse",
+        "type": "object"
+      },
+      "ReliabilityCalibration": {
+        "description": "The declared reliability against first attempts that ended.",
+        "properties": {
+          "consistent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consistent"
+          },
+          "interval": {
+            "$ref": "#/components/schemas/RateInterval"
+          },
+          "observed": {
+            "title": "Observed",
+            "type": "number"
+          },
+          "predicted": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predicted"
+          },
+          "samples": {
+            "title": "Samples",
+            "type": "integer"
+          },
+          "succeeded": {
+            "title": "Succeeded",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "predicted",
+          "observed",
+          "succeeded",
+          "samples",
+          "interval",
+          "consistent"
+        ],
+        "title": "ReliabilityCalibration",
         "type": "object"
       },
       "RequestCounts": {
@@ -12342,7 +12731,7 @@
             }
           },
           {
-            "description": "api (applications) or lab (Tenax Lab)",
+            "description": "api (applications), lab (Tenax Lab) or shadow",
             "in": "query",
             "name": "origin",
             "required": false,
@@ -12360,7 +12749,7 @@
                   "type": "null"
                 }
               ],
-              "description": "api (applications) or lab (Tenax Lab)",
+              "description": "api (applications), lab (Tenax Lab) or shadow",
               "title": "Origin"
             }
           },
@@ -13964,6 +14353,118 @@
         "summary": "Create an evaluation set",
         "tags": [
           "evaluations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/insights/calibration": {
+      "get": {
+        "description": "Reliability, latency and cost as each decision predicted them for the deployment it\nchose, and as that deployment's first attempt measured them. Cost is null without\n`spend.read`.",
+        "operationId": "get_calibration_api_v1_projects__project_id__insights_calibration_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Start of the window, inclusive (UTC). Default: 24 hours before `until`.",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "End of the window, exclusive (UTC). Default: now.",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "End of the window, exclusive (UTC). Default: now.",
+              "title": "Until"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed in, or the session has expired"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The role does not permit this, or CSRF failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such resource (or not yours)"
+          }
+        },
+        "summary": "Routing's estimates against what then happened",
+        "tags": [
+          "insights"
         ]
       }
     },
@@ -16233,7 +16734,7 @@
         ]
       },
       "put": {
-        "description": "Observe mode records what this version would have chosen next to what was served. It never changes the response and makes no upstream call.",
+        "description": "Observe mode records what this version would have chosen next to what was served. It never changes the response, and makes no upstream call unless live shadow is approved for that version (`PUT /projects/{project_id}/live-shadow`). Moving the shadow policy ends such an approval.",
         "operationId": "set_shadow_api_v1_projects__project_id__shadow_policy_put",
         "parameters": [
           {

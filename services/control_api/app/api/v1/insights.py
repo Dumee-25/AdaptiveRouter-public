@@ -18,9 +18,10 @@ from app.api.v1.common import DEFAULT_LIMIT, Limit, Offset
 from app.errors import COMMON_ERRORS
 from app.identity.deps import Auth, Db, Now, authorize_project
 from app.identity.rbac import Permission
-from app.insights import aggregates, live_shadow, observe
+from app.insights import aggregates, calibration, live_shadow, observe
 from app.insights.common import Scope, Window, authorize_scope
 from app.insights.schemas import (
+    CalibrationReport,
     LatencyReport,
     LiveShadowReport,
     ObserveModeReport,
@@ -157,3 +158,21 @@ def get_live_shadow_report(
     scope = Scope(org_id=project.org_id, project_id=project.id, role=role)
     window = Window.parse(since, until, now)
     return live_shadow.report(db, scope, window, project, shadow_version_id)
+
+
+@router.get(
+    "/projects/{project_id}/insights/calibration",
+    response_model=CalibrationReport,
+    summary="Routing's estimates against what then happened",
+    responses=COMMON_ERRORS,
+)
+def get_calibration(
+    project_id: UUID, auth: Auth, db: Db, now: Now, since: Since = None, until: Until = None
+) -> CalibrationReport:
+    """Reliability, latency and cost as each decision predicted them for the deployment it
+    chose, and as that deployment's first attempt measured them. Cost is null without
+    `spend.read`."""
+    project, role = authorize_project(db, auth, project_id, Permission.INSIGHTS_READ)
+    scope = Scope(org_id=project.org_id, project_id=project.id, role=role)
+    window = Window.parse(since, until, now)
+    return calibration.report(db, scope, window, project)

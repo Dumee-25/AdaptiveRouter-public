@@ -737,3 +737,92 @@ def test_observe_mode_without_shadow_decisions_is_empty(
     assert body["pairs"] == []
     assert body["estimates"] is None
     assert body["shadow_policy"] is None
+
+
+# --- calibration ------------------------------------------------------------------------------
+
+
+def test_calibration_holds_predictions_against_the_first_attempt(
+    owner: Actor,
+    org: dict[str, Any],
+    project: dict[str, Any],
+    engine: Engine,
+    clock: FakeClock,
+    people: ActorFactory,
+) -> None:
+    who = ids(org, project)
+    at = ago(clock, minutes=5)
+
+    def decided(**values: Any) -> Decided:
+        return Decided(candidates={"mock-fast": ("0.00002", 80)}, reliability=0.99, **values)
+
+    with Session(engine) as db:
+        for n in range(8):  # as predicted, but slower: 100 to 107 ms against 80
+            add_request(
+                db,
+                **who,
+                started_at=at,
+                calls=[Call(duration_ms=100 + n, cost="0.00003")],
+                decided=decided(),
+            )
+        fallback = [Call.failed("mock-fast"), Call(alias="mock-premium", kind="fallback")]
+        for _ in range(4):
+            add_request(db, **who, started_at=at, calls=fallback, decided=decided())
+        # A stream has a reliability and a cost, but no comparable duration.
+        add_request(
+            db, **who, started_at=at, calls=[Call(cost="0.00003")], streamed=True, decided=decided()
+        )
+        # None of these says anything about the numbers routing used:
+        add_request(db, **who, started_at=at, decided=decided(), origin="lab")
+        add_request(db, **who, started_at=at, decided=decided(reason="EXPLICIT_ALIAS"))
+        add_request(db, **who, started_at=at, calls=[Call(outcome="cancelled")], decided=decided())
+        add_request(db, **who, started_at=at, record_decision=False)
+
+    path = f"/api/v1/projects/{project['id']}/insights/calibration"
+    body = ok(owner.get(path))
+
+    assert (body["requests"], body["truncated"]) == (13, False)
+    (entry,) = body["deployments"]
+    assert (entry["alias"], entry["requests"]) == ("mock-fast", 13)
+    reliability = entry["reliability"]
+    assert (reliability["succeeded"], reliability["samples"]) == (9, 13)
+    assert reliability["predicted"] == 0.99
+    assert reliability["interval"]["upper"] < 0.99
+    assert reliability["consistent"] is False
+    latency = entry["latency"]
+    assert (latency["pairs"], latency["predicted_median_ms"]) == (8, 80)
+    assert (latency["observed_median_ms"], latency["median_difference_ms"]) == (103.5, 23.5)
+    assert latency["consistent"] is False
+    cost = entry["cost"]
+    assert (cost["pairs"], cost["estimated_usd"], cost["calculated_usd"], cost["ratio"]) == (
+        9,
+        "0.00018",
+        "0.00027",
+        "1.50",
+    )
+
+    viewer = member(people, owner, org, "viewer")
+    assert ok(viewer.get(path))["deployments"][0]["cost"] is None
+    stranger = people("stranger@globex.example")
+    create_org(stranger, "Globex")
+    error_of(stranger.get(path), 404, "NOT_FOUND")
+
+
+def test_calibration_says_nothing_without_a_prediction(
+    owner: Actor, org: dict[str, Any], project: dict[str, Any], engine: Engine, clock: FakeClock
+) -> None:
+    with Session(engine) as db:
+        add_request(
+            db,
+            **ids(org, project),
+            started_at=ago(clock, minutes=1),
+            decided=Decided(candidates={"mock-fast": (None, None)}),
+        )
+
+    body = ok(owner.get(f"/api/v1/projects/{project['id']}/insights/calibration"))
+
+    (entry,) = body["deployments"]
+    assert entry["reliability"]["predicted"] is None
+    assert entry["reliability"]["consistent"] is None
+    assert (entry["latency"]["pairs"], entry["latency"]["median_difference_ms"]) == (0, None)
+    assert (entry["cost"]["pairs"], entry["cost"]["ratio"]) == (0, None)

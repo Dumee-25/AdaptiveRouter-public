@@ -76,7 +76,7 @@ def list_requests(
         bool | None, Query(description="Only requests that did, or did not, fall back")
     ] = None,
     origin: Annotated[
-        RequestOrigin | None, Query(description="api (applications) or lab (Tenax Lab)")
+        RequestOrigin | None, Query(description="api (applications), lab (Tenax Lab) or shadow")
     ] = None,
     sort: Annotated[SortField, Query(description="cost_usd needs spend.read")] = "started_at",
     order: Annotated[SortOrder, Query()] = "desc",

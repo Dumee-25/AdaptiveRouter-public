@@ -350,6 +350,8 @@ def test_seed_publishes_activates_and_points_the_project_at_its_policies(
         "escalation",
         "failover",
         "quality-gated",
+        "quality-confident",
+        "labels-cheapest",
     }
     with Session(engine) as session:
         project = session.get(Project, DEV_PROJECT_ID)
@@ -403,7 +405,7 @@ def test_reseeding_adds_nothing_and_keeps_operator_choices(
     again = seed_dev_data(engine, options(), sealer=sealer, passwords=passwords)
 
     assert again.evaluation_results == 0
-    assert count(engine, RoutingPolicyVersion) == 6  # no new versions
+    assert count(engine, RoutingPolicyVersion) == 8  # no new versions
     with Session(engine) as session:
         project = session.get(Project, DEV_PROJECT_ID)
         assert project is not None

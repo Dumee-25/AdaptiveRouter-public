@@ -442,6 +442,59 @@ class LiveShadowReport(BaseModel):
     caveats: list[str]
 
 
+class ReliabilityCalibration(BaseModel):
+    """The declared reliability against first attempts that ended."""
+
+    predicted: float | None
+    observed: float
+    succeeded: int
+    samples: int
+    interval: RateInterval
+    # Whether the prediction lies inside the interval. Null without a prediction.
+    consistent: bool | None
+
+
+class LatencyCalibration(BaseModel):
+    pairs: int
+    predicted_median_ms: float | None
+    observed_median_ms: float | None
+    # The median of observed minus predicted, request by request.
+    median_difference_ms: float | None
+    median_difference_interval: RateInterval | None = Field(description="Null below six pairs")
+    consistent: bool | None = Field(description="Whether the interval includes no difference")
+
+
+class CostCalibration(BaseModel):
+    pairs: int
+    estimated_usd: str
+    calculated_usd: str
+    ratio: str | None = Field(description="Calculated over estimated; 1.00 is a perfect estimate")
+
+
+class DeploymentCalibration(BaseModel):
+    alias: str
+    deployment: DeploymentRef | None
+    requests: int
+    reliability: ReliabilityCalibration
+    latency: LatencyCalibration
+    cost: CostCalibration | None = Field(description="Null without `spend.read`")
+
+
+class CalibrationReport(BaseModel):
+    """What routing believed of the deployments it chose, against what then happened."""
+
+    provenance: Literal["measured"] = "measured"
+    window: InsightsWindow
+    project: ProjectRef
+    confidence: float
+    # The newest requests only, at most this many.
+    sample_limit: int
+    truncated: bool
+    requests: int
+    deployments: list[DeploymentCalibration]
+    caveats: list[str]
+
+
 # --- requests and traces ----------------------------------------------------------------------
 
 
@@ -572,9 +625,25 @@ class TokenEstimateOut(_Stored):
     source: str | None = None
 
 
+class QualityIntervalOut(_Stored):
+    confidence: float | None = None
+    lower: float
+    upper: float
+
+
 class QualityOut(_Stored):
+    """A quality prior and what it rests on (explanation schema 4; earlier ones lack it)."""
+
     value: float | None = None
     source: str | None = None
+    samples: int | None = None
+    interval: QualityIntervalOut | None = None
+    evaluation_set: str | None = None
+    evaluation_set_version: int | None = None
+    capability_version: int | None = None
+    evaluated_at: datetime | None = None
+    # What a weighted policy scored: the pass rate, or its lower bound.
+    scored: float | None = None
 
 
 class PriceOut(_Stored):
@@ -613,6 +682,10 @@ class MarginOut(_Stored):
     score_margin: float | None = None
     compared: dict[str, Any] | None = None
     flip_conditions: list[FlipConditionOut] = []
+    quality_intervals_overlap: bool | None = Field(
+        default=None,
+        description="True when the evidence is too thin to say which of the two is better",
+    )
 
 
 class DecisionOut(BaseModel):

@@ -100,6 +100,7 @@ class Decided:
     )
     policy_version_id: uuid.UUID | None = None
     reason: str = "highest_score"
+    reliability: float | None = None
 
 
 def explanation(decided: Decided, task_class: str = "general") -> dict[str, Any]:
@@ -110,6 +111,8 @@ def explanation(decided: Decided, task_class: str = "general") -> dict[str, Any]
             candidate["estimated_cost_usd"] = cost
         if latency is not None:
             candidate["predicted_latency_ms"] = latency
+        if decided.reliability is not None:
+            candidate["reliability"] = decided.reliability
         candidate["score"] = 0.8 if alias == decided.selected else 0.7
         candidates.append(candidate)
     ranking = [decided.selected] if decided.selected else []

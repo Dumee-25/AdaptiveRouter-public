@@ -215,6 +215,19 @@ export interface BudgetUpdate {
   limit_usd?: number | string | null;
 }
 
+/** What routing believed of the deployments it chose, against what then happened. */
+export interface CalibrationReport {
+  caveats: Array<string>;
+  confidence: number;
+  deployments: Array<DeploymentCalibration>;
+  project: ProjectRef;
+  provenance?: "measured";
+  requests: number;
+  sample_limit: number;
+  truncated: boolean;
+  window: InsightsWindow;
+}
+
 export interface CanaryCreate {
   candidate_version: number;
   guardrails?: Guardrails-Input;
@@ -336,6 +349,13 @@ export interface Comparison {
   state: "collecting" | "within_guardrails" | "breached";
 }
 
+export interface CostCalibration {
+  calculated_usd: string;
+  estimated_usd: string;
+  pairs: number;
+  ratio: string | null;
+}
+
 export interface CostOut {
   amount_usd: string;
   currency?: "USD";
@@ -385,6 +405,15 @@ export interface DecisionView {
 
 export interface DefaultPolicyBody {
   policy: string;
+}
+
+export interface DeploymentCalibration {
+  alias: string;
+  cost: CostCalibration | null;
+  deployment: DeploymentRef | null;
+  latency: LatencyCalibration;
+  reliability: ReliabilityCalibration;
+  requests: number;
 }
 
 export interface DeploymentCreate {
@@ -711,6 +740,15 @@ export interface KeyRotate {
   grace_seconds?: number;
 }
 
+export interface LatencyCalibration {
+  consistent: boolean | null;
+  median_difference_interval: RateInterval | null;
+  median_difference_ms: number | null;
+  observed_median_ms: number | null;
+  pairs: number;
+  predicted_median_ms: number | null;
+}
+
 export interface LatencyPoint {
   bucket_start: string;
   by_status: Record<string, number>;
@@ -849,6 +887,7 @@ export interface LoginRequest {
 export interface MarginOut {
   compared?: Record<string, unknown> | null;
   flip_conditions?: Array<FlipConditionOut>;
+  quality_intervals_overlap?: boolean | null;
   runner_up_deployment: string;
   score_margin?: number | null;
 }
@@ -1113,7 +1152,21 @@ export interface PublishedOut {
   warnings: Array<IssueOut>;
 }
 
+export interface QualityIntervalOut {
+  confidence?: number | null;
+  lower: number;
+  upper: number;
+}
+
+/** A quality prior and what it rests on (explanation schema 4; earlier ones lack it). */
 export interface QualityOut {
+  capability_version?: number | null;
+  evaluated_at?: string | null;
+  evaluation_set?: string | null;
+  evaluation_set_version?: number | null;
+  interval?: QualityIntervalOut | null;
+  samples?: number | null;
+  scored?: number | null;
   source?: string | null;
   value?: number | null;
 }
@@ -1168,6 +1221,16 @@ export interface ReadyResponse {
   checks: Record<string, "ok" | "failed" | "pending">;
   service: "control-api";
   status: "ok" | "unavailable";
+}
+
+/** The declared reliability against first attempts that ended. */
+export interface ReliabilityCalibration {
+  consistent: boolean | null;
+  interval: RateInterval;
+  observed: number;
+  predicted: number | null;
+  samples: number;
+  succeeded: number;
 }
 
 export interface RequestCounts {
