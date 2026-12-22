@@ -383,12 +383,12 @@ docs/                    architecture, ADRs, API and operations notes
 
 ## Current limitations
 
-- **One gateway process keeps the overhead hypothesis (p95 <= 75 ms, SPEC.md 16.3) up to
-  about 15 requests a second**, and serves 58 to 64 a second at saturation, on the
-  development machine. The pilot is supported up to 12 a second per process
-  ([load tests](docs/operations/load-tests.md#results),
-  [pilot envelope](docs/operations/pilot-envelope.md#how-much)). Fewer round trips to
-  PostgreSQL and Redis per request is what would raise it further.
+- **The pilot is supported up to 20 requests a second per gateway process.** On the
+  development machine, against the mock model, one process kept the overhead hypothesis
+  (p95 <= 75 ms, SPEC.md 16.3) at every rate tried, up to 40 a second, and served 105 to 127
+  a second at saturation ([load tests](docs/operations/load-tests.md#results),
+  [pilot envelope](docs/operations/pilot-envelope.md#how-much)). At saturation the overhead
+  is over the target, and some off-path telemetry is dropped.
 - **A catalog change takes up to 2 seconds to reach the gateway** (ADR 0043): disabling a
   provider account, replacing a credential or re-pointing an alias. Revoking a key or
   rolling back a policy still applies on the next request.

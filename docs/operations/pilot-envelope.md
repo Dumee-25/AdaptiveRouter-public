@@ -24,11 +24,13 @@ written down". Anything outside this page is not supported until the owner says 
 
 ## How much
 
-Measured in Phase 7 ([load tests](load-tests.md#results)): one gateway process serves 58
-to 64 requests a second on the development machine before it saturates a CPU, and keeps
-its overhead within SPEC.md 16.3's hypothesis (p95 <= 75 ms) up to about 15 requests a
-second of independent traffic. So the pilot is supported up to **12 requests a second per
-gateway process** on comparable hardware. Above that, run more gateway processes behind
+Measured after Phase 7 ([load tests](load-tests.md#results)), on projects without a budget
+and with a hard one: one gateway process serves 105 to 127 requests a second on the
+development machine before it saturates a CPU, and keeps its overhead within SPEC.md 16.3's
+hypothesis (p95 <= 75 ms) at every rate tried, up to 40 requests a second of independent
+traffic. The pilot is supported up to **20 requests a second per gateway process** on
+comparable hardware; the rest is margin for hosts, networks and traffic that differ from the
+test's. Above that, run more gateway processes behind
 the proxy (they are stateless and share PostgreSQL and Redis; each holds up to 30
 database connections by default) and measure again with `tasks.py load --rate`.
 
@@ -50,8 +52,8 @@ production key; the defaults are unlimited.
   serve them unlimited or unrecorded. Applications must retry with backoff.
 - If PostgreSQL stalls rather than stops, a request waits out one database timeout
   (2 s) at most before it is answered or refused (ADR 0044). A request caught that way
-  can be left `in_progress` without its attempt records; its budget hold is charged at
-  its upper bound when it expires.
+  can be left `in_progress` without its attempt records, even if it was refused; its
+  budget hold is charged at its upper bound when it expires.
 
 ## What is kept
 

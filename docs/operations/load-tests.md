@@ -8,7 +8,7 @@ load are refused safely.
 
 ```bash
 uv run scripts/tasks.py up
-uv run scripts/tasks.py load --failures --duration 20 --rate 12 --concurrency 16 --out load.json
+uv run scripts/tasks.py load --failures --duration 20 --rate 20 --concurrency 16 --out load.json
 ```
 
 Nothing billable is called: the traffic goes to the bundled mock upstream through the
@@ -34,7 +34,8 @@ Two kinds of load (ADR 0042):
   (Poisson) spacing, from enough client threads that none waits on another, as
   independent users send them. This is the "representative local load" the overhead
   hypothesis is checked under, at the rate the [pilot envelope](pilot-envelope.md#how-much)
-  supports.
+  supports. It lasts at least 60 s, whatever `--duration` says, and starts after 10 s of
+  rest ([why](#why-the-paced-phase-lasts-a-minute)).
 - **Saturating** (closed loop): `--concurrency` clients each send their next request as
   soon as the last one is answered. This finds the process's capacity. Past capacity,
   requests wait their turn inside the process, so overhead grows with the queue whatever
@@ -50,15 +51,37 @@ enough to accept or reject a 25 ms or 75 ms hypothesis, which are bucket bounds.
 | Phase | Traffic | Passes when |
 |---|---|---|
 | Warm-up | `tenax/auto`, non-streaming, saturating | (not checked) |
-| Paced | the same, at `--rate` a second | every request `200`; routing p95 <= 25 ms; overhead p95 <= 75 ms |
+| Paced | the same, at `--rate` a second, for at least 60 s after a rest | every request `200`; routing p95 <= 25 ms; overhead p95 <= 75 ms (the report gives the share of requests within it) |
 | Saturating, non-streaming | the same, `--concurrency` clients | every request `200`; routing p95 <= 25 ms; capacity above the paced rate |
 | Saturating, streaming | `stream: true` | every request `200` |
 | A failing upstream (`--failures`) | one request in four names `mock-503`, a deployment that always answers 503 | healthy traffic is still served; every refusal is retryable; the failing deployment's circuit opens |
 | Redis outage | Redis is stopped for the middle third, then started | requests are refused (not served without limits), every refusal is retryable, the gateway serves again afterwards |
 | Database pause | PostgreSQL is paused for the middle third | requests are refused (not served unrecorded), every refusal is retryable, no request takes longer than 3 s (one database timeout and its other work, ADR 0044), the gateway serves again afterwards |
 
+## Why the paced phase lasts a minute
+
+The check allows one request in twenty over 75 ms. Slow requests come in bursts, a few
+that overlap or a short stall of the host, so in 20 s at 12 a second (about 240 requests)
+two or three bursts decide the answer. The phase also began the moment a saturating
+warm-up ended. On the code before ADR 0045, with the same arrivals every time, the same
+gateway gave:
+
+| Paced phase, 12 a second, after a 20 s warm-up | Overhead <= 75 ms | Mean overhead |
+|---|---|---|
+| 20 s, at once (as it was) | 98.0%, 95.6%, 96.8%, 96.8%, 95.1% | 36 to 40 ms |
+| 20 s, after 10 s of rest | 95.1%, 97.6%, 98.8%, 98.0%, 94.7% (fails) | 36 to 41 ms |
+| 60 s, at once | 96.6%, 96.8%, 98.4%, 94.6% (fails) | 37 to 40 ms |
+| 60 s, after 10 s of rest (as it is now) | 98.1%, 99.3%, 98.2%, 97.8%, 97.4% | 35 to 38 ms |
+
+Each change alone still left one run below the limit. With both, five runs stayed within two
+points of each other and more than two points clear of it. These are few runs, and the "60 s,
+at once" ones were made after the others, not between them. The code since ADR 0045 is
+further from the limit: 99.6% to 100% in nine runs of the first, second and last kinds.
+
 ## Limits of this test
 
+- The seeded project has no budget, and its key has no limits, so `tasks.py load` does not
+  exercise either. A budget has its own cost: the results below include runs with one.
 - One machine runs the clients, the gateway, PostgreSQL, Redis and the mock; they compete
   for CPU. A gateway on its own host does better, not worse.
 - One gateway process. The gateway is stateless; more processes scale it, sharing
@@ -71,6 +94,94 @@ enough to accept or reject a 25 ms or 75 ms hypothesis, which are bucket bounds.
   pilot's hardware before quoting a number.
 
 ## Results
+
+### Fewer round trips per request (2026-12-22)
+
+ADR 0045, on the same machine as below (Docker 29.10.1). Old code (`b85140c`) and new ran on
+one stack with its own database, by swapping the gateway image between alternating runs:
+three pairs, each a 15 s saturating warm-up, 15 s of rest, one client alone for 20 s, 60 s
+paced at each rate, then 15 s saturating. Both sides of a pair got the same arrivals. All
+232,000 requests of the comparison were answered `200`.
+
+Share of requests with overhead <= 75 ms (the hypothesis holds where it is at least 95%):
+
+| | Old | New | Old, mean | New, mean |
+|---|---|---|---|---|
+| **No budget** (the seeded project) | | | | |
+| 12 a second | 98.6%, 100%, 99.2% | 99.9%, 100%, 100% | 31 to 33 ms | 14 to 15 ms |
+| 15 a second | 99.3%, 98.2%, 97.4% | 100%, 100%, 100% | 32 to 35 ms | 14 to 15 ms |
+| 20 a second | 96.4%, 96.6%, 97.0% | 99.9%, 100%, 99.8% | 36 ms | 15 ms |
+| 25 a second | 95.7%, **93.1%, 94.2%** | 100%, 100%, 100% | 39 to 41 ms | 14 to 16 ms |
+| 30, 35 and 40 a second (two runs each) | not run | 99.8% to 100% | | 15 to 17 ms |
+| **One hard monthly budget** | | | | |
+| 12 a second | **93.2%, 91.5%, 94.1%** | 98.9%, 99.6%, 100% | 55 to 57 ms | 20 to 21 ms |
+| 15 a second | **92.7%, 86.7%, 87.4%** | 98.9%, 100%, 100% | 56 to 61 ms | 19 to 21 ms |
+| 20 a second | **73.2%, 75.3%, 78.1%** | 99.2%, 99.8%, 99.8% | 67 to 73 ms | 19 to 21 ms |
+| 30, 35 and 40 a second (two runs each) | not run | 99.7% to 100% | | 20 to 22 ms |
+
+| | Old | New |
+|---|---|---|
+| One client alone, mean overhead, no budget | 24.6, 25.8, 25.4 ms | 14.0, 12.8, 12.0 ms |
+| One client alone, mean overhead, a budget | 43.5, 45.1, 46.5 ms | 15.3, 15.6, 15.6 ms |
+| 16 saturating clients, no budget | 66, 68, 68 req/s | 118, 127, 125 req/s |
+| 16 saturating clients, a budget | 46, 45, 46 req/s | 107, 105, 107 req/s |
+
+What it shows:
+
+- **Overhead p95 <= 75 ms: met at every rate measured, up to 40 requests a second per
+  process**, with and without a budget. No limit was found; higher rates were not tried.
+  The pilot envelope supports 20.
+- **With a hard budget the old code did not meet it even at 12 a second**, the rate the
+  envelope supported. Nobody had measured it: the load test's project has no budget. Part
+  of that cost grew with use, because every reservation summed the project's costs of the
+  period: about 86,000 to 113,000 rows during these runs, and 57 ms for one traced request
+  later, at about 260,000. The new code reads that sum once per period.
+- The old code did better here than in the runs of 2026-12-19, when it failed at 20 a second
+  in shorter runs. The host differs from day to day; only runs of one comparison can be
+  set against each other.
+- **Off-path telemetry is still dropped at saturation**, and more of it, since more requests
+  are served: about 1,900 to 2,100 of some 3,700 records in 15 s without a budget, against
+  about 600 of 2,000. None was dropped in any paced run, up to 40 a second.
+
+Each change was then measured in turn, as an image of its own on top of the one before,
+three rounds with the order reversed in the second:
+
+| | Alone, no budget | Saturated, no budget | Alone, a budget | Saturated, a budget |
+|---|---|---|---|---|
+| Before | 26.1, 26.1, 26.2 ms | 67, 64, 63 req/s | 48.8, 51.6, 51.3 ms | 46, 46, 46 req/s |
+| Routing state in one statement | 23.0, 25.1, 26.4 ms | 79, 61, 64 req/s | 45.5, 47.6, 47.9 ms | 55, 54, 54 req/s |
+| Rows written together, last attempt with the outcome, no reservation without a budget | 13.1, 14.7, 14.1 ms | 115, 108, 117 req/s | 18.4, 18.1, 18.2 ms | 80, 80, 83 req/s |
+| Prepared statements kept | 12.7, 12.9, 13.2 ms | 122, 128, 115 req/s | 17.1, 17.3, 17.2 ms | 80, 83, 81 req/s |
+| Off-path telemetry in one statement | 12.2, 12.4, 12.6 ms | 117, 105, 123 req/s | 17.3, 17.7, 17.8 ms | 83, 84, 81 req/s |
+| Holds and settlements in one statement | not run (no budget, no hold) | | 15.2, 15.6, 16.3 ms | 107, 104, 106 req/s |
+
+The writes and the holds made most of the difference. The combined read helped in every
+round with a budget, but clearly in only one of three without, so there its effect is within
+the noise. Keeping prepared statements took about 1 ms off a request on its own and nothing
+clear off a saturated process. The telemetry change made no difference to latency beyond the
+noise; without a budget it cut the gateway's CPU for a request on its own from about 18 to
+15 ms.
+
+A stalled database was compared too: PostgreSQL paused for 6 s under 16 saturating clients,
+twice for each, with a hard budget. The slowest request took 2.4 s on the old code and 2.2 s
+on the new, and every request in the ledger had its decision. The requests left `in_progress`
+without an attempt were 9 and 9 on the old code, 7 and 7 on the new; requests answered `200`
+but not closed in the ledger were 6 and 6, then 2 and 2.
+
+Then the whole test on a fresh stack, `tasks.py load --failures`, once at `--rate 12` and
+once at 20. All 19 checks passed both times. At 12 a second 99.7% of requests were within
+75 ms, at 20 all of them. The run at 20:
+
+| Phase | Requests | req/s | Statuses | End to end p50 / p95 / p99 (ms) | Slowest (ms) | Overhead p50 / p95 |
+|---|---|---|---|---|---|---|
+| Paced, 20 a second for 60 s | 1,231 | 20.5 | 1,231 × 200 | 19 / 30 / 47 | 60 | <= 25 / **<= 25 ms** |
+| Saturating, non-streaming | 2,509 | 125.0 | 2,509 × 200 | 125 / 152 / 196 | 226 | <= 100 / <= 250 ms |
+| Saturating, streaming | 1,926 | 95.9 | 1,926 × 200 | 163 / 198 / 218 | 237 | <= 75 / <= 100 ms |
+| A failing upstream (1 in 4) | 2,739 | 136.3 | 2,051 × 200, 688 × 503 | 121 / 143 / 211 | 425 | <= 100 / <= 250 ms |
+| Redis stopped for a third | 1,769 | 88.1 | 1,446 × 200, 323 × 503 | 124 / 146 / 211 | 542 | <= 100 / <= 250 ms |
+| PostgreSQL paused for a third | 1,726 | 86.1 | 1,683 × 200, 43 × 503 | 119 / 150 / 1,234 | **2,108** | <= 100 / <= 250 ms |
+
+Routing p95 was under 0.5 ms in every phase.
 
 ### Phase 7, a request waits out one database timeout (2026-12-19)
 
@@ -126,8 +237,8 @@ varies by. Two 60 s paced runs at 12 a second on it gave 98.5% and 96.7% under 7
 (35 and 37 ms mean), as before the change (below).
 
 The original code was also close to the threshold in this short phase right after a
-saturating warm-up (95.1% to 97.6%), so a single `tasks.py load` run can fail its overhead
-check on noise alone. The 60 s paced runs are the steadier measure.
+saturating warm-up (95.1% to 97.6%), so a single `tasks.py load` run could fail its overhead
+check on noise alone. The phase has since been [made longer](#why-the-paced-phase-lasts-a-minute).
 
 ### Phase 7, with the catalog cache (2026-12-19)
 
@@ -245,9 +356,9 @@ time with 16 saturating clients:
 (The load test's own figures are lower than these, which come from a lighter client.)
 
 The next step, caching each project's catalog for a short time, was the owner's decision
-against ADR 0019; it is ADR 0043, measured above. Left for later: fewer, combined reads in
-the routing snapshot, fewer write transactions per request, building the remaining
-statements once.
+against ADR 0019; it is ADR 0043, measured above. What was then left for later (combined
+reads in the routing snapshot, fewer write transactions per request, the remaining
+statements built once) is ADR 0045, also above.
 
 ### Phase 7, first run (before the efficiency changes)
 
