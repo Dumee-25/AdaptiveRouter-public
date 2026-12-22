@@ -23,6 +23,7 @@ from app.api.v1 import (
     audit_events,
     auth,
     budgets,
+    canaries,
     deployments,
     evaluations,
     insights,
@@ -176,6 +177,7 @@ def create_app(
     app.include_router(deployments.router)
     app.include_router(aliases.router)
     app.include_router(policies.router)
+    app.include_router(canaries.router)
     app.include_router(keys.router)
     app.include_router(budgets.router)
     app.include_router(audit_events.router)

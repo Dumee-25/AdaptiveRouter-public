@@ -36,6 +36,20 @@ routing_policy_versions = sa.Table(
     sa.Column("document_hash", sa.String),
 )
 
+# A candidate version on a share of a policy's requests (ADR 0046). Read only.
+policy_canaries = sa.Table(
+    "policy_canaries",
+    metadata,
+    sa.Column("id", sa.Uuid, primary_key=True),
+    sa.Column("project_id", sa.Uuid),
+    sa.Column("policy_id", sa.Uuid),
+    sa.Column("baseline_version_id", sa.Uuid),
+    sa.Column("candidate_version_id", sa.Uuid),
+    sa.Column("percent", sa.Integer),
+    sa.Column("status", sa.String),
+    sa.Column("checked_at", sa.DateTime(timezone=True)),
+)
+
 evaluation_sets = sa.Table(
     "evaluation_sets",
     metadata,

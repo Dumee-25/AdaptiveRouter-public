@@ -190,6 +190,17 @@ async def test_a_lab_request_is_recorded_as_such_with_no_key(
     assert (row.origin, row.key_id, row.requested_model) == ("lab", None, "lab/benchmark")
 
 
+async def test_a_canary_request_keeps_its_canary_and_arm(
+    engine: AsyncEngine, ledger: SqlLedger
+) -> None:
+    canary = uuid.uuid4()
+    await ledger.begin(start(canary_id=canary, canary_arm="candidate"))
+
+    async with engine.connect() as connection:
+        row = (await connection.execute(sa.select(inference_requests))).one()
+    assert (row.origin, row.canary_id, row.canary_arm) == ("api", canary, "candidate")
+
+
 # --- the routing decision, written with its request (ADR 0034) -------------------------------
 
 FAST_ID = uuid.UUID(int=0xFA57)

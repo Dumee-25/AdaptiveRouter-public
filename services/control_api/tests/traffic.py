@@ -155,6 +155,7 @@ def add_request(
     decided: Decided | None = None,
     record_decision: bool = True,
     origin: str = "api",
+    canary: tuple[uuid.UUID, str] | None = None,
 ) -> InferenceRequest:
     """One request and everything recorded about it, committed."""
     calls = [Call()] if calls is None else calls
@@ -173,6 +174,8 @@ def add_request(
         task_class=task_class,
         streamed=streamed,
         origin=origin,
+        canary_id=None if canary is None else canary[0],
+        canary_arm=None if canary is None else canary[1],
         status=status,
         error_code=error_code,
         attempt_count=len(sent),

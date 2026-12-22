@@ -63,6 +63,7 @@ from app.routing.recorder import (
 from app.routing.service import (
     POLICY_HEADER,
     RoutingService,
+    assign_policy,
     explain_ineligible,
     policy_name_from_header,
     routing_request,
@@ -442,6 +443,11 @@ async def _serve(
     served_policy = snapshot.served
     if served_policy is None:  # snapshot() raises POLICY_NOT_FOUND; this is belt and braces
         raise GatewayError(ErrorCode.POLICY_NOT_FOUND, "No routing policy applies to this request.")
+    # Under a canary, a share of the requests is decided by the candidate version.
+    assignment = assign_policy(
+        snapshot, served_policy, request_id=request_id, explicit=named is not None
+    )
+    served_policy = assignment.policy
     policy = served_policy.ref
 
     features = routing_request(
@@ -501,6 +507,8 @@ async def _serve(
         task_class=resolved.task_class,
         streamed=chat.stream,
         started_at=started_at,
+        canary_id=assignment.canary_id,
+        canary_arm=assignment.arm,
     )
     await _begin(ledger, start, served_record, timeout_seconds=state_timeout)
     # From here the request is governed and recorded: its outcome is counted with its

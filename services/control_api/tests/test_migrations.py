@@ -48,6 +48,7 @@ TABLES = {
     "benchmark_runs",
     "benchmark_results",
     "auth_throttles",
+    "policy_canaries",
 }
 
 
@@ -71,7 +72,7 @@ def migrated_engine(sqlite_url: str) -> Engine:
 def test_there_is_exactly_one_head() -> None:
     script = ScriptDirectory.from_config(alembic_config())
 
-    assert script.get_heads() == ["0010"]
+    assert script.get_heads() == ["0011"]
 
 
 def test_upgrade_renders_offline_without_a_database() -> None:
@@ -95,7 +96,7 @@ def test_upgrade_renders_offline_without_a_database() -> None:
         if line.startswith("GRANT") and " ON " in line and "SCHEMA" not in line
         for table in line.split(" ON ", 1)[1].split(" TO ", 1)[0].split(",")
     }
-    assert "virtual_api_keys" in granted
+    assert {"virtual_api_keys", "policy_canaries"} <= granted
     assert granted.isdisjoint({"users", "sessions", "audit_events", "organization_memberships"})
     assert granted.isdisjoint({"evaluation_items", "auth_throttles", "deployment_health"})
 

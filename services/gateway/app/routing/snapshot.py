@@ -39,6 +39,15 @@ class LoadedPolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class LoadedCanary:
+    """A running canary of the served policy, whose guardrails are being checked."""
+
+    canary_id: UUID
+    percent: int
+    candidate: LoadedPolicy
+
+
+@dataclass(frozen=True, slots=True)
 class QualityRecord:
     """One evaluation result: valid for this set version and this capability version only."""
 
@@ -72,6 +81,8 @@ class RoutingSnapshot:
     output_stats: OutputStatsRecord = field(default_factory=OutputStatsRecord)
     # What the tightest hard budget has left this period; None when there is none.
     budget_remaining_usd: Decimal | None = None
+    # Set only while the candidate may be served (see SqlRoutingStore).
+    canary: LoadedCanary | None = None
 
 
 @dataclass(frozen=True, slots=True)

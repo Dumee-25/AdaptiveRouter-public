@@ -23,17 +23,19 @@ import logging
 import math
 import re
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from uuid import UUID
 
 from adaptive_router import (
+    Arm,
     Decision,
     OutputTokenStats,
     PolicyDocument,
     QualityResult,
     RoutingInputs,
     RoutingRequest,
+    assign_arm,
 )
 from adaptive_router.policies import NAME_PATTERN
 
@@ -101,6 +103,30 @@ def with_policy_timeouts(deployment: Deployment, policy: PolicyDocument) -> Depl
             deployment.request_deadline_seconds, policy.constraints.deadline_ms / 1000
         ),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Assignment:
+    """The policy version a request is decided under, and the canary arm that is, if any."""
+
+    policy: LoadedPolicy
+    canary_id: UUID | None = None
+    arm: Arm | None = None
+
+
+def assign_policy(
+    snapshot: RoutingSnapshot, served: LoadedPolicy, *, request_id: str, explicit: bool
+) -> Assignment:
+    """The baseline, or the candidate for its share of a running canary (ADR 0046).
+
+    A request that names its deployment makes no routing choice, so it is in neither
+    arm: counting it would dilute the comparison.
+    """
+    canary = snapshot.canary
+    if canary is None or explicit:
+        return Assignment(served)
+    arm = assign_arm(str(canary.canary_id), request_id, percent=canary.percent)
+    return Assignment(canary.candidate if arm == "candidate" else served, canary.canary_id, arm)
 
 
 def unavailable(message: str) -> GatewayError:

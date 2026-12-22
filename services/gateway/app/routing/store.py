@@ -17,16 +17,24 @@ measured, not before.
 """
 
 import functools
+import logging
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Protocol
 from uuid import UUID
 
 import sqlalchemy as sa
-from adaptive_router import EvaluationSetInfo, PolicyDocument, TokenStat, parse_policy
+from adaptive_router import (
+    GUARDRAIL_MAX_AGE_SECONDS,
+    EvaluationSetInfo,
+    PolicyDocument,
+    TokenStat,
+    parse_policy,
+)
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.auth.tables import projects
@@ -36,6 +44,7 @@ from app.metering.tables import budget_accounts, budget_periods
 from app.routing.catalog_store import CatalogRow, CatalogRules, build_catalog
 from app.routing.snapshot import (
     LabState,
+    LoadedCanary,
     LoadedPolicy,
     OutputStatsRecord,
     PolicyRef,
@@ -51,12 +60,15 @@ from app.routing.tables import (
     evaluation_sets,
     model_aliases,
     output_token_stats,
+    policy_canaries,
     provider_accounts,
     quality_gate_results,
     rate_cards,
     routing_policies,
     routing_policy_versions,
 )
+
+logger = logging.getLogger("tenax.gateway.routing")
 
 DOCUMENT_CACHE_SIZE = 128
 # Projects whose catalog is kept at once; past it the least recently used goes.
@@ -113,6 +125,36 @@ def _ref(row: Any) -> PolicyRef | None:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _CanaryPointer:
+    canary_id: UUID
+    percent: int
+    candidate: PolicyRef
+
+
+def _canary_pointer(row: Any, now: datetime) -> _CanaryPointer | None:
+    """The canary joined to the served pointer, if its candidate may be served now.
+
+    Only while its guardrails were checked recently: a canary that nobody is watching
+    would keep sending requests to a candidate nobody would roll back (ADR 0046).
+    """
+    if row is None or row.canary_id is None or row.canary_checked_at is None:
+        return None
+    if now - _utc(row.canary_checked_at) >= timedelta(seconds=GUARDRAIL_MAX_AGE_SECONDS):
+        return None
+    return _CanaryPointer(
+        canary_id=row.canary_id,
+        percent=row.canary_percent,
+        candidate=PolicyRef(
+            policy_id=row.policy_id,
+            version_id=row.candidate_version_id,
+            name=row.name,
+            version=row.candidate_version,
+            document_hash=row.candidate_hash,
+        ),
+    )
+
+
 class SqlRoutingStore:
     def __init__(
         self,
@@ -145,6 +187,7 @@ class SqlRoutingStore:
                 for table in (
                     routing_policies,
                     routing_policy_versions,
+                    policy_canaries,
                     evaluation_sets,
                     quality_gate_results,
                     output_token_stats,
@@ -167,10 +210,11 @@ class SqlRoutingStore:
     ) -> RoutingSnapshot:
         async with self._reads.connect() as connection:
             catalog = await self._catalog(connection, project_id)
-            served_ref = await self._served_pointer(connection, project_id, policy_name)
+            served_ref, canary_ref = await self._served_pointer(connection, project_id, policy_name)
             shadow_ref = await self._shadow_pointer(connection, project_id)
             served = await self._load(connection, project_id, served_ref)
             shadow = await self._load(connection, project_id, shadow_ref)
+            canary = await self._load_canary(connection, project_id, canary_ref)
             sets, results = await self._evidence(connection, project_id, task_class)
             stats = await self._output_stats(connection, project_id, task_class)
             budgets = await budget_view(
@@ -184,6 +228,7 @@ class SqlRoutingStore:
             quality_results=results,
             output_stats=stats,
             budget_remaining_usd=budgets.remaining_usd,
+            canary=canary,
         )
 
     async def catalog(self, project_id: UUID) -> Catalog:
@@ -255,19 +300,52 @@ class SqlRoutingStore:
 
     async def _served_pointer(
         self, connection: AsyncConnection, project_id: UUID, name: str | None
-    ) -> PolicyRef | None:
+    ) -> tuple[PolicyRef | None, _CanaryPointer | None]:
+        """The active version and, in the same statement, the policy's running canary.
+
+        The canary joins on its baseline being the version in force, so activating or
+        rolling back a version ends its effect on the next request, whatever its status.
+        """
         policy, version = routing_policies, routing_policy_versions
+        canary = policy_canaries
+        candidate = routing_policy_versions.alias("candidate")
         columns = (
             policy.c.id.label("policy_id"),
             policy.c.name,
             version.c.id.label("version_id"),
             version.c.version,
             version.c.document_hash,
+            canary.c.id.label("canary_id"),
+            canary.c.percent.label("canary_percent"),
+            canary.c.checked_at.label("canary_checked_at"),
+            candidate.c.id.label("candidate_version_id"),
+            candidate.c.version.label("candidate_version"),
+            candidate.c.document_hash.label("candidate_hash"),
+        )
+        # Inner between the two, outer to the policy: no canary, or one without its
+        # candidate, leaves the served pointer as it is.
+        running = canary.join(
+            candidate,
+            sa.and_(
+                candidate.c.id == canary.c.candidate_version_id,
+                candidate.c.policy_id == canary.c.policy_id,
+                candidate.c.project_id == canary.c.project_id,
+            ),
+        )
+        in_force = sa.and_(
+            canary.c.policy_id == policy.c.id,
+            canary.c.project_id == project_id,
+            canary.c.status == "running",
+            canary.c.baseline_version_id == version.c.id,
         )
         if name is not None:
             statement = (
                 sa.select(*columns)
-                .select_from(policy.join(version, version.c.id == policy.c.active_version_id))
+                .select_from(
+                    policy.join(version, version.c.id == policy.c.active_version_id).outerjoin(
+                        running, in_force
+                    )
+                )
                 .where(
                     policy.c.project_id == project_id,
                     policy.c.name == name,
@@ -278,9 +356,9 @@ class SqlRoutingStore:
             statement = (
                 sa.select(*columns)
                 .select_from(
-                    projects.join(policy, policy.c.id == projects.c.default_policy_id).join(
-                        version, version.c.id == policy.c.active_version_id
-                    )
+                    projects.join(policy, policy.c.id == projects.c.default_policy_id)
+                    .join(version, version.c.id == policy.c.active_version_id)
+                    .outerjoin(running, in_force)
                 )
                 .where(
                     projects.c.id == project_id,
@@ -288,7 +366,8 @@ class SqlRoutingStore:
                     version.c.project_id == project_id,
                 )
             )
-        return _ref((await connection.execute(statement)).first())
+        row = (await connection.execute(statement)).first()
+        return _ref(row), _canary_pointer(row, datetime.now(UTC))
 
     async def _shadow_pointer(
         self, connection: AsyncConnection, project_id: UUID
@@ -341,6 +420,21 @@ class SqlRoutingStore:
         while len(self._documents) > self._cache_size:
             self._documents.popitem(last=False)
         return LoadedPolicy(ref, document)
+
+    async def _load_canary(
+        self, connection: AsyncConnection, project_id: UUID, pointer: _CanaryPointer | None
+    ) -> LoadedCanary | None:
+        if pointer is None:
+            return None
+        try:
+            candidate = await self._load(connection, project_id, pointer.candidate)
+        except PolicyDocumentError as exc:
+            # The policy in force is fine, so requests are served under it.
+            logger.error("canary %s is ignored: %s", pointer.canary_id, exc)
+            return None
+        if candidate is None:
+            return None
+        return LoadedCanary(pointer.canary_id, pointer.percent, candidate)
 
     # --- evidence ----------------------------------------------------------------
 

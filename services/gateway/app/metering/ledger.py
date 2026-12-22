@@ -80,6 +80,9 @@ class RequestStart:
     # "api": an application's request. "lab": a call Tenax Lab made (a live benchmark,
     # an evaluation run or the playground); it has no key and no routing decision.
     origin: str = "api"
+    # The canary it is part of and the arm that serves it: both or neither (ADR 0046).
+    canary_id: UUID | None = None
+    canary_arm: str | None = None
 
 
 class RequestStatus(StrEnum):
@@ -214,6 +217,8 @@ class SqlLedger:
                     task_class=request.task_class,
                     streamed=request.streamed,
                     origin=request.origin,
+                    canary_id=request.canary_id,
+                    canary_arm=request.canary_arm,
                     status=RequestStatus.IN_PROGRESS.value,
                     attempt_count=0,
                     cost_uncertain=False,

@@ -6,6 +6,7 @@ published, and Lab will use it to replay workloads.
 """
 
 from adaptive_router.canary import (
+    GUARDRAIL_MAX_AGE_SECONDS,
     MAX_PERCENT,
     Arm,
     assign_arm,
@@ -63,6 +64,7 @@ from adaptive_router.validation import (
 
 __all__ = [
     "EXPLANATION_SCHEMA_VERSION",
+    "GUARDRAIL_MAX_AGE_SECONDS",
     "MAX_PERCENT",
     "SCHEMA_VERSION",
     "USD",

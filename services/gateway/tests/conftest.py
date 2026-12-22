@@ -64,6 +64,7 @@ from app.routing.recorder import (
 )
 from app.routing.snapshot import (
     LabState,
+    LoadedCanary,
     LoadedPolicy,
     OutputStatsRecord,
     PolicyRef,
@@ -311,8 +312,11 @@ class FakeRoutingStore:
         quality_results: Collection[QualityRecord] = (),
         output_stats: OutputStatsRecord | None = None,
         budget_remaining_usd: Decimal | None = None,
+        canary: tuple[uuid.UUID, int, PolicyDocument] | None = None,
     ) -> None:
         self.default = default
+        # (id, percent, the candidate, which is version 2 of its policy)
+        self.canary = canary
         self.budget_remaining_usd = budget_remaining_usd
         self.catalog_value = catalog if catalog is not None else Catalog()
         self.named = dict(named or {})
@@ -345,6 +349,9 @@ class FakeRoutingStore:
             quality_results=tuple(r for r in self.quality_results if r.evaluation_set in sets),
             output_stats=self.output_stats,
             budget_remaining_usd=self.budget_remaining_usd,
+            canary=None
+            if self.canary is None
+            else LoadedCanary(self.canary[0], self.canary[1], loaded(self.canary[2], version=2)),
         )
 
     async def lab_state(

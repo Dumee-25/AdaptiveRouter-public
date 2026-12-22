@@ -6,12 +6,17 @@ the gateway and outside the API. It is the only holder of the Lab data private k
 
 On every loop it touches a heartbeat file; the container's health check reads its
 age. ``--check`` prints whether that file is fresh and exits 0 or 1.
+
+The same process watches running policy canaries (``app.canaries``), on a thread of
+its own so that a long benchmark cannot leave a canary unwatched. If the thread or
+the process stops, the gateway stops serving candidates by itself (ADR 0046).
 """
 
 import argparse
 import logging
 import signal
 import sys
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -21,6 +26,7 @@ from types import FrameType
 from sqlalchemy import Engine
 from tenax_security.lab_data import LabDataOpener, lab_opener_from_config
 
+from app.canaries import check_running
 from app.db import create_db_engine
 from app.lab.gateway import HttpLabGateway, LabGateway, UnconfiguredLabGateway
 from app.lab.runs import WorkerContext, claim, execute, sweep_lost
@@ -65,6 +71,16 @@ def run_once(engine: Engine, context: WorkerContext, stale_after: timedelta) -> 
     return True
 
 
+def watch_canaries(engine: Engine, stopping: threading.Event, every_seconds: float) -> None:
+    """Check the running canaries' guardrails until told to stop."""
+    while not stopping.wait(every_seconds):
+        try:
+            if readiness_checks(engine).get("migrations") == "ok":
+                check_running(engine, _now())
+        except Exception:
+            logger.exception("the canary watch failed; retrying")
+
+
 def build_context(
     settings: Settings, engine: Engine, heartbeat: Callable[[], None]
 ) -> WorkerContext:
@@ -102,6 +118,14 @@ def serve(settings: Settings) -> int:
     if context.opener is None:
         logger.warning("no lab data keys: evaluation runs will fail with LAB_DATA_KEYS_MISSING")
     stale_after = timedelta(seconds=settings.lab_stale_after_seconds)
+    watch_stopping = threading.Event()
+    watch = threading.Thread(
+        target=watch_canaries,
+        args=(engine, watch_stopping, settings.canary_check_seconds),
+        name="canary-watch",
+        daemon=True,
+    )
+    watch.start()
     logger.info("lab worker ready")
     try:
         while not stopping:
@@ -117,6 +141,8 @@ def serve(settings: Settings) -> int:
             if not ran:
                 time.sleep(settings.lab_poll_seconds)
     finally:
+        watch_stopping.set()
+        watch.join(timeout=5.0)
         close = getattr(context.gateway, "close", None)
         if close is not None:
             close()

@@ -362,6 +362,13 @@ class ObserveModeReport(BaseModel):
 # --- requests and traces ----------------------------------------------------------------------
 
 
+class CanaryRef(BaseModel):
+    """The canary a request was part of, and which version of the policy served it."""
+
+    id: UUID
+    arm: Literal["baseline", "candidate"]
+
+
 class RequestSummary(BaseModel):
     request_id: str = Field(description="The gateway's req_... id, as the client saw it")
     route_id: str = Field(description="The rt_... id of the routing decision")
@@ -378,6 +385,7 @@ class RequestSummary(BaseModel):
         description="api: an application's call; lab: a call Tenax Lab made (live benchmark, "
         "evaluation run or playground)"
     )
+    canary: CanaryRef | None = Field(description="Null outside a canary")
     status: RequestStatus
     error_code: str | None
     served_alias: str | None

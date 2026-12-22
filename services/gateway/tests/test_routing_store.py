@@ -24,6 +24,7 @@ from app.routing.tables import (
     evaluation_sets,
     model_aliases,
     output_token_stats,
+    policy_canaries,
     provider_accounts,
     quality_gate_results,
     rate_cards,
@@ -1083,6 +1084,156 @@ async def test_a_catalog_cannot_be_changed_by_a_request(
         catalog.candidates["other"] = catalog.candidates["fast"]  # type: ignore[index]
     with pytest.raises(TypeError):
         catalog.governance["other"] = catalog.governance_of("fast")  # type: ignore[index]
+
+
+# --- canaries ---------------------------------------------------------------------------------
+
+
+async def add_canary(
+    engine: AsyncEngine,
+    baseline: uuid.UUID,
+    candidate: uuid.UUID,
+    *,
+    checked_seconds_ago: float | None = 5,
+    status: str = "running",
+    project_id: uuid.UUID = PROJECT,
+) -> uuid.UUID:
+    canary_id = uuid.uuid4()
+    now = datetime.now(UTC)
+    async with engine.begin() as c:
+        policy_id = (
+            await c.execute(
+                sa.select(routing_policy_versions.c.policy_id).where(
+                    routing_policy_versions.c.id == baseline
+                )
+            )
+        ).scalar_one()
+        await c.execute(
+            sa.insert(policy_canaries).values(
+                id=canary_id,
+                project_id=project_id,
+                policy_id=policy_id,
+                baseline_version_id=baseline,
+                candidate_version_id=candidate,
+                percent=10,
+                status=status,
+                checked_at=None
+                if checked_seconds_ago is None
+                else now - timedelta(seconds=checked_seconds_ago),
+            )
+        )
+    return canary_id
+
+
+@pytest.mark.parametrize("named", [True, False])
+async def test_a_watched_canary_comes_with_the_served_policy(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine, named: bool
+) -> None:
+    one, two = await seed.policy("main", versions=2, default=True)
+    canary_id = await add_canary(engine, one, two)
+
+    snapshot = await store.snapshot(
+        PROJECT, policy_name="main" if named else None, task_class="general"
+    )
+
+    assert snapshot.served is not None
+    assert snapshot.served.ref.version_id == one
+    assert snapshot.canary is not None
+    assert snapshot.canary.canary_id == canary_id
+    assert snapshot.canary.percent == 10
+    assert snapshot.canary.candidate.ref.version_id == two
+    assert snapshot.canary.candidate.ref.version == 2
+    assert snapshot.canary.candidate.ref.name == "main"
+
+
+@pytest.mark.parametrize("checked", [None, 121])
+async def test_a_canary_nobody_watches_is_not_served(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine, checked: float | None
+) -> None:
+    one, two = await seed.policy("main", versions=2, default=True)
+    await add_canary(engine, one, two, checked_seconds_ago=checked)
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.served is not None
+    assert snapshot.canary is None
+
+
+async def test_an_ended_canary_is_not_served(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    one, two = await seed.policy("main", versions=2, default=True)
+    await add_canary(engine, one, two, status="rolled_back")
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.canary is None
+
+
+async def test_moving_the_policy_ends_a_canary_on_the_next_request(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    one, two, three = await seed.policy("main", versions=3, default=True)
+    await add_canary(engine, one, two)
+    await seed.activate("main", three)
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.served is not None
+    assert snapshot.served.ref.version_id == three
+    assert snapshot.canary is None  # its baseline is no longer what is in force
+
+
+async def test_a_canary_is_only_its_own_policys(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    one, two = await seed.policy("main", versions=2, default=True)
+    await seed.policy("other")
+    await add_canary(engine, one, two)
+
+    snapshot = await store.snapshot(PROJECT, policy_name="other", task_class="general")
+
+    assert snapshot.canary is None
+
+
+async def test_an_unreadable_candidate_leaves_the_policy_in_force(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    one, two = await seed.policy("main", versions=2, default=True)
+    await add_canary(engine, one, two)
+    async with engine.begin() as c:
+        await c.execute(
+            sa.update(routing_policy_versions)
+            .where(routing_policy_versions.c.id == two)
+            .values(document={"name": "main"})
+        )
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.served is not None
+    assert snapshot.canary is None
+
+
+async def test_a_canary_costs_no_extra_round_trip(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    one, two = await seed.policy("main", versions=2, default=True)
+    statements: list[str] = []
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def record(_c: Any, _cur: Any, statement: str, *_rest: Any) -> None:
+        statements.append(statement)
+
+    async def round_trips() -> int:
+        await store.snapshot(PROJECT, policy_name=None, task_class="general")
+        statements.clear()  # the documents are cached now
+        await store.snapshot(PROJECT, policy_name=None, task_class="general")
+        return len(statements)
+
+    without = await round_trips()
+    await add_canary(engine, one, two)
+
+    assert await round_trips() == without
 
 
 # --- readiness ------------------------------------------------------------------------------------

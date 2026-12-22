@@ -13,6 +13,7 @@ operator tool ``app.policy_cli``, and by the development seed.
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -34,11 +35,15 @@ from app.connect import primary_deployments, project_catalog_facts
 from app.models import (
     AuditEvent,
     EvaluationSet,
+    PolicyCanary,
     Project,
     QualityGateResult,
     RoutingPolicy,
     RoutingPolicyVersion,
 )
+
+# Why a canary ended when somebody moved the policy's pointer underneath it.
+CANARY_POLICY_MOVED = "POLICY_MOVED"
 
 
 class PolicyError(Exception):
@@ -184,10 +189,45 @@ def publish_policy(
     return PublishedVersion(policy.id, row.id, policy.name, number, digest, True, report.warnings)
 
 
+def end_canary_of_moved_policy(
+    session: Session, *, policy: RoutingPolicy, actor: str, now: datetime
+) -> None:
+    """End the policy's running canary once its baseline is no longer the active version.
+
+    A canary compares a candidate with what is in force. When that changes there is
+    nothing left to compare with, and the gateway already ignores the canary.
+    """
+    canary = session.scalar(
+        select(PolicyCanary)
+        .where(PolicyCanary.policy_id == policy.id, PolicyCanary.status == "running")
+        .with_for_update()
+    )
+    if canary is None or canary.baseline_version_id == policy.active_version_id:
+        return
+    canary.status = "stopped"
+    canary.end_reason = CANARY_POLICY_MOVED
+    canary.ended_by = actor
+    canary.ended_at = now
+    session.add(
+        AuditEvent(
+            org_id=policy.org_id,
+            project_id=policy.project_id,
+            actor=actor,
+            event="canary.stopped",
+            subject=policy.name,
+            event_metadata={"canary_id": str(canary.id), "reason": CANARY_POLICY_MOVED},
+        )
+    )
+    session.flush()
+
+
 def activate_version(
     session: Session, *, project: Project, policy_name: str, version: int, actor: str
 ) -> RoutingPolicyVersion:
-    """Make ``version`` the one new requests use. Also how a rollback is done."""
+    """Make ``version`` the one new requests use. Also how a rollback is done.
+
+    Ends the policy's running canary, if this moves the version it is compared with.
+    """
     policy = _policy(session, project, policy_name)
     target = _version(session, policy, version)
 
@@ -205,6 +245,7 @@ def activate_version(
         subject=policy.name,
         metadata={"version": version, "previous_version": previous, "version_id": str(target.id)},
     )
+    end_canary_of_moved_policy(session, policy=policy, actor=actor, now=datetime.now(UTC))
     return target
 
 

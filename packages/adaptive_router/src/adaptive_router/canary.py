@@ -14,6 +14,9 @@ Arm = Literal["baseline", "candidate"]
 
 # Above half, the baseline would be the experiment: promote the candidate instead.
 MAX_PERCENT = 50
+# The candidate is served only while the guardrails were checked this recently. The
+# gateway enforces it and the control plane shows it, so the two share one number.
+GUARDRAIL_MAX_AGE_SECONDS = 120
 _BUCKETS = 10_000
 
 

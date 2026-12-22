@@ -34,6 +34,7 @@ from app.insights.common import (
 )
 from app.insights.schemas import (
     AttemptOut,
+    CanaryRef,
     CandidateOut,
     CostOut,
     DecisionOut,
@@ -263,6 +264,9 @@ def _summary(
         requested_model=row.requested_model,
         streamed=row.streamed,
         origin=row.origin,
+        canary=None
+        if row.canary_id is None
+        else CanaryRef.model_validate({"id": row.canary_id, "arm": row.canary_arm}),
         status=row.status,
         error_code=row.error_code,
         served_alias=row.served_alias,
