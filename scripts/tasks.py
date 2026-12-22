@@ -396,14 +396,16 @@ def build_parser() -> argparse.ArgumentParser:
     drill.add_argument("--staging", action="store_true", help="the staging stack's")
     drill.add_argument("--file", help="a dump to restore (default: take a fresh one)")
     load_parser = add("load", task_load, "Load and failure tests against the running stack")
-    load_parser.add_argument("--duration", type=float, default=20.0, help="seconds per phase")
+    load_parser.add_argument(
+        "--duration", type=float, default=20.0, help="seconds per phase (paced: at least 60)"
+    )
     load_parser.add_argument(
         "--concurrency", type=int, default=16, help="client connections when saturating"
     )
     load_parser.add_argument(
         "--rate",
         type=float,
-        default=12.0,
+        default=20.0,
         help="requests a second in the paced phase (the pilot envelope's supported rate)",
     )
     load_parser.add_argument(
