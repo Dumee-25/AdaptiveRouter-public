@@ -12,6 +12,15 @@ Nothing is released or tagged yet; entries are by phase.
 - `max_tokens` is sent to OpenAI's own API (`api.openai.com` and its regional hosts) as
   `max_completion_tokens`. OpenAI deprecated the old name and its reasoning models refuse
   it. Nothing changes for callers, or for any other server.
+- **A request without `max_tokens` now has an output limit on every provider**: the policy's
+  `max_output_tokens_bound`, or the deployment's own limit if lower. A longer answer ends
+  there with `finish_reason: "length"`. Only the Anthropic adapter did this before; on
+  others an answer could cost more than the budget held for it (ADR 0051).
+
+### Operators must
+
+- Check each policy's `max_output_tokens_bound` is long enough for clients that send no
+  `max_tokens` (the templates use 1024), and higher for reasoning models.
 
 ## Phase 8: adaptive quality optimisation
 

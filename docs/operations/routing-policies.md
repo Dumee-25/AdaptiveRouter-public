@@ -68,7 +68,7 @@ abridged:
 | `routing.objective_weights`, `normalization` | `weighted` only. Weights are non-negative and sum to 1; the ranges are the fixed bounds utilities are scaled against |
 | `routing.missing_quality` | What a missing quality estimate means: `conservative_prior`, `disable_weight`, `reject`. Required when the quality weight is above 0 |
 | `routing.quality_basis` | `weighted` with a quality weight only: score the measured `pass_rate` (the default) or the `lower_bound` of its 95% interval, which favours evidence from more examples |
-| `routing.output_token_estimate` | The two output-token numbers (scoring and reservation) |
+| `routing.output_token_estimate` | The two output-token numbers (scoring and reservation). `max_output_tokens_bound` is also the limit sent to the provider when a request has no `max_tokens`, so it caps how long such an answer can be |
 | `constraints` | Hard constraints: cost cap, deadline, provider and region allowlists, streaming compatibility, quality gates. A gate's `quality_basis: "lower_bound"` asks that the lower end of the interval reach `min_pass_rate`, not just the rate itself ([ADR 0046](../adr/0046-quality-evidence-has-a-sample-size-and-an-interval.md)) |
 | `reliability` | The timeout budget (`connect < first byte <= deadline`), which also caps the upstream call. `max_total_attempts` bounds the upstream calls of one request; `retry_transient_statuses` lists the statuses worth another try; `fallback_before_first_byte` lets `tenax/auto` fall back through the ranking ([resilience and spend](resilience-and-spend.md)) |
 

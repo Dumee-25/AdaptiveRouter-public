@@ -142,6 +142,18 @@ def test_the_output_limit_uses_the_name_the_server_accepts(base_url: str, field:
     assert not any(k.startswith("max_") for k in unlimited)
 
 
+def test_without_a_limit_the_reservation_bound_is_sent() -> None:
+    adapter = adapter_for(lambda r: httpx2.Response(200))
+    openai = replace(deployment(), base_url="https://api.openai.com")
+
+    bounded = replace(chat(), output_token_bound=321)
+    asked_for_less = replace(chat(max_tokens=50), output_token_bound=321)
+
+    assert adapter.prepare_request(bounded, deployment()).body["max_tokens"] == 321
+    assert adapter.prepare_request(bounded, openai).body["max_completion_tokens"] == 321
+    assert adapter.prepare_request(asked_for_less, deployment()).body["max_tokens"] == 50
+
+
 def test_prepare_request_adds_the_credential_only_when_there_is_one() -> None:
     adapter = adapter_for(lambda r: httpx2.Response(200))
 
