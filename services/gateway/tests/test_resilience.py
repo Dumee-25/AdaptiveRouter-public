@@ -31,6 +31,8 @@ from app.auth.tables import metadata
 from app.catalog import Catalog, Governance
 from app.metering.ledger import (
     AttemptRecord,
+    LastAttempt,
+    RequestEnd,
     RequestStart,
     RequestStatus,
     Reservation,
@@ -706,6 +708,63 @@ def test_a_budget_store_outage_fails_closed(
     assert upstream.calls == []
 
 
+def test_a_project_without_a_budget_reserves_nothing_for_its_first_attempt(
+    gateway: GatewayFactory, ledger: RecordingLedger
+) -> None:
+    """The routing snapshot, read moments before, already said there is no budget."""
+    ledger.fail_reserve = True  # so any reservation would refuse the request
+    routing = resilient()
+    routing.budgeted = False
+    client = gateway(Upstream(**{"model-a": ok}), catalog=two_deployments(), routing=routing)
+
+    response = client.post("/v1/chat/completions", json=REQUEST, headers=AUTH)
+
+    assert response.status_code == 200
+    assert [a.outcome for a in ledger.only.attempts] == ["succeeded"]
+
+
+def test_a_later_attempt_looks_for_a_budget_again(gateway: GatewayFactory) -> None:
+    """One may have been set while the first attempt ran."""
+    ledger = RecordingLedger(budget_usd=RESERVATION / 2)
+    routing = resilient()
+    routing.budgeted = False
+    upstream = Upstream(**{"model-a": status(503), "model-b": ok})
+    client = gateway(upstream, catalog=two_deployments(), routing=routing, metering=ledger)
+
+    response = client.post("/v1/chat/completions", json=REQUEST, headers=AUTH)
+
+    assert response.status_code == 503
+    assert upstream.calls == ["model-a"]
+    assert [(a.outcome, a.error_type) for a in ledger.only.attempts] == [
+        ("failed", "unavailable"),
+        ("skipped", "BUDGET_INSUFFICIENT"),  # the fallback, then a retry of it
+        ("skipped", "BUDGET_INSUFFICIENT"),
+    ]
+
+
+@pytest.mark.parametrize("body", [REQUEST, {**REQUEST, "stream": True}])
+def test_a_served_request_is_recorded_in_one_write(
+    gateway: GatewayFactory, body: dict[str, Any]
+) -> None:
+    """The attempt that served it goes with its outcome, never on its own (ADR 0045)."""
+    ledger = StalledLedger("record_attempt")  # a separate attempt record would hang
+    answer = streaming_ok if body.get("stream") else ok
+    client = gateway(
+        Upstream(**{"model-a": answer}),
+        catalog=two_deployments(),
+        routing=resilient(),
+        metering=ledger,
+    )
+
+    response = client.post("/v1/chat/completions", json=body, headers=AUTH)
+
+    assert response.status_code == 200
+    assert ledger.closes == 1
+    assert [a.outcome for a in ledger.only.attempts] == ["succeeded"]
+    assert ledger.only.end is not None
+    assert ledger.only.end.status is RequestStatus.SUCCEEDED
+
+
 def test_a_lost_attempt_record_does_not_fail_the_response(
     gateway: GatewayFactory, ledger: RecordingLedger
 ) -> None:
@@ -716,6 +775,10 @@ def test_a_lost_attempt_record_does_not_fail_the_response(
     response = client.post("/v1/chat/completions", json=REQUEST, headers=AUTH)
 
     assert response.status_code == 200
+    # The attempt could not be written; the request was still closed.
+    assert ledger.only.attempts == []
+    assert ledger.only.end is not None
+    assert ledger.only.end.status is RequestStatus.SUCCEEDED
 
 
 # --- a stalled database (ADR 0044) -----------------------------------------------------
@@ -733,6 +796,7 @@ class StalledLedger(RecordingLedger):
         super().__init__()
         self.stalled = frozenset(stalled)
         self.reservations = 0
+        self.closes = 0
 
     async def begin(self, request: RequestStart, decision: ServedDecision | None = None) -> None:
         if "begin" in self.stalled:
@@ -754,6 +818,14 @@ class StalledLedger(RecordingLedger):
             await stalled_query()
         await super().record_attempt(attempt, reservation)
 
+    async def finish(
+        self, request: RequestStart, end: RequestEnd, last: LastAttempt | None = None
+    ) -> None:
+        self.closes += 1
+        if "finish" in self.stalled:
+            await stalled_query()
+        await super().finish(request, end, last)
+
 
 def timed(call: Callable[[], Any]) -> tuple[Any, float]:
     started = time.monotonic()
@@ -764,9 +836,9 @@ def timed(call: Callable[[], Any]) -> tuple[Any, float]:
 def test_a_stalled_database_delays_a_served_response_by_one_timeout_at_most(
     gateway: GatewayFactory,
 ) -> None:
-    """The database stops while the upstream works: the attempt record times out, and
-    the request's close is not tried, so the answer waits one timeout."""
-    ledger = StalledLedger("record_attempt")
+    """The database stops while the upstream works: the attempt and the request's outcome
+    are one write, tried once, so the answer waits one timeout."""
+    ledger = StalledLedger("finish")
     client = gateway(
         Upstream(**{"model-a": ok}),
         catalog=two_deployments(),
@@ -781,6 +853,7 @@ def test_a_stalled_database_delays_a_served_response_by_one_timeout_at_most(
 
     assert response.status_code == 200
     assert elapsed < STATE_TIMEOUT + MARGIN
+    assert ledger.closes == 1
     assert ledger.only.attempts == []
     assert ledger.only.end is None  # left in progress, as for any request the database lost
 
@@ -788,7 +861,7 @@ def test_a_stalled_database_delays_a_served_response_by_one_timeout_at_most(
 def test_a_stalled_database_delays_the_end_of_a_stream_by_one_timeout_at_most(
     gateway: GatewayFactory,
 ) -> None:
-    ledger = StalledLedger("record_attempt")
+    ledger = StalledLedger("finish")
     client = gateway(
         Upstream(**{"model-a": streaming_ok}),
         catalog=two_deployments(),
@@ -831,6 +904,7 @@ def test_after_a_database_timeout_a_request_does_not_wait_for_the_database_again
     assert elapsed < STATE_TIMEOUT + MARGIN
     assert upstream.calls == ["model-a"]
     assert ledger.reservations == 1  # the first attempt's; the fallback's was not tried
+    assert ledger.closes == 0
 
 
 @pytest.mark.parametrize("call", ["begin", "reserve"])

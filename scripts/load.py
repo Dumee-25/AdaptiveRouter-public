@@ -11,7 +11,9 @@ Two kinds of load:
 - **paced** (open loop): requests arrive at a fixed average rate with random (Poisson)
   spacing, whether or not earlier ones have finished, as independent users would send
   them. SPEC.md 16.3's overhead hypothesis is about "representative local load", so it is
-  checked here, at the rate the pilot envelope supports (`--rate`, default 12 a second).
+  checked here, at the rate the pilot envelope supports (`--rate`, default 20 a second),
+  for at least a minute and after a short rest: a shorter phase straight after the
+  saturating warm-up can pass or fail by chance (docs/operations/load-tests.md).
 - **saturating** (closed loop): each client thread keeps one HTTP connection open and
   sends requests back to back. This finds the process's capacity; past it, requests wait
   their turn inside the process, so its overhead is reported but is not the hypothesis.
@@ -66,6 +68,13 @@ DEV_KEY = "tx_test_dev_only_key_for_local_use_0000000000000000000"
 MESSAGES = [{"role": "user", "content": "Say hello."}]
 # Enough client threads that a paced phase never waits on its own clients.
 PACED_CLIENTS = 32
+# The paced phase is at least this long, whatever --duration says. Its check allows one
+# request in twenty past 75 ms, and those come in bursts: 20 s at 12 a second is about 240
+# requests, few enough for two or three bursts to decide the answer.
+PACED_SECONDS = 60.0
+# How long the gateway rests between the saturating warm-up and the paced phase.
+REST_SECONDS = 10.0
+OVERHEAD_TARGET_SECONDS = 0.075
 # The most a request may take while the database is paused: the gateway's routing-state
 # timeout (ROUTING_STATE_TIMEOUT_SECONDS, 2 s by default), which a request waits out at
 # most once (ADR 0044), and 1 s for the rest of its work under load.
@@ -136,6 +145,23 @@ def histogram_quantile(
         if cumulative >= q * total:
             return bound, int(total)
     return float("inf"), int(total)
+
+
+def share_within(
+    before: dict[tuple[str, frozenset[tuple[str, str]]], float],
+    after: dict[tuple[str, frozenset[tuple[str, str]]], float],
+    name: str,
+    bound: float,
+) -> float | None:
+    """The percentage of a phase's observations at or under one of the bucket bounds."""
+    within = total = 0.0
+    for (metric, labels), value in after.items():
+        delta = value - before.get((metric, labels), 0.0)
+        if metric == f"{name}_bucket" and dict(labels)["le"] == str(bound):
+            within += delta
+        elif metric == f"{name}_count":
+            total += delta
+    return round(100 * within / total, 1) if total else None
 
 
 def counter_delta(
@@ -325,6 +351,9 @@ def summarize(name: str, tally: Tally, elapsed: float, before: Any, after: Any) 
         "gateway_routing_p95_le_ms": _ms(routing_p95),
         "gateway_routing_observations": routed,
         "gateway_overhead_le_ms": {"p50": _ms(overhead_p50), "p95": _ms(overhead_p95)},
+        "gateway_overhead_within_75_ms_percent": share_within(
+            before, after, "tenax_gateway_overhead_seconds", OVERHEAD_TARGET_SECONDS
+        ),
         "gateway_overhead_observations": measured,
         "dropped_telemetry": counter_delta(before, after, "tenax_telemetry_events_dropped_total"),
     }
@@ -375,6 +404,7 @@ def run(*, duration: float, concurrency: int, rate: float, failures: bool, out: 
             "concurrency": concurrency,
             "paced_rate_per_second": rate,
             "duration_seconds": duration,
+            "paced_duration_seconds": max(duration, PACED_SECONDS),
         },
         "phases": [],
     }
@@ -383,7 +413,7 @@ def run(*, duration: float, concurrency: int, rate: float, failures: bool, out: 
     def phase(name: str, *, paced: bool = False, **kwargs: Any) -> dict[str, Any]:
         before = scrape()
         if paced:
-            tally, elapsed = drive_paced(duration, rate)
+            tally, elapsed = drive_paced(max(duration, PACED_SECONDS), rate)
         else:
             tally, elapsed = drive(duration, concurrency, **kwargs)
         after = scrape()
@@ -393,13 +423,20 @@ def run(*, duration: float, concurrency: int, rate: float, failures: bool, out: 
         return {"summary": summary, "tally": tally, "before": before, "after": after}
 
     phase("warm-up")
+    time.sleep(REST_SECONDS)
     paced = phase(f"paced, {rate:g} a second", paced=True)["summary"]
     checks.append(("paced: no failed request", set(paced["statuses"]) == {200}))
     checks.append(("paced: no client error", not paced["client_errors"]))
     routing = paced["gateway_routing_p95_le_ms"]
     overhead = paced["gateway_overhead_le_ms"]["p95"]
     checks.append(("paced: routing p95 <= 25 ms", routing is not None and routing <= 25))
-    checks.append(("paced: overhead p95 <= 75 ms", overhead is not None and overhead <= 75))
+    share = paced["gateway_overhead_within_75_ms_percent"]
+    checks.append(
+        (
+            f"paced: overhead p95 <= 75 ms ({share}% of requests within it)",
+            overhead is not None and overhead <= 75,
+        )
+    )
     steady = phase("saturating, non-streaming")["summary"]
     checks.append(("saturating: no failed request", set(steady["statuses"]) == {200}))
     checks.append(("saturating: no client error", not steady["client_errors"]))

@@ -14,6 +14,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.auth.tables import metadata, projects
+from app.metering.tables import budget_accounts, budget_periods
 from app.routing.catalog_store import CatalogRules
 from app.routing.store import PolicyDocumentError, SqlRoutingStore
 from app.routing.tables import (
@@ -440,6 +441,122 @@ async def test_no_evidence_is_an_empty_snapshot_not_an_error(
     assert snapshot.output_stats.by_deployment == {}
     assert snapshot.output_stats.task_class is None
     assert snapshot.catalog.deployments == ()
+    assert (snapshot.budgeted, snapshot.budget_remaining_usd) == (False, None)
+
+
+async def add_budget(
+    engine: AsyncEngine,
+    limit: str,
+    *,
+    period: str = "daily",
+    mode: str = "hard",
+    project_id: uuid.UUID = PROJECT,
+    used: tuple[date, str, str] | None = None,
+) -> None:
+    """A budget and, with ``used``, one period's counter (its start, spent, reserved)."""
+    budget_id = uuid.uuid4()
+    async with engine.begin() as c:
+        await c.execute(
+            sa.insert(budget_accounts).values(
+                id=budget_id,
+                org_id=ORG,
+                project_id=project_id,
+                period=period,
+                limit_usd=Decimal(limit),
+                currency="USD",
+                limit_mode=mode,
+            )
+        )
+        if used is not None:
+            start, spent, reserved = used
+            await c.execute(
+                sa.insert(budget_periods).values(
+                    budget_id=budget_id,
+                    period_start=start,
+                    org_id=ORG,
+                    project_id=project_id,
+                    spent_usd=Decimal(spent),
+                    uncertain_usd=Decimal(0),
+                    reserved_usd=Decimal(reserved),
+                    updated_at=datetime.now(UTC),
+                )
+            )
+
+
+async def test_the_tightest_hard_budget_is_what_is_left(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    today = datetime.now(UTC).date()
+    await add_budget(engine, "5", period="monthly", used=(today.replace(day=1), "1.5", "0.25"))
+    await add_budget(engine, "4", period="daily", used=(today, "0.5", "0.25"))
+    await add_budget(engine, "0.01", mode="soft")  # reserved against, never a limit
+    await add_budget(engine, "0.02", project_id=OTHER_PROJECT)
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.budgeted
+    assert snapshot.budget_remaining_usd == Decimal("3.25")  # both spent and held count
+
+
+async def test_a_budget_not_used_this_period_has_all_of_its_limit(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    yesterday = datetime.now(UTC).date() - timedelta(days=1)
+    await add_budget(engine, "2", used=(yesterday, "1.9", "0"))
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.budget_remaining_usd == Decimal(2)
+
+
+async def test_an_overspent_budget_has_nothing_left_rather_than_less(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    today = datetime.now(UTC).date()
+    await add_budget(engine, "1", used=(today, "1.2", "0"))
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.budget_remaining_usd == 0
+
+
+async def test_a_soft_budget_alone_is_a_budget_without_a_limit(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    await add_budget(engine, "1", mode="soft")
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert (snapshot.budgeted, snapshot.budget_remaining_usd) == (True, None)
+
+
+@pytest.mark.parametrize("name", [None, "main"])
+async def test_a_snapshot_is_one_statement_once_the_policy_and_catalog_are_known(
+    seed: Seeder, engine: AsyncEngine, name: str | None
+) -> None:
+    """Every statement is a trip through the event loop for all the requests it overlaps."""
+    store = SqlRoutingStore(engine, RULES, catalog_ttl_seconds=2.0)
+    await seed.policy("main", default=True)
+    await seed.shadow((await seed.policy("next"))[0])
+    tickets = await add_set(engine, "tickets", "classify")
+    await add_result(engine, tickets, FAST_ID, rate="0.97")
+    await add_budget(engine, "1")
+    await store.snapshot(PROJECT, policy_name=name, task_class="classify")
+    statements: list[str] = []
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def record(_c: Any, _cur: Any, statement: str, *_: Any) -> None:
+        statements.append(statement)
+
+    snapshot = await store.snapshot(PROJECT, policy_name=name, task_class="classify")
+
+    assert len(statements) == 1
+    assert snapshot.served is not None
+    assert snapshot.served.ref.name == "main"
+    assert snapshot.shadow is not None
+    assert snapshot.shadow.ref.name == "next"
+    assert len(snapshot.quality_results) == 1
+    assert snapshot.budget_remaining_usd == 1
 
 
 # --- the catalog ---------------------------------------------------------------------------------
@@ -1097,6 +1214,22 @@ async def test_ping_needs_the_routing_tables(tmp_path: Path) -> None:
         assert await SqlRoutingStore(bare, RULES).ping() is True
     finally:
         await bare.dispose()
+
+
+async def test_the_routing_store_reads_without_a_transaction(engine: AsyncEngine) -> None:
+    """A transaction's ROLLBACK costs a round trip, and psycopg then forgets the statements
+    it prepared on that connection (ADR 0045). The readiness probe runs every few seconds."""
+    levels: set[Any] = set()
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def record(connection: sa.Connection, *_: Any) -> None:
+        levels.add(connection.get_execution_options().get("isolation_level"))
+
+    store = SqlRoutingStore(engine, RULES)
+    assert await store.ping() is True
+    await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert levels == {"AUTOCOMMIT"}
 
 
 # --- Tenax Lab: the state with no policy ---------------------------------------------------

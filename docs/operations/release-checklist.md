@@ -52,6 +52,7 @@ line passes; a line that cannot be run is a stop, not a skip.
 | 2026-12-12 | `ec9a3ef` (Phase 7, after ADR 0042) | passed | no findings | `smoke --down` on fresh volumes: passed, 95 checks (the real-model check not repeated; the gateway's database access changed, not its upstream path) | 18 of 18 at `--rate 10` ([results](load-tests.md#results)) | not repeated (no schema change) | 10 of 10 | Phase 7 branch, before review |
 | 2026-12-19 | `38dd6d3` (Phase 7, with the catalog cache, ADR 0043) | passed | no findings | `smoke --down` on fresh volumes: passed, 95 checks (the real-model check not repeated; the upstream path is unchanged) | 18 of 18 at `--rate 12` ([results](load-tests.md#results)) | not repeated (no schema change) | 10 of 10 | Phase 7 branch, before review |
 | 2026-12-19 | `a75f65e` (Phase 7, one database timeout at most, ADR 0044) | passed | no findings | `smoke --down` on fresh volumes: passed, 95 checks (the real-model check not repeated; the upstream path is unchanged) | 19 of 19 at `--rate 12`, the new database-pause check included ([results](load-tests.md#results)) | not repeated (no schema change) | 10 of 10 | Phase 7 branch, before review |
+| 2026-12-22 | `2df48a6` (after Phase 7: fewer round trips per request, ADR 0045) | passed | no findings | `smoke --down` on fresh volumes: passed, 96 checks (the real-model check not repeated; the upstream path is unchanged) | 19 of 19 at `--rate 12` and at `--rate 20`, the paced phase now 60 s ([results](load-tests.md#results)) | not repeated (no schema change) | not repeated | ADR 0045 branch, before review |
 
 The first record failed the overhead check because it was measured at saturation. ADR
 0042 measures it at the pilot envelope's rate instead and made each request cheaper; the
@@ -60,5 +61,7 @@ holds up to about 15 requests a second per gateway process, and the
 [pilot envelope](pilot-envelope.md#how-much) supports 12. The fourth bounds a database
 stall to one timeout per request (ADR 0044) and adds the check for it. Two earlier load
 runs of a first version of that change failed the overhead check; that version was
-replaced, and the 20 s paced phase is close enough to its threshold that one run can fail
-on noise ([load tests](load-tests.md#results)).
+replaced, and the 20 s paced phase was close enough to its threshold that one run could fail
+on noise ([load tests](load-tests.md#results)). The fifth makes the request path cheaper
+(ADR 0045), raises the supported rate to 20 a second per process and gives the paced phase a
+full minute.

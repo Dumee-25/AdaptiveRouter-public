@@ -25,7 +25,9 @@ The rules:
 - A stream commits to the attempt that produced its first chunk. Nothing after
   that ever moves to another model (ADR 0012): the stream relay ends it instead.
 
-Every attempt, skipped or made, is written to the ledger with its usage and cost.
+Every attempt, skipped or made, is written to the ledger with its usage and cost. The
+one that ends the request (it was served, or its stream ended) is written with the
+request's outcome, in one write: ``close_request`` (ADR 0045).
 A request waits out at most one database timeout: once one of its database calls has
 timed out, its later records are not attempted and a reservation it still needs is
 refused at once (ADR 0044).
@@ -59,7 +61,9 @@ from app.execution import dispatcher, stream
 from app.metering.ledger import (
     AttemptRecord,
     CostRecord,
+    LastAttempt,
     Ledger,
+    RequestEnd,
     RequestStart,
     Reservation,
     ReservationStatus,
@@ -364,12 +368,16 @@ class AttemptRunner:
         chat: ChatRequest,
         targets: Sequence[Target],
         policy: RetryPolicy,
+        budgeted: bool = True,
     ) -> None:
+        """``budgeted`` is False when the routing snapshot found no budget in the project:
+        the first attempt then has nothing to reserve against."""
         self._services = services
         self._request = request
         self._chat = chat
         self._targets = list(targets)
         self._policy = policy
+        self._budgeted = budgeted
         self._ordinal = 0
         self._deadline = time.monotonic() + policy.deadline_seconds
         self._metrics = services.metrics
@@ -379,6 +387,9 @@ class AttemptRunner:
         # Set when one of this request's database calls timed out: the database is not
         # answering, and nothing more in this request waits for it (ADR 0044).
         self.database_timed_out = False
+        # The attempt that ended the request, still to be recorded: ``close_request``
+        # writes it with the request's outcome.
+        self.last_attempt: LastAttempt | None = None
 
     # --- public -----------------------------------------------------------------
 
@@ -415,6 +426,7 @@ class AttemptRunner:
             usage=outcome.usage,
             may_have_used_tokens=True,
             error_type=None if outcome.completed else (outcome.failure or label)[:40],
+            last=True,
         )
         return label
 
@@ -607,6 +619,7 @@ class AttemptRunner:
                     may_have_used_tokens=True,
                     error_type=None,
                     response_status=response.upstream_status,
+                    last=True,
                 )
             return target, response
         return InFlightStream(target=target, first=first, events=events, held=held)
@@ -642,7 +655,9 @@ class AttemptRunner:
                 )
             held.admission = admission
 
-        if target.reservation_usd is not None:
+        # The snapshot was read moments before the first attempt. A later one looks again:
+        # a budget may have been set while the earlier attempts ran.
+        if target.reservation_usd is not None and (self._budgeted or held.ordinal > 1):
             try:
                 if self.database_timed_out:
                     raise TimeoutError
@@ -722,8 +737,11 @@ class AttemptRunner:
         error_type: str | None,
         response_status: int | None = None,
         dispatched: bool = True,
+        last: bool = False,
     ) -> None:
-        """Release the deployment's slot, record its health, meter and settle the attempt."""
+        """Release the deployment's slot, record its health, meter and settle the attempt.
+
+        The ``last`` attempt is not written here but kept for ``close_request``."""
         target = held.target
         try:
             async with asyncio.timeout(CLEANUP_SECONDS):
@@ -745,34 +763,35 @@ class AttemptRunner:
         self._observe_attempt(held, outcome=outcome, error_type=error_type, ended=ended)
         if cost is not None and self._metrics is not None:
             self._metrics.add_cost(cost.amount_usd, uncertain=cost.uncertain)
-        await self._write(
-            AttemptRecord(
-                id=uuid4(),
-                request=self._request,
-                ordinal=held.ordinal,
-                kind=held.kind.value,
-                outcome=outcome,
-                alias=target.alias,
-                deployment_id=target.deployment.deployment_id,
-                provider=target.provider,
-                usage_status=(
-                    "none"
-                    if usage_record is None
-                    else "reported"
-                    if usage_record.confidence == "reported"
-                    else "uncertain"
-                ),
-                started_at=held.started_at,
-                ended_at=datetime.now(UTC),
-                response_status=response_status,
-                error_type=error_type,
-                first_byte_ms=held.first_byte_ms,
-                duration_ms=int((ended - held.started) * 1000),
-                usage=usage_record,
-                cost=cost,
+        record = AttemptRecord(
+            id=uuid4(),
+            request=self._request,
+            ordinal=held.ordinal,
+            kind=held.kind.value,
+            outcome=outcome,
+            alias=target.alias,
+            deployment_id=target.deployment.deployment_id,
+            provider=target.provider,
+            usage_status=(
+                "none"
+                if usage_record is None
+                else "reported"
+                if usage_record.confidence == "reported"
+                else "uncertain"
             ),
-            held.reservation,
+            started_at=held.started_at,
+            ended_at=datetime.now(UTC),
+            response_status=response_status,
+            error_type=error_type,
+            first_byte_ms=held.first_byte_ms,
+            duration_ms=int((ended - held.started) * 1000),
+            usage=usage_record,
+            cost=cost,
         )
+        if last:
+            self.last_attempt = LastAttempt(record, held.reservation)
+        else:
+            await self._write(record, held.reservation)
 
     def _observe_attempt(
         self, held: _Held, *, outcome: str, error_type: str | None, ended: float
@@ -869,6 +888,53 @@ class AttemptRunner:
                 attempt.ordinal,
                 type(exc).__name__,
             )
+
+
+async def close_request(
+    ledger: Ledger,
+    request: RequestStart,
+    end: RequestEnd,
+    *,
+    timeout_seconds: float,
+    runner: AttemptRunner | None = None,
+) -> None:
+    """Record a request's outcome, with the attempt that ended it.
+
+    A failure here is logged; the response stands. Nothing is tried when one of the
+    request's database calls already timed out: the database is not answering, and a
+    request waits out at most one database timeout (ADR 0044). The request then stays in
+    progress, as any request the database lost, and an unsettled reservation is reconciled
+    at its upper bound when it expires.
+    """
+    last = runner.last_attempt if runner is not None else None
+    if runner is not None and runner.database_timed_out:
+        logger.error(
+            "request_id=%s was not closed in the ledger: the database did not answer",
+            request.request_id,
+        )
+        return
+    try:
+        with anyio.CancelScope(shield=True):
+            async with asyncio.timeout(timeout_seconds):
+                try:
+                    await ledger.finish(request, end, last)
+                except Exception as exc:
+                    if last is None:
+                        raise
+                    # The request can still be closed without its last attempt.
+                    logger.error(
+                        "request_id=%s attempt=%d could not be recorded (%s)",
+                        request.request_id,
+                        last.record.ordinal,
+                        type(exc).__name__,
+                    )
+                    await ledger.finish(request, end)
+    except Exception as exc:
+        logger.error(
+            "request_id=%s could not be closed in the ledger (%s)",
+            request.request_id,
+            type(exc).__name__,
+        )
 
 
 def attempt_ids(targets: Sequence[Target]) -> list[UUID | None]:

@@ -1,25 +1,26 @@
 """Reading the routing state: the policy in force and the evidence it needs.
 
-One ``snapshot`` call per request, on one connection. The *pointers* (which
-version is active, what the project's default is) are read every time, so an
-activation or a rollback takes effect on the next request. The *documents* they
-point at are immutable (a database trigger enforces it), so a parsed document
-is cached by version id and never re-read.
+One ``snapshot`` call per request, and usually one statement (ADR 0045): the policy
+pointers, the evidence and the budgets are read together, so they are also one consistent
+view of the database. The *pointers* (which version is active, what the project's default
+is) are read every time, so an activation or a rollback takes effect on the next request.
+The *documents* they point at are immutable (a database trigger enforces it), so a parsed
+document is cached by version id and never re-read.
 
 The project's *catalog* is kept for at most ``catalog_ttl_seconds`` (ADR 0043): a
 change to an account, a deployment, an alias or a credential reaches every request
 within that time, without a restart. It is the largest read a request makes, and
 the one that changes least often.
 
-Evidence (quality results, output statistics) is read per request too. It is a
-small, indexed read; a bounded-staleness cache is an optimisation to make once
-measured, not before.
+Evidence (quality results, output statistics) and budgets are read per request too, never
+cached.
 """
 
 import functools
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Protocol
@@ -31,8 +32,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.auth.tables import projects
 from app.catalog import Catalog
-from app.metering.ledger import budget_view
-from app.metering.tables import budget_accounts, budget_periods
+from app.metering.ledger import period_start
+from app.metering.tables import Money, budget_accounts, budget_periods
 from app.routing.catalog_store import CatalogRow, CatalogRules, build_catalog
 from app.routing.snapshot import (
     LabState,
@@ -101,16 +102,15 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
-def _ref(row: Any) -> PolicyRef | None:
-    if row is None:
-        return None
-    return PolicyRef(
-        policy_id=row.policy_id,
-        version_id=row.version_id,
-        name=row.name,
-        version=row.version,
-        document_hash=row.document_hash,
-    )
+@dataclass(frozen=True, slots=True)
+class _State:
+    """What the state statement found for a project and a task class."""
+
+    served: PolicyRef | None
+    shadow: PolicyRef | None
+    evidence: TaskEvidence
+    budget_remaining_usd: Decimal | None
+    budgeted: bool
 
 
 class SqlRoutingStore:
@@ -124,7 +124,6 @@ class SqlRoutingStore:
         catalog_cache_size: int = CATALOG_CACHE_SIZE,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._engine = engine
         # Reads run without a transaction: under READ COMMITTED each statement takes
         # its own snapshot either way, and this saves a BEGIN and a ROLLBACK round trip
         # per read. It shares the engine's pool.
@@ -141,7 +140,9 @@ class SqlRoutingStore:
 
     async def ping(self) -> bool:
         try:
-            async with self._engine.connect() as connection:
+            # Without a transaction: its ROLLBACK would make psycopg drop every statement
+            # it has prepared on the connection, and requests would prepare them again.
+            async with self._reads.connect() as connection:
                 for table in (
                     routing_policies,
                     routing_policy_versions,
@@ -167,23 +168,18 @@ class SqlRoutingStore:
     ) -> RoutingSnapshot:
         async with self._reads.connect() as connection:
             catalog = await self._catalog(connection, project_id)
-            served_ref = await self._served_pointer(connection, project_id, policy_name)
-            shadow_ref = await self._shadow_pointer(connection, project_id)
-            served = await self._load(connection, project_id, served_ref)
-            shadow = await self._load(connection, project_id, shadow_ref)
-            sets, results = await self._evidence(connection, project_id, task_class)
-            stats = await self._output_stats(connection, project_id, task_class)
-            budgets = await budget_view(
-                connection, org_id=None, project_id=project_id, today=datetime.now(UTC).date()
-            )
+            state = await self._state(connection, project_id, policy_name, task_class)
+            served = await self._load(connection, project_id, state.served)
+            shadow = await self._load(connection, project_id, state.shadow)
         return RoutingSnapshot(
             catalog=catalog,
             served=served,
             shadow=shadow,
-            evaluation_sets=sets,
-            quality_results=results,
-            output_stats=stats,
-            budget_remaining_usd=budgets.remaining_usd,
+            evaluation_sets=state.evidence.evaluation_sets,
+            quality_results=state.evidence.quality_results,
+            output_stats=state.evidence.output_stats,
+            budget_remaining_usd=state.budget_remaining_usd,
+            budgeted=state.budgeted,
         )
 
     async def catalog(self, project_id: UUID) -> Catalog:
@@ -202,15 +198,18 @@ class SqlRoutingStore:
             if owner is None or owner != org_id:
                 return None
             catalog = await self._catalog(connection, project_id)
-            evidence: dict[str, TaskEvidence] = {}
-            for task_class in sorted(set(task_classes)):
-                sets, results = await self._evidence(connection, project_id, task_class)
-                stats = await self._output_stats(connection, project_id, task_class)
-                evidence[task_class] = TaskEvidence(sets, results, stats)
-            budgets = await budget_view(
-                connection, org_id=org_id, project_id=project_id, today=datetime.now(UTC).date()
-            )
-        return LabState(catalog, evidence, budgets.remaining_usd)
+            states = {
+                task_class: await self._state(connection, project_id, None, task_class)
+                for task_class in sorted(set(task_classes))
+            }
+        # Every read found the project's budgets; the lowest, if one was charged meanwhile.
+        remaining = [state.budget_remaining_usd for state in states.values()]
+        return LabState(
+            catalog,
+            {task_class: state.evidence for task_class, state in states.items()},
+            min((amount for amount in remaining if amount is not None), default=None),
+            any(state.budgeted for state in states.values()),
+        )
 
     # --- the catalog -------------------------------------------------------------
 
@@ -251,65 +250,25 @@ class SqlRoutingStore:
         ).all()
         return build_catalog([_catalog_row(row) for row in rows], self._rules)
 
-    # --- pointers ----------------------------------------------------------------
+    # --- pointers, evidence and budgets ------------------------------------------
 
-    async def _served_pointer(
-        self, connection: AsyncConnection, project_id: UUID, name: str | None
-    ) -> PolicyRef | None:
-        policy, version = routing_policies, routing_policy_versions
-        columns = (
-            policy.c.id.label("policy_id"),
-            policy.c.name,
-            version.c.id.label("version_id"),
-            version.c.version,
-            version.c.document_hash,
-        )
+    async def _state(
+        self, connection: AsyncConnection, project_id: UUID, name: str | None, task_class: str
+    ) -> _State:
+        """The policies in force (the one named, or the project's default, and the shadow),
+        the task class's evidence, and what the project's budgets have left."""
+        today = datetime.now(UTC).date()
+        values: dict[str, Any] = {
+            "project_id": project_id,
+            "task_class": task_class,
+            "day": period_start("daily", today),
+            "month": period_start("monthly", today),
+        }
         if name is not None:
-            statement = (
-                sa.select(*columns)
-                .select_from(policy.join(version, version.c.id == policy.c.active_version_id))
-                .where(
-                    policy.c.project_id == project_id,
-                    policy.c.name == name,
-                    version.c.project_id == project_id,
-                )
-            )
-        else:
-            statement = (
-                sa.select(*columns)
-                .select_from(
-                    projects.join(policy, policy.c.id == projects.c.default_policy_id).join(
-                        version, version.c.id == policy.c.active_version_id
-                    )
-                )
-                .where(
-                    projects.c.id == project_id,
-                    policy.c.project_id == project_id,
-                    version.c.project_id == project_id,
-                )
-            )
-        return _ref((await connection.execute(statement)).first())
-
-    async def _shadow_pointer(
-        self, connection: AsyncConnection, project_id: UUID
-    ) -> PolicyRef | None:
-        policy, version = routing_policies, routing_policy_versions
-        statement = (
-            sa.select(
-                policy.c.id.label("policy_id"),
-                policy.c.name,
-                version.c.id.label("version_id"),
-                version.c.version,
-                version.c.document_hash,
-            )
-            .select_from(
-                projects.join(version, version.c.id == projects.c.shadow_policy_version_id).join(
-                    policy, policy.c.id == version.c.policy_id
-                )
-            )
-            .where(projects.c.id == project_id, version.c.project_id == project_id)
-        )
-        return _ref((await connection.execute(statement)).first())
+            values["policy_name"] = name
+        statement = _state_statement(named=name is not None)
+        rows = (await connection.execute(statement, values)).all()
+        return _read_state(rows)
 
     # --- immutable documents -----------------------------------------------------
 
@@ -342,75 +301,204 @@ class SqlRoutingStore:
             self._documents.popitem(last=False)
         return LoadedPolicy(ref, document)
 
-    # --- evidence ----------------------------------------------------------------
 
-    async def _evidence(
-        self, connection: AsyncConnection, project_id: UUID, task_class: str
-    ) -> tuple[dict[str, EvaluationSetInfo], tuple[QualityRecord, ...]]:
-        # A gate's evaluation set must be for the task class it gates (checked when
-        # the policy is published), so the sets of the request's task class are
-        # all the engine can use.
-        set_rows = (
-            await connection.execute(
-                sa.select(evaluation_sets).where(
-                    evaluation_sets.c.project_id == project_id,
-                    evaluation_sets.c.task_class == task_class,
+def _read_state(rows: Sequence[Any]) -> _State:
+    pointers: dict[str, PolicyRef] = {}
+    sets: dict[str, EvaluationSetInfo] = {}
+    results: list[QualityRecord] = []
+    by_deployment: dict[UUID, TokenStat] = {}
+    aggregate: TokenStat | None = None
+    remaining: list[Decimal] = []
+    budgeted = False
+    for row in rows:
+        match row.kind:
+            case "served" | "shadow":
+                pointers[row.kind] = PolicyRef(
+                    policy_id=row.id,
+                    version_id=row.version_id,
+                    name=row.name,
+                    version=row.version,
+                    document_hash=row.detail,
                 )
-            )
-        ).all()
-        if not set_rows:
-            return {}, ()
-        sets = {
-            row.name: EvaluationSetInfo(row.name, row.version, row.task_class, row.scoring_method)
-            for row in set_rows
-        }
-        names = {row.id: row.name for row in set_rows}
+            case "evaluation_set":
+                sets[row.name] = EvaluationSetInfo(row.name, row.version, row.task, row.detail)
+            case "quality_result":
+                results.append(
+                    QualityRecord(
+                        evaluation_set=row.name,
+                        evaluation_set_version=row.version,
+                        deployment_id=row.id,
+                        capability_version=row.capability_version,
+                        sample_count=row.sample_count,
+                        pass_rate=Decimal(row.amount),
+                        evaluated_at=_utc(row.evaluated_at),
+                    )
+                )
+            case "output_stat":
+                stat = TokenStat(sample_count=row.sample_count, average=float(row.amount))
+                if row.id == AGGREGATE_DEPLOYMENT_ID:
+                    aggregate = stat
+                else:
+                    by_deployment[row.id] = stat
+            case "budget":
+                budgeted = True
+                if row.detail == "hard":
+                    remaining.append(max(Decimal(0), Decimal(row.amount) - Decimal(row.used)))
+    return _State(
+        served=pointers.get("served"),
+        shadow=pointers.get("shadow"),
+        evidence=TaskEvidence(
+            sets, tuple(results), OutputStatsRecord(by_deployment, task_class=aggregate)
+        ),
+        # The tightest hard budget decides. This is what the router sees, not the atomic
+        # check: the reservation is still what admits an attempt (``Ledger.reserve``).
+        budget_remaining_usd=min(remaining, default=None),
+        budgeted=budgeted,
+    )
 
-        # The schema keeps one row per (set, set version, deployment, capability
-        # version), so this is bounded by sets x deployments. If Lab ever keeps run
-        # history in this table, read only the latest run per key here.
-        r = quality_gate_results
-        result_rows = (
-            await connection.execute(sa.select(r).where(r.c.evaluation_set_id.in_(list(names))))
-        ).all()
-        results = tuple(
-            QualityRecord(
-                evaluation_set=names[row.evaluation_set_id],
-                evaluation_set_version=row.evaluation_set_version,
-                deployment_id=row.deployment_id,
-                capability_version=row.capability_version,
-                sample_count=row.sample_count,
-                pass_rate=Decimal(row.pass_rate),
-                evaluated_at=_utc(row.evaluated_at),
-            )
-            for row in result_rows
+
+# The columns every part of the state statement has, in order. A part gives the ones that
+# mean something for its rows; the rest are NULL.
+_STATE_COLUMNS: dict[str, sa.types.TypeEngine[Any]] = {
+    "id": sa.Uuid(),
+    "version_id": sa.Uuid(),
+    "name": sa.String(),
+    "task": sa.String(),
+    "detail": sa.String(),
+    "version": sa.Integer(),
+    "capability_version": sa.Integer(),
+    "sample_count": sa.Integer(),
+    "amount": Money,
+    "used": Money,
+    "evaluated_at": sa.DateTime(timezone=True),
+}
+
+
+def _part(
+    kind: str, source: sa.FromClause, *where: sa.ColumnElement[bool], **columns: Any
+) -> sa.Select[Any]:
+    # `kind` is one of the literals below, never input.
+    shaped = [
+        (columns[name] if name in columns else sa.cast(sa.null(), type_)).label(name)
+        for name, type_ in _STATE_COLUMNS.items()
+    ]
+    return (
+        sa.select(sa.literal_column(f"'{kind}'", sa.String).label("kind"), *shaped)
+        .select_from(source)
+        .where(*where)
+    )
+
+
+@functools.cache
+def _state_statement(*, named: bool) -> sa.CompoundSelect[Any]:
+    """Everything a decision needs besides the catalog, in one round trip, built once.
+
+    One part for each kind of row, every one scoped by the project. They are independent
+    reads of small, indexed tables; together they cost one trip through the event loop
+    instead of five to seven, and see one snapshot of the database.
+    """
+    project_id = sa.bindparam("project_id", type_=sa.Uuid)
+    task_class = sa.bindparam("task_class", type_=sa.String)
+    policy, version = routing_policies, routing_policy_versions
+    pointer = {
+        "id": policy.c.id,
+        "version_id": version.c.id,
+        "name": policy.c.name,
+        "version": version.c.version,
+        "detail": version.c.document_hash,
+    }
+    active = policy.join(version, version.c.id == policy.c.active_version_id)
+    if named:
+        served = _part(
+            "served",
+            active,
+            policy.c.project_id == project_id,
+            policy.c.name == sa.bindparam("policy_name", type_=sa.String),
+            version.c.project_id == project_id,
+            **pointer,
         )
-        return sets, results
+    else:
+        served = _part(
+            "served",
+            projects.join(policy, policy.c.id == projects.c.default_policy_id).join(
+                version, version.c.id == policy.c.active_version_id
+            ),
+            projects.c.id == project_id,
+            policy.c.project_id == project_id,
+            version.c.project_id == project_id,
+            **pointer,
+        )
+    shadow = _part(
+        "shadow",
+        projects.join(version, version.c.id == projects.c.shadow_policy_version_id).join(
+            policy, policy.c.id == version.c.policy_id
+        ),
+        projects.c.id == project_id,
+        version.c.project_id == project_id,
+        **pointer,
+    )
 
-    async def _output_stats(
-        self, connection: AsyncConnection, project_id: UUID, task_class: str
-    ) -> OutputStatsRecord:
-        rows = (
-            await connection.execute(
-                sa.select(
-                    output_token_stats.c.deployment_id,
-                    output_token_stats.c.sample_count,
-                    output_token_stats.c.rolling_average,
-                ).where(
-                    output_token_stats.c.project_id == project_id,
-                    output_token_stats.c.task_class == task_class,
-                )
-            )
-        ).all()
-        by_deployment: dict[UUID, TokenStat] = {}
-        aggregate: TokenStat | None = None
-        for row in rows:
-            stat = TokenStat(sample_count=row.sample_count, average=float(row.rolling_average))
-            if row.deployment_id == AGGREGATE_DEPLOYMENT_ID:
-                aggregate = stat
-            else:
-                by_deployment[row.deployment_id] = stat
-        return OutputStatsRecord(by_deployment=by_deployment, task_class=aggregate)
+    # A gate's evaluation set must be for the task class it gates (checked when the policy
+    # is published), so the sets of the request's task class are all the engine can use.
+    sets, results = evaluation_sets, quality_gate_results
+    evaluation_set = _part(
+        "evaluation_set",
+        sets,
+        sets.c.project_id == project_id,
+        sets.c.task_class == task_class,
+        name=sets.c.name,
+        task=sets.c.task_class,
+        version=sets.c.version,
+        detail=sets.c.scoring_method,
+    )
+    # The schema keeps one row per (set, set version, deployment, capability version), so
+    # this is bounded by sets x deployments. If Lab ever keeps run history in this table,
+    # read only the latest run per key here.
+    quality_result = _part(
+        "quality_result",
+        results.join(sets, sets.c.id == results.c.evaluation_set_id),
+        sets.c.project_id == project_id,
+        sets.c.task_class == task_class,
+        id=results.c.deployment_id,
+        name=sets.c.name,
+        version=results.c.evaluation_set_version,
+        capability_version=results.c.capability_version,
+        sample_count=results.c.sample_count,
+        amount=results.c.pass_rate,
+        evaluated_at=results.c.evaluated_at,
+    )
+    stats = output_token_stats
+    output_stat = _part(
+        "output_stat",
+        stats,
+        stats.c.project_id == project_id,
+        stats.c.task_class == task_class,
+        id=stats.c.deployment_id,
+        sample_count=stats.c.sample_count,
+        amount=stats.c.rolling_average,
+    )
+    accounts, periods = budget_accounts, budget_periods
+    budget = _part(
+        "budget",
+        accounts.outerjoin(
+            periods,
+            sa.and_(
+                periods.c.budget_id == accounts.c.id,
+                periods.c.period_start
+                == sa.case(
+                    (accounts.c.period == "monthly", sa.bindparam("month", type_=sa.Date)),
+                    else_=sa.bindparam("day", type_=sa.Date),
+                ),
+            ),
+        ),
+        accounts.c.project_id == project_id,
+        id=accounts.c.id,
+        detail=accounts.c.limit_mode,
+        amount=accounts.c.limit_usd,
+        # No counter yet: nothing was reserved in this period.
+        used=sa.func.coalesce(periods.c.spent_usd + periods.c.reserved_usd, 0),
+    )
+    return sa.union_all(served, shadow, evaluation_set, quality_result, output_stat, budget)
 
 
 @functools.cache

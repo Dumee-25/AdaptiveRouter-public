@@ -6,22 +6,24 @@ from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.auth.tables import metadata
 from app.metering.ledger import (
     AttemptRecord,
     CostRecord,
+    LastAttempt,
     RequestEnd,
     RequestStart,
     RequestStatus,
     ReservationStatus,
     SqlLedger,
     UsageRecord,
-    budget_view,
     period_start,
 )
 from app.metering.tables import (
@@ -176,6 +178,70 @@ async def test_a_request_is_opened_attempted_and_closed(
     )
     assert cost.attempt_id == record.id
     assert cost.source == "calculated_from_reported_usage"
+
+
+def succeeded(**overrides: Any) -> RequestEnd:
+    values: dict[str, Any] = {
+        "status": RequestStatus.SUCCEEDED,
+        "ended_at": datetime.now(UTC),
+        "duration_ms": 40,
+        "attempt_count": 1,
+        "served_alias": "mock-ok",
+    }
+    return RequestEnd(**{**values, **overrides})
+
+
+async def everything(engine: AsyncEngine) -> tuple[str, int, int, int]:
+    """The one request's status, and how many attempts, usages and costs there are."""
+    async with engine.connect() as connection:
+        status = (await connection.execute(sa.select(inference_requests.c.status))).scalar_one()
+        counts = [
+            (await connection.execute(sa.select(sa.func.count()).select_from(table))).scalar_one()
+            for table in (upstream_attempts, usage_observations, cost_observations)
+        ]
+    return status, counts[0], counts[1], counts[2]
+
+
+async def test_a_request_is_closed_with_the_attempt_that_ended_it(
+    engine: AsyncEngine, ledger: SqlLedger
+) -> None:
+    request = start()
+    await ledger.begin(request)
+    cost = CostRecord(Decimal("0.2"), "calculated_from_reported_usage", False)
+
+    await ledger.finish(request, succeeded(), LastAttempt(attempt(request, cost=cost), None))
+
+    assert await everything(engine) == ("succeeded", 1, 1, 1)
+
+
+async def test_closing_a_request_settles_its_last_attempts_reservation(
+    engine: AsyncEngine, ledger: SqlLedger
+) -> None:
+    budget = await add_budget(engine, "1")
+    request = start()
+    await ledger.begin(request)
+    held = await ledger.reserve(request, ordinal=1, amount_usd=Decimal("0.5"), expires_at=LATER)
+    cost = CostRecord(Decimal("0.2"), "calculated_from_reported_usage", False)
+
+    await ledger.finish(request, succeeded(), LastAttempt(attempt(request, cost=cost), held))
+
+    assert await everything(engine) == ("succeeded", 1, 1, 1)
+    assert await counters(engine, budget) == (Decimal("0.2"), Decimal(0), Decimal(0))
+
+
+async def test_a_request_is_not_closed_without_the_attempt_it_came_with(
+    engine: AsyncEngine, ledger: SqlLedger
+) -> None:
+    """All or none: the caller is told, and can close the request on its own."""
+    request = start()
+    await ledger.begin(request)
+    record = attempt(request)
+    await ledger.record_attempt(record, None)
+
+    with pytest.raises(sa.exc.IntegrityError):  # the same attempt id again
+        await ledger.finish(request, succeeded(), LastAttempt(record, None))
+
+    assert await everything(engine) == ("in_progress", 1, 1, 0)
 
 
 async def test_a_lab_request_is_recorded_as_such_with_no_key(
@@ -428,6 +494,53 @@ async def test_a_new_budget_starts_from_what_the_period_already_cost(
     assert (await counters(engine, budget))[0] == Decimal("0.4")
 
 
+async def test_a_periods_past_cost_is_summed_for_its_first_reservation_only(
+    engine: AsyncEngine, ledger: SqlLedger
+) -> None:
+    """The sum reads every cost of the period, so a busy project cannot pay it each time."""
+    budget = await add_budget(engine, "1")
+    sums: list[str] = []
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def record(_c: Any, _cur: Any, statement: str, *_: Any) -> None:
+        if "sum(" in statement.lower():
+            sums.append(statement)
+
+    request = start()
+    await ledger.begin(request)
+    for ordinal in range(1, 4):
+        held = await ledger.reserve(
+            request, ordinal=ordinal, amount_usd=Decimal("0.1"), expires_at=LATER
+        )
+        assert held.status is ReservationStatus.RESERVED
+    denied = await ledger.reserve(request, ordinal=4, amount_usd=Decimal("5"), expires_at=LATER)
+
+    assert denied.status is ReservationStatus.DENIED
+    assert len(sums) == 1
+    assert (await counters(engine, budget))[1] == Decimal("0.3")
+
+
+async def test_a_reservation_uses_a_counter_another_request_just_opened(
+    engine: AsyncEngine, ledger: SqlLedger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The counter appears between finding none and looking for it: not a refusal."""
+    budget = await add_budget(engine, "1")
+    request = start()
+    await ledger.begin(request)
+    open_period = ledger._open_period
+
+    async def opened_by_another(connection: Any, *args: Any) -> None:
+        await open_period(connection, *args)  # the other request's
+        await open_period(connection, *args)  # ours, which finds it there
+
+    monkeypatch.setattr(ledger, "_open_period", opened_by_another)
+
+    held = await ledger.reserve(request, ordinal=1, amount_usd=Decimal("0.4"), expires_at=LATER)
+
+    assert held.status is ReservationStatus.RESERVED
+    assert await counters(engine, budget) == (Decimal(0), Decimal("0.4"), Decimal(0))
+
+
 async def test_concurrent_reservations_never_overspend_a_hard_budget(
     engine: AsyncEngine, ledger: SqlLedger
 ) -> None:
@@ -447,28 +560,6 @@ async def test_concurrent_reservations_never_overspend_a_hard_budget(
     assert len(granted) == 6  # 6 x 0.15 = 0.90; a seventh would pass 1.00
     spent, reserved, _ = await counters(engine, budget)
     assert spent + reserved <= Decimal("1.00")
-
-
-async def test_the_routing_view_reports_the_tightest_hard_budget(
-    engine: AsyncEngine, ledger: SqlLedger
-) -> None:
-    await add_budget(engine, "5", period="monthly")
-    await add_budget(engine, "1", period="daily")
-    await add_budget(engine, "0.01", period="weekly_is_not_a_period", mode="soft")
-    request = start()
-    await ledger.begin(request)
-    await ledger.reserve(request, ordinal=1, amount_usd=Decimal("0.25"), expires_at=LATER)
-
-    async with engine.connect() as connection:
-        view = await budget_view(
-            connection, org_id=ORG, project_id=PROJECT, today=datetime.now(UTC).date()
-        )
-        empty = await budget_view(
-            connection, org_id=ORG, project_id=uuid.UUID(int=77), today=datetime.now(UTC).date()
-        )
-
-    assert view.remaining_usd == Decimal("0.75")
-    assert empty.remaining_usd is None
 
 
 def test_periods_are_utc_days_and_calendar_months() -> None:

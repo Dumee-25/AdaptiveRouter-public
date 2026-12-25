@@ -21,6 +21,7 @@ the request's ledger row, ``app/routing/decision_record.py``):
 
 import asyncio
 import contextlib
+import functools
 import logging
 import time
 from collections.abc import Callable, Mapping
@@ -42,6 +43,7 @@ from app.routing.tables import (
     output_token_stats,
     shadow_decisions,
 )
+from app.writes import Writer, insert_row
 
 logger = logging.getLogger("tenax.gateway.recorder")
 
@@ -229,33 +231,40 @@ def new_route_id() -> UUID:
 
 
 class SqlDecisionWriter:
+    """Each item is one statement, committed by itself, built once: this work shares the
+    event loop with the requests (ADR 0045)."""
+
     def __init__(self, engine: AsyncEngine) -> None:
-        self._engine = engine
+        self._writer = Writer(engine)
+        self._single = engine.execution_options(isolation_level="AUTOCOMMIT")
+        self._dialect = engine.dialect.name
 
     async def write_shadow(self, record: ShadowDecisionRecord) -> None:
-        async with self._engine.begin() as connection:
-            await connection.execute(
-                sa.insert(shadow_decisions).values(
-                    id=uuid4(),
-                    request_id=record.request_id,
-                    org_id=record.org_id,
-                    project_id=record.project_id,
-                    shadow_policy_version_id=record.shadow_policy_version_id,
-                    would_select_alias=record.would_select_alias,
-                    would_select_deployment_id=record.would_select_deployment_id,
-                    served_alias=record.served_alias,
-                    served_deployment_id=record.served_deployment_id,
-                    candidate_snapshot=record.explanation,
-                    estimated_cost_usd=record.estimated_cost_usd,
-                    predicted_latency_ms=record.predicted_latency_ms,
-                    evaluation_ms=Decimal(f"{record.evaluation_ms:.3f}"),
-                    created_at=datetime.now(UTC),
-                )
+        await self._writer.commit(
+            insert_row(
+                shadow_decisions,
+                {
+                    "id": uuid4(),
+                    "request_id": record.request_id,
+                    "org_id": record.org_id,
+                    "project_id": record.project_id,
+                    "shadow_policy_version_id": record.shadow_policy_version_id,
+                    "would_select_alias": record.would_select_alias,
+                    "would_select_deployment_id": record.would_select_deployment_id,
+                    "served_alias": record.served_alias,
+                    "served_deployment_id": record.served_deployment_id,
+                    "candidate_snapshot": record.explanation,
+                    "estimated_cost_usd": record.estimated_cost_usd,
+                    "predicted_latency_ms": record.predicted_latency_ms,
+                    "evaluation_ms": Decimal(f"{record.evaluation_ms:.3f}"),
+                    "created_at": datetime.now(UTC),
+                },
             )
+        )
 
     async def touch_key(self, usage: KeyUsage) -> None:
         keys = virtual_api_keys
-        async with self._engine.begin() as connection:
+        async with self._single.connect() as connection:
             # Only ever forwards in time, so a late write cannot move it back.
             await connection.execute(
                 sa.update(keys)
@@ -267,40 +276,53 @@ class SqlDecisionWriter:
             )
 
     async def observe_output(self, observation: OutputObservation) -> None:
-        insert = postgresql.insert if self._engine.dialect.name == "postgresql" else sqlite.insert
-        table = output_token_stats
-        now = datetime.now(UTC)
+        async with self._single.connect() as connection:
+            await connection.execute(
+                _observe_statement(self._dialect, STATS_WINDOW),
+                {
+                    "observed_project_id": observation.project_id,
+                    "observed_task_class": observation.task_class,
+                    "observed_aggregate_id": AGGREGATE_DEPLOYMENT_ID,
+                    "observed_deployment_id": observation.deployment_id,
+                    "observed_org_id": observation.org_id,
+                    "observed_tokens": Decimal(observation.output_tokens),
+                    "observed_at": datetime.now(UTC),
+                },
+            )
 
-        async with self._engine.begin() as connection:
-            # The task-class aggregate and the deployment's own row.
-            for deployment_id in (AGGREGATE_DEPLOYMENT_ID, observation.deployment_id):
-                statement = insert(table).values(
-                    project_id=observation.project_id,
-                    task_class=observation.task_class,
-                    deployment_id=deployment_id,
-                    org_id=observation.org_id,
-                    sample_count=1,
-                    rolling_average=Decimal(observation.output_tokens),
-                    updated_at=now,
-                )
-                # Evaluated in the database against the existing row, so concurrent
-                # gateways do not lose updates.
-                count = sa.case(
-                    (table.c.sample_count + 1 > STATS_WINDOW, STATS_WINDOW),
-                    else_=table.c.sample_count + 1,
-                )
-                statement = statement.on_conflict_do_update(
-                    index_elements=[
-                        table.c.project_id,
-                        table.c.task_class,
-                        table.c.deployment_id,
-                    ],
-                    set_={
-                        "sample_count": count,
-                        "rolling_average": table.c.rolling_average
-                        + (statement.excluded.rolling_average - table.c.rolling_average)
-                        / sa.cast(count, sa.Float),
-                        "updated_at": now,
-                    },
-                )
-                await connection.execute(statement)
+
+@functools.cache
+def _observe_statement(dialect: str, window: int) -> Any:
+    """Add one observation to the task-class aggregate and to the deployment's own row."""
+    insert = postgresql.insert if dialect == "postgresql" else sqlite.insert
+    table = output_token_stats
+
+    def row(deployment: str) -> dict[str, Any]:
+        return {
+            "project_id": sa.bindparam("observed_project_id", type_=sa.Uuid),
+            "task_class": sa.bindparam("observed_task_class", type_=sa.String),
+            "deployment_id": sa.bindparam(deployment, type_=sa.Uuid),
+            "org_id": sa.bindparam("observed_org_id", type_=sa.Uuid),
+            "sample_count": sa.literal_column("1", sa.Integer),
+            "rolling_average": sa.bindparam("observed_tokens", type_=table.c.rolling_average.type),
+            "updated_at": sa.bindparam("observed_at", type_=table.c.updated_at.type),
+        }
+
+    # The aggregate first, in every gateway, so two never wait for each other's row.
+    statement = insert(table).values([row("observed_aggregate_id"), row("observed_deployment_id")])
+    # Evaluated in the database against the existing row, so concurrent gateways do not
+    # lose updates.
+    count = sa.case(
+        (table.c.sample_count + 1 > window, window),
+        else_=table.c.sample_count + 1,
+    )
+    return statement.on_conflict_do_update(
+        index_elements=[table.c.project_id, table.c.task_class, table.c.deployment_id],
+        set_={
+            "sample_count": count,
+            "rolling_average": table.c.rolling_average
+            + (statement.excluded.rolling_average - table.c.rolling_average)
+            / sa.cast(count, sa.Float),
+            "updated_at": statement.excluded.updated_at,
+        },
+    )

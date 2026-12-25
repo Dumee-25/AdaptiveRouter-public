@@ -49,6 +49,7 @@ from app.catalog import Catalog
 from app.main import create_app
 from app.metering.ledger import (
     AttemptRecord,
+    LastAttempt,
     RequestEnd,
     RequestStart,
     Reservation,
@@ -311,9 +312,11 @@ class FakeRoutingStore:
         quality_results: Collection[QualityRecord] = (),
         output_stats: OutputStatsRecord | None = None,
         budget_remaining_usd: Decimal | None = None,
+        budgeted: bool = True,
     ) -> None:
         self.default = default
         self.budget_remaining_usd = budget_remaining_usd
+        self.budgeted = budgeted
         self.catalog_value = catalog if catalog is not None else Catalog()
         self.named = dict(named or {})
         self.shadow = shadow
@@ -345,6 +348,7 @@ class FakeRoutingStore:
             quality_results=tuple(r for r in self.quality_results if r.evaluation_set in sets),
             output_stats=self.output_stats,
             budget_remaining_usd=self.budget_remaining_usd,
+            budgeted=self.budgeted,
         )
 
     async def lab_state(
@@ -362,7 +366,7 @@ class FakeRoutingStore:
                 quality_results=tuple(r for r in self.quality_results if r.evaluation_set in sets),
                 output_stats=self.output_stats,
             )
-        return LabState(self.catalog_value, evidence, self.budget_remaining_usd)
+        return LabState(self.catalog_value, evidence, self.budget_remaining_usd, self.budgeted)
 
     async def ping(self) -> bool:
         return self.healthy
@@ -478,7 +482,11 @@ class RecordingLedger:
     async def release(self, reservation: Reservation) -> None:
         self._settle(reservation, Decimal(0))
 
-    async def finish(self, request: RequestStart, end: RequestEnd) -> None:
+    async def finish(
+        self, request: RequestStart, end: RequestEnd, last: LastAttempt | None = None
+    ) -> None:
+        if last is not None:
+            await RecordingLedger.record_attempt(self, last.record, last.reservation)
         self.requests[request.id].end = end
 
     async def expire_reservations(self, now: datetime) -> int:

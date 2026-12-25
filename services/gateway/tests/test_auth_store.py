@@ -8,9 +8,11 @@ PostgreSQL schema is checked by the Compose smoke test.
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.auth.store import SqlKeyStore
@@ -121,6 +123,22 @@ async def test_unexpected_json_shapes_become_empty_not_errors(engine: AsyncEngin
 
 async def test_ping_is_true_when_the_tables_exist(engine: AsyncEngine) -> None:
     assert await SqlKeyStore(engine).ping() is True
+
+
+async def test_the_key_store_reads_without_a_transaction(engine: AsyncEngine) -> None:
+    """A transaction's ROLLBACK costs a round trip, and psycopg then forgets the statements
+    it prepared on that connection (ADR 0045). The readiness probe runs every few seconds."""
+    levels: set[Any] = set()
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def record(connection: sa.Connection, *_: Any) -> None:
+        levels.add(connection.get_execution_options().get("isolation_level"))
+
+    keys = SqlKeyStore(engine)
+    assert await keys.ping() is True
+    assert await keys.find("0" * 64) is None
+
+    assert levels == {"AUTOCOMMIT"}
 
 
 async def test_ping_is_false_when_the_schema_is_missing() -> None:

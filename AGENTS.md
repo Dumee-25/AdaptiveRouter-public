@@ -58,7 +58,7 @@ uv run scripts/tasks.py check        # lint, format --check, typecheck, test, op
 uv run scripts/tasks.py migrate      # alembic upgrade head via the migrate service
 uv run scripts/tasks.py openapi      # regenerate OpenAPI baselines after an API change
 uv run scripts/tasks.py scan         # pip-audit, npm audit, gitleaks
-uv run scripts/tasks.py load --failures --rate 12   # paced + saturating load, failures (stack up)
+uv run scripts/tasks.py load --failures --rate 20   # paced + saturating load, failures (stack up)
 uv run scripts/tasks.py restore-drill      # back up, restore into a throwaway database, compare
 uv run scripts/tasks.py staging init|up|check|down  # the production-like stack (deploy/staging)
 ```
@@ -199,10 +199,20 @@ is an allowlist). Create directories and files only when something uses them.
   upgrade, re-read `AsyncConnection.wait` and run `tasks.py load --failures`, whose
   database pause checks this.
 - Reads on the request path go through the store's autocommit view (`self._reads`, ADR
-  0042): no `BEGIN`/`ROLLBACK` round trips. Writes stay in `engine.begin()`. A request
-  makes about 25 round trips to PostgreSQL and Redis, and each one costs latency for every
-  request it overlaps, so do not add one without a reason; check `tasks.py load --rate 12`
-  still passes.
+  0042): no `BEGIN`/`ROLLBACK` round trips, and no `ROLLBACK` to make psycopg forget the
+  statements it prepared. What a decision needs besides the catalog is one statement
+  (`routing/store._state_statement`): add to it rather than beside it.
+- Rows written together are one statement that commits by itself (`app/writes.py`, ADR
+  0045), and the attempt that ends a request is written with its outcome
+  (`attempts.close_request`). Budget holds and settlements are one statement each
+  (`app/metering/budgets.py`) that locks the project's counters in the order of their
+  budgets' ids: never hold those rows across a round trip. A statement is built once
+  (`functools.cache`) with named parameters, none of them named like a column it inserts.
+  SQLite cannot run these, so the unit tests take another path: run `smoke` after any
+  change to them.
+- A served request makes about 8 round trips to PostgreSQL and Redis, and each one costs
+  latency for every request it overlaps, so do not add one without a reason; check
+  `tasks.py load --rate 20` still passes.
 - The gateway connects as `tenax_gateway` (ADR 0032). A new table the gateway reads or
   writes needs a `GRANT ... TO tenax_gateway` in the migration that creates it (as
   `0010_hardening.py` does, PostgreSQL only); `test_database_grants` and the smoke test
