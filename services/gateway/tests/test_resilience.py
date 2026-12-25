@@ -10,6 +10,7 @@ so the handler can answer for each one differently.
 """
 
 import asyncio
+import contextlib
 import json
 import time
 import uuid
@@ -1052,7 +1053,12 @@ def test_reservations_are_settled_at_the_real_cost(gateway: GatewayFactory) -> N
 async def test_concurrent_requests_never_overspend_a_hard_budget(
     running_app: Callable[..., Any], tmp_path: Path
 ) -> None:
-    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'spend.sqlite').as_posix()}")
+    # Patient about the database: this is about concurrent reservations, and SQLite, which
+    # serializes the twelve writers, can be slow enough on a busy machine to be refused (503).
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{(tmp_path / 'spend.sqlite').as_posix()}",
+        connect_args={"timeout": 30},
+    )
     async with engine.begin() as connection:
         await connection.run_sync(metadata.create_all)
         await connection.execute(
@@ -1066,22 +1072,37 @@ async def test_concurrent_requests_never_overspend_a_hard_budget(
                 limit_mode="hard",
             )
         )
-    # Slow enough that every request reserves before the first one settles (SQLite
-    # serializes the twelve request records, each written with its decision).
-    upstream = Upstream(**{"model-a": slow(2.5)})
+    # No answer until the other eight are refused, so every request reserves before the first
+    # one settles. If more than four get in, the wait runs out and the counts below say so.
+    refused = 0
+    all_refused = asyncio.Event()
+
+    async def answer_after_the_refusals(request: httpx2.Request) -> httpx2.Response:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(all_refused.wait(), timeout=10)
+        return ok(request)
+
+    upstream = Upstream(**{"model-a": answer_after_the_refusals})
     app: FastAPI = await running_app(
         upstream,
         catalog=two_deployments(),
         routing=resilient(aliases=("a",), fallback=False),
         metering=SqlLedger(engine),
+        routing_state_timeout_seconds=30,
     )
+
+    async def send(client: httpx2.AsyncClient) -> httpx2.Response:
+        nonlocal refused
+        response = await client.post("/v1/chat/completions", json=REQUEST, headers=AUTH)
+        refused += response.status_code != 200
+        if refused == 8:
+            all_refused.set()
+        return response
 
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url="http://gw.test"
     ) as client:
-        responses = await asyncio.gather(
-            *(client.post("/v1/chat/completions", json=REQUEST, headers=AUTH) for _ in range(12))
-        )
+        responses = await asyncio.gather(*(send(client) for _ in range(12)))
 
     codes = sorted(r.status_code for r in responses)
     async with engine.connect() as connection:
