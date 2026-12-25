@@ -52,6 +52,31 @@ Nothing is released or tagged yet; entries are by phase.
   and cost, not answer quality.
 - No learned selection (ADR 0050).
 
+## After Phase 7
+
+### Performance
+
+- One gateway process serves about 120 requests a second at saturation, up from about 67 on
+  the same machine and day, and 106 with a hard budget, up from 46. The overhead hypothesis
+  (p95 <= 75 ms) held at every rate tried, up to 40 a second, and the pilot is supported up
+  to 20 per process (it was 12). A request makes about 8 round trips to PostgreSQL and Redis
+  instead of about 24 (ADR 0045, [load tests](docs/operations/load-tests.md#results)).
+- With a hard budget, a reservation no longer sums the project's costs of the period, which
+  made every request slower as the period went on. The old code did not meet the overhead
+  hypothesis with a hard budget even at 12 requests a second.
+
+### Resilience
+
+- If PostgreSQL stalls while a request is being recorded or its budget held, the request is
+  refused as before, but what it wrote may still be stored once the database answers: an
+  `in_progress` request without an attempt, or a hold that expires and is charged at its
+  upper bound (ADR 0045).
+
+### Operators
+
+- `tasks.py load` runs its paced phase for at least 60 s after a 10 s rest, at 20 requests a
+  second by default, and reports the share of requests within 75 ms.
+
 ## Phase 7: hardening and pilot readiness
 
 ### Applications (`/v1`)
@@ -120,7 +145,7 @@ Nothing is released or tagged yet; entries are by phase.
 ### Known limits
 
 - The overhead hypothesis (p95 <= 75 ms) holds up to about 15 requests a second per
-  gateway process, not at 20; the pilot is supported up to 12
+  gateway process, not at 20; the pilot is supported up to 12 (raised since, see above)
   ([load tests](docs/operations/load-tests.md#results)).
 
 ### Security

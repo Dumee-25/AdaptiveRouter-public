@@ -418,6 +418,20 @@ def adaptive_checks(
         expect(int(row[1]) == report["answers"]["matched"] == report["called"], (row, report))
         expect(Decimal(report["cost"]["spent_usd"]) == Decimal(row[2]), (row, report["cost"]))
         expect(abs(report["latency"]["median_difference_ms"] - float(row[3])) < 1, (row, report))
+        # Each call's attempt is in the ledger with the cost its request row has.
+        calls = ctx.sql(
+            "SELECT count(*) || ' ' || count(a.id) || ' ' "
+            "|| count(*) FILTER (WHERE c.amount_usd = l.cost_usd) "
+            "FROM live_shadow_results s "
+            "JOIN inference_requests l ON l.request_id = s.shadow_request_id "
+            "LEFT JOIN upstream_attempts a ON a.request_id = l.id AND a.outcome = 'succeeded' "
+            "LEFT JOIN cost_observations c ON c.attempt_id = a.id "
+            "WHERE s.project_id = CAST(:'project' AS uuid) "
+            "AND s.created_at >= CAST(:'since' AS timestamptz) AND s.outcome = 'succeeded'",
+            project=project,
+            since=since,
+        ).split()
+        expect(calls == [row[0]] * 3, f"calls, attempts, matching costs: {calls}")
         today = ok("GET", f"/projects/{project}/live-shadow")
         expect(today["calls_today"] >= in_ledger, today)
         expect(Decimal(today["spent_today_usd"]) >= Decimal(row[2]), today)

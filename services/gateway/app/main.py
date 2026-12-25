@@ -80,6 +80,9 @@ def database_engine(url: str, settings: Settings) -> AsyncEngine:
         max_overflow=settings.database_max_overflow,
         pool_pre_ping=settings.database_pre_ping,
         pool_recycle=settings.database_pool_recycle_seconds,
+        # The connection given back last is lent first, so the ones in use are few and
+        # keep the statements they have prepared.
+        pool_use_lifo=True,
     )
 
 

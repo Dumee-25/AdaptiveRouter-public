@@ -89,10 +89,10 @@ never counts against a deployment.
 higher than the provider's invoice.
 
 - **Held amounts.** A reservation is released when its attempt ends. If a gateway
-  instance died mid-request, its reservations are settled by any instance's reconciler
-  once they pass `expires_at` (request deadline + longest stream +
-  `RESERVATION_GRACE_SECONDS`), every `RECONCILE_INTERVAL_SECONDS`, charging the full
-  reserved amount as uncertain. To see them:
+  instance died mid-request, or PostgreSQL stalled while an amount was being held or
+  settled, the reservation is settled by any instance's reconciler once it passes
+  `expires_at` (request deadline + longest stream + `RESERVATION_GRACE_SECONDS`), every
+  `RECONCILE_INTERVAL_SECONDS`, charging the full reserved amount as uncertain. To see them:
 
   ```sql
   SELECT state, count(*), sum(reserved_usd), min(expires_at)

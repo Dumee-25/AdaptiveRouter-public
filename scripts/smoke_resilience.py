@@ -345,6 +345,48 @@ def resilience_checks(ctx: Context, register: Register) -> World:
         finally:
             api("DELETE", budgets(f"/{budget['id']}"))
 
+    def every_budget_of_a_project_is_charged_or_none() -> None:
+        # The soft one is always over its limit, which is reported and never refuses.
+        made = {}
+        for period, limit, mode in (("daily", "5", "hard"), ("monthly", "0.000001", "soft")):
+            status, budget = api(
+                "POST", budgets(), {"period": period, "limit_usd": limit, "limit_mode": mode}
+            )
+            expect(status == 201, (status, budget))
+            made[period] = budget
+
+        def counters() -> dict[str, tuple[Decimal, Decimal]]:
+            _, listed = api("GET", budgets())
+            return {
+                each["period"]: (
+                    Decimal(each["current"]["spent_usd"]),
+                    Decimal(each["current"]["reserved_usd"]),
+                )
+                for each in listed["data"]
+            }
+
+        def ask(_index: int) -> int:
+            return ctx.http("POST", chat, body("mock-fast"), dev_auth)[0]
+
+        try:
+            ask(0)  # a period's first reservation opens its counter
+            before = counters()
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                expect(set(pool.map(ask, range(24))) == {200}, "a request was refused")
+            after = counters()
+            gained = {period: after[period][0] - before[period][0] for period in made}
+            expect(gained["daily"] == gained["monthly"] > 0, (before, after))
+            expect(all(held == 0 for _, held in after.values()), after)
+            # no room in one of them: nothing is held on the other either
+            monthly = budgets(f"/{made['monthly']['id']}")
+            status, _ = api("PATCH", monthly, {"limit_mode": "hard"})
+            expect(status == 200, status)
+            expect(ask(0) == 429, "an exhausted monthly budget did not refuse")
+            expect(counters() == after, (after, counters()))
+        finally:
+            for budget in made.values():
+                api("DELETE", budgets(f"/{budget['id']}"))
+
     # --- coordination outage ---------------------------------------------------------------
 
     def without_redis_governed_requests_are_refused_not_unlimited() -> None:
@@ -394,6 +436,10 @@ def resilience_checks(ctx: Context, register: Register) -> World:
     register(
         "concurrent requests cannot overspend a budget (PostgreSQL reservations)",
         concurrent_requests_cannot_overspend_a_budget,
+    )
+    register(
+        "a request is held against and charged to every budget of its project, or none",
+        every_budget_of_a_project_is_charged_or_none,
     )
     register(
         "without Redis, governed requests are refused, not served unlimited",

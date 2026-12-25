@@ -67,7 +67,7 @@ about 12 a second; the pilot envelope supports 10 a second per process.
   catalog cache (ADR 0019 read the catalog on every request so that a change applied at
   once; relaxing that was the owner's decision, made in ADR 0043), fewer and combined
   reads in the routing snapshot, fewer write transactions per request, the remaining
-  statements built once.
+  statements built once (ADR 0045 does these three).
 - A database stall could hold a request already in flight for about 7 s. Measured the
   same with pre-ping on, so not caused by this change; ADR 0044 found the causes (two
   timeouts in a row, and psycopg's cancellation running inside each) and bounded it to

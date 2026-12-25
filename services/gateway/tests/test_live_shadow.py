@@ -127,6 +127,30 @@ def test_the_day_is_charged_the_bound_and_settled_to_the_cost(
     assert live_shadow_store.calls == 1
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_calls_attempt_is_recorded_and_its_budget_hold_settled(
+    gateway: GatewayFactory, live_shadow_store: RecordingLiveShadowStore, stream: bool
+) -> None:
+    """The attempt that ends a call is written with its outcome (ADR 0045), not before it."""
+    chunk = {**USAGE_CHUNK, "choices": [{"index": 0, "delta": {"content": "hi"}}], "usage": None}
+    body = sse_event(chunk) + sse_event(USAGE_CHUNK) + sse_event("[DONE]")
+    upstream = UpstreamLog((lambda _r: event_stream_response(body)) if stream else upstream_ok)
+    ledger = RecordingLedger(budget_usd=Decimal("1"))
+    # The snapshot says there was no budget: one set since then must hold all the same.
+    store = shadowed(budgeted=False)
+
+    post(build(gateway, upstream, store, metering=ledger), {**VALID_REQUEST, "stream": stream})
+
+    wait_until(lambda: len(live_shadow_store.records) == 1)
+    (row,) = shadow_rows(ledger)
+    (attempt,) = row.attempts
+    assert (attempt.alias, attempt.outcome) == ("fast", "succeeded")
+    assert attempt.cost is not None
+    assert row.end is not None
+    assert row.end.cost_usd == attempt.cost.amount_usd == ledger.spent
+    assert (ledger.holds, ledger.reserved) == ({}, Decimal(0))
+
+
 def test_different_answers_are_recorded_as_different(
     gateway: GatewayFactory, live_shadow_store: RecordingLiveShadowStore
 ) -> None:

@@ -375,6 +375,9 @@ class LiveShadow:
             request=start,
             chat=item.chat,
             targets=targets,
+            # Not ``snapshot.budgeted``: the sample may have waited in the queue since the
+            # snapshot was read, and a budget set meanwhile must hold for it.
+            budgeted=True,
             # One attempt: a retry would hide the failure this is here to count.
             policy=replace(
                 attempts.RetryPolicy.of(document, backoff_seconds=0),
@@ -455,8 +458,6 @@ class LiveShadow:
     async def _finish(
         self, start: RequestStart, runner: attempts.AttemptRunner, call: _Call
     ) -> None:
-        if runner.database_timed_out:
-            return  # as for any request (ADR 0044): the record stays in progress
         totals, now = runner.totals, datetime.now(UTC)
         served = totals.served
         end = RequestEnd(
@@ -470,13 +471,7 @@ class LiveShadow:
             cost_usd=totals.cost_usd if totals.dispatched else None,
             cost_uncertain=totals.cost_uncertain,
         )
-        try:
-            with anyio.CancelScope(shield=True):
-                async with asyncio.timeout(self._state_timeout):
-                    await self._ledger.finish(start, end)
-        except Exception as exc:
-            logger.error(
-                "request_id=%s could not be closed in the ledger (%s)",
-                start.request_id,
-                type(exc).__name__,
-            )
+        # With the attempt that ended the call, whose budget hold is settled by it (ADR 0045).
+        await attempts.close_request(
+            self._ledger, start, end, timeout_seconds=self._state_timeout, runner=runner
+        )

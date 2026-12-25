@@ -90,6 +90,8 @@ class RoutingSnapshot:
     output_stats: OutputStatsRecord = field(default_factory=OutputStatsRecord)
     # What the tightest hard budget has left this period; None when there is none.
     budget_remaining_usd: Decimal | None = None
+    # Whether the project has any budget, hard or soft: whether an attempt must reserve.
+    budgeted: bool = True
     # Set only while the candidate may be served (see SqlRoutingStore).
     canary: LoadedCanary | None = None
     # Set only while an approval covers exactly the shadow version above (ADR 0048).
@@ -117,3 +119,4 @@ class LabState:
     # task class -> evidence
     evidence: Mapping[str, TaskEvidence] = field(default_factory=dict)
     budget_remaining_usd: Decimal | None = None
+    budgeted: bool = True

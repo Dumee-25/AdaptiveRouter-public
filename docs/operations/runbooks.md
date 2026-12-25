@@ -105,8 +105,9 @@ decision cannot be written is refused before any provider is called (ADR 0034).
 3. Requests that were in progress when it went away may stay `in_progress`
    (Insights: `REQUESTS_STUCK`); their budget holds expire by themselves. If the database
    stalls rather than stops, a request waits out one database timeout (2 s) at most: one
-   already served gets its answer and is left `in_progress`, a new one is refused
-   (ADR 0044, [load tests](load-tests.md#results)).
+   already served gets its answer and is left `in_progress`, a new one is refused and
+   may be left `in_progress` too, without an attempt: no provider was called for it
+   (ADR 0044, ADR 0045, [load tests](load-tests.md#results)).
 4. If the data is damaged, [restore from a backup](#restore-from-a-backup).
 
 ## Budget reconciliation

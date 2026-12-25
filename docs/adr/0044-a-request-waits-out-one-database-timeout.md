@@ -70,7 +70,8 @@ mixed), and its full load run passed.
 - A query cancelled on a healthy server (a lock wait past 2 s, say) is no longer cancelled
   on the server: its connection is closed, and PostgreSQL rolls the transaction back when
   it next finds the client gone. Nothing it did is committed. The pool opens a new
-  connection in its place.
+  connection in its place. (Since ADR 0045 most writes are single statements without a
+  transaction around them, and one that had reached the server may be committed after all.)
 - A request caught by a stall is left `in_progress`, without its attempt records, as any
   request the database lost already was (Insights: `REQUESTS_STUCK`). Its budget hold
   expires and is reconciled at its upper bound (ADR 0025), so spend is over-counted,
