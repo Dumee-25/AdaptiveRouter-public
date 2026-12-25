@@ -10,6 +10,7 @@ so the handler can answer for each one differently.
 """
 
 import asyncio
+import contextlib
 import json
 import time
 import uuid
@@ -1004,6 +1005,38 @@ def test_an_exhausted_budget_is_a_routing_constraint(
     assert end.status is RequestStatus.REJECTED
 
 
+@pytest.mark.parametrize("model", ["tenax/auto", "a"])
+@pytest.mark.parametrize("limit", [None, 100])
+def test_the_reservation_covers_the_output_the_provider_is_allowed(
+    gateway: GatewayFactory, model: str, limit: int | None
+) -> None:
+    """Otherwise a long answer spends more of a hard budget than was held for it."""
+    ledger = RecordingLedger(budget_usd=Decimal(1))
+    seen: list[tuple[int, Decimal]] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        held = sum(ledger.holds.values(), Decimal(0))
+        seen.append((json.loads(request.content)["max_tokens"], held))
+        return ok(request)
+
+    client = gateway(
+        Upstream(**{"model-a": answer}),
+        catalog=two_deployments(),
+        routing=resilient(),
+        metering=ledger,
+    )
+    body = {k: v for k, v in REQUEST.items() if k != "max_tokens"} | {"model": model}
+    if limit is not None:
+        body["max_tokens"] = limit
+
+    response = client.post("/v1/chat/completions", json=body, headers=AUTH)
+
+    assert response.status_code == 200
+    sent = limit or 1024  # the policy's max_output_tokens_bound
+    inputs = estimate_input_tokens(len("Say hello.")).tokens
+    assert seen == [(sent, cost_usd(TEST_RATE, input_tokens=inputs, output_tokens=sent))]
+
+
 def test_reservations_are_settled_at_the_real_cost(gateway: GatewayFactory) -> None:
     ledger = RecordingLedger(budget_usd=Decimal(1))
     upstream = Upstream(**{"model-a": ok})
@@ -1020,7 +1053,12 @@ def test_reservations_are_settled_at_the_real_cost(gateway: GatewayFactory) -> N
 async def test_concurrent_requests_never_overspend_a_hard_budget(
     running_app: Callable[..., Any], tmp_path: Path
 ) -> None:
-    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'spend.sqlite').as_posix()}")
+    # Patient about the database: this is about concurrent reservations, and SQLite, which
+    # serializes the twelve writers, can be slow enough on a busy machine to be refused (503).
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{(tmp_path / 'spend.sqlite').as_posix()}",
+        connect_args={"timeout": 30},
+    )
     async with engine.begin() as connection:
         await connection.run_sync(metadata.create_all)
         await connection.execute(
@@ -1034,22 +1072,37 @@ async def test_concurrent_requests_never_overspend_a_hard_budget(
                 limit_mode="hard",
             )
         )
-    # Slow enough that every request reserves before the first one settles (SQLite
-    # serializes the twelve request records, each written with its decision).
-    upstream = Upstream(**{"model-a": slow(2.5)})
+    # No answer until the other eight are refused, so every request reserves before the first
+    # one settles. If more than four get in, the wait runs out and the counts below say so.
+    refused = 0
+    all_refused = asyncio.Event()
+
+    async def answer_after_the_refusals(request: httpx2.Request) -> httpx2.Response:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(all_refused.wait(), timeout=10)
+        return ok(request)
+
+    upstream = Upstream(**{"model-a": answer_after_the_refusals})
     app: FastAPI = await running_app(
         upstream,
         catalog=two_deployments(),
         routing=resilient(aliases=("a",), fallback=False),
         metering=SqlLedger(engine),
+        routing_state_timeout_seconds=30,
     )
+
+    async def send(client: httpx2.AsyncClient) -> httpx2.Response:
+        nonlocal refused
+        response = await client.post("/v1/chat/completions", json=REQUEST, headers=AUTH)
+        refused += response.status_code != 200
+        if refused == 8:
+            all_refused.set()
+        return response
 
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url="http://gw.test"
     ) as client:
-        responses = await asyncio.gather(
-            *(client.post("/v1/chat/completions", json=REQUEST, headers=AUTH) for _ in range(12))
-        )
+        responses = await asyncio.gather(*(send(client) for _ in range(12)))
 
     codes = sorted(r.status_code for r in responses)
     async with engine.connect() as connection:

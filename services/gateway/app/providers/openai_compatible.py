@@ -100,8 +100,11 @@ class OpenAICompatibleAdapter:
             "messages": [{"role": m.role, "content": m.content} for m in request.messages],
             "stream": request.stream,
         }
-        if request.max_tokens is not None:
-            body[_token_limit_field(deployment.base_url)] = request.max_tokens
+        # Without a limit from the client, the one the attempt's reservation was computed
+        # with: an answer must not cost more than was reserved for it (ADR 0051).
+        limit = request.max_tokens or request.output_token_bound
+        if limit is not None:
+            body[_token_limit_field(deployment.base_url)] = limit
         if request.temperature is not None:
             body["temperature"] = request.temperature
         if request.top_p is not None:

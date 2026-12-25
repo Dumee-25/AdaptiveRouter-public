@@ -70,8 +70,8 @@ class ChatRequest:
     # The client asked for a final usage chunk (stream_options.include_usage).
     include_usage: bool = False
     # The output bound the attempt's budget reservation was computed with (SPEC.md
-    # section 7.4). A protocol that requires max_tokens (Anthropic's) is sent this
-    # when the client gave none, so the reservation really is an upper bound.
+    # section 7.4). An adapter sends this upstream when the client gave no limit, so
+    # the reservation really is an upper bound on the output (ADR 0051).
     output_token_bound: int | None = None
 
 

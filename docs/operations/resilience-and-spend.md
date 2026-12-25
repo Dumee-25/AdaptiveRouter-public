@@ -24,8 +24,13 @@ development stack's `failover` policy is an example (`mock-503`, then the Anthro
 
 A hard budget refuses a request whose worst case does not fit: input estimate plus the
 output-token bound (the request's `max_tokens`, else the policy's
-`max_output_tokens_bound`) at the deployment's rate card. Clients that send a realistic
-`max_tokens` waste less of a budget on headroom.
+`max_output_tokens_bound`) at the deployment's rate card. The provider is sent that same
+bound as its limit, so an answer cannot run past what was reserved for its output. Clients
+that send a realistic `max_tokens` waste less of a budget on headroom.
+
+If answers stop early with `finish_reason: "length"` and the client sent no `max_tokens`,
+raise the policy's `max_output_tokens_bound`. Reasoning models spend part of the limit on
+hidden reasoning, so they need a higher one.
 
 ## Reading what happened
 
