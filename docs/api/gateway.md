@@ -64,7 +64,7 @@ The documented request is [`chat-completions.request.json`](chat-completions.req
 |---|---|---|
 | `model` | string, required | `tenax/auto`, `tenax/<task-class>`, or an alias from `GET /v1/models` |
 | `messages` | array, required, at least 1 | Each `{role, content}`; `role` is `system`, `developer`, `user` or `assistant`; `content` must be a string (text only) |
-| `max_tokens` | integer >= 1 | Passed through |
+| `max_tokens` | integer >= 1 | Passed through. OpenAI's own API is sent it as `max_completion_tokens`, the name its reasoning models require; there it also counts the model's hidden reasoning tokens |
 | `temperature` | number 0 to 2 | Passed through |
 | `top_p` | number 0 to 1 | Passed through |
 | `stream` | boolean | `true` returns server-sent events |
