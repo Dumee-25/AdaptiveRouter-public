@@ -36,6 +36,72 @@ routing_policy_versions = sa.Table(
     sa.Column("document_hash", sa.String),
 )
 
+# A candidate version on a share of a policy's requests (ADR 0047). Read only.
+policy_canaries = sa.Table(
+    "policy_canaries",
+    metadata,
+    sa.Column("id", sa.Uuid, primary_key=True),
+    sa.Column("project_id", sa.Uuid),
+    sa.Column("policy_id", sa.Uuid),
+    sa.Column("baseline_version_id", sa.Uuid),
+    sa.Column("candidate_version_id", sa.Uuid),
+    sa.Column("percent", sa.Integer),
+    sa.Column("status", sa.String),
+    sa.Column("checked_at", sa.DateTime(timezone=True)),
+)
+
+# Approved extra calls for a shadow policy's choice (ADR 0048).
+live_shadow_configs = sa.Table(
+    "live_shadow_configs",
+    metadata,
+    sa.Column("project_id", sa.Uuid, primary_key=True),
+    sa.Column("id", sa.Uuid),
+    sa.Column("policy_version_id", sa.Uuid),
+    sa.Column("sample_percent", sa.Integer),
+    sa.Column("daily_limit_usd", sa.Numeric(18, 8)),
+    sa.Column("expires_at", sa.DateTime(timezone=True)),
+)
+
+live_shadow_days = sa.Table(
+    "live_shadow_days",
+    metadata,
+    sa.Column("project_id", sa.Uuid, primary_key=True),
+    sa.Column("day", sa.Date, primary_key=True),
+    sa.Column("org_id", sa.Uuid),
+    sa.Column("spent_usd", sa.Numeric(18, 8)),
+    sa.Column("calls", sa.Integer),
+    sa.Column("updated_at", sa.DateTime(timezone=True)),
+)
+
+live_shadow_results = sa.Table(
+    "live_shadow_results",
+    metadata,
+    sa.Column("id", sa.Uuid, primary_key=True),
+    sa.Column("org_id", sa.Uuid),
+    sa.Column("project_id", sa.Uuid),
+    sa.Column("config_id", sa.Uuid),
+    sa.Column("policy_version_id", sa.Uuid),
+    sa.Column("request_id", sa.String),
+    sa.Column("shadow_request_id", sa.String),
+    sa.Column("task_class", sa.String),
+    sa.Column("streamed", sa.Boolean),
+    sa.Column("outcome", sa.String),
+    sa.Column("reason", sa.String),
+    sa.Column("served_alias", sa.String),
+    sa.Column("served_deployment_id", sa.Uuid),
+    sa.Column("served_succeeded", sa.Boolean),
+    sa.Column("served_latency_ms", sa.Integer),
+    sa.Column("served_cost_usd", sa.Numeric(18, 8)),
+    sa.Column("served_cost_uncertain", sa.Boolean),
+    sa.Column("shadow_alias", sa.String),
+    sa.Column("shadow_deployment_id", sa.Uuid),
+    sa.Column("shadow_latency_ms", sa.Integer),
+    sa.Column("shadow_cost_usd", sa.Numeric(18, 8)),
+    sa.Column("shadow_cost_uncertain", sa.Boolean),
+    sa.Column("answers_match", sa.Boolean),
+    sa.Column("created_at", sa.DateTime(timezone=True)),
+)
+
 evaluation_sets = sa.Table(
     "evaluation_sets",
     metadata,

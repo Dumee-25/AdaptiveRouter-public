@@ -9,7 +9,7 @@ reliability, and records why it chose, so the decision can be inspected later.
 Tenax is **not** a warehouse, ERP or business-operations system. The full
 specification is [`SPEC.md`](SPEC.md) (v2.1).
 
-> **Status: Phase 7, hardening and pilot readiness.** Organizations sign in to a
+> **Status: Phase 8, adaptive quality optimisation.** Organizations sign in to a
 > console, bring their own provider credentials (stored sealed: only the gateway
 > can open them), declare their models, map their project's aliases, publish
 > versioned routing policies and issue API keys. The gateway routes each key's
@@ -32,10 +32,13 @@ specification is [`SPEC.md`](SPEC.md) (v2.1).
 > internal routes and Prometheus metrics, a decision recorded with every routed request,
 > per-address sign-in limits, idle sessions and password change, retention, backups with a
 > tested restore, security and load tests, dependency and secret scanning, and a
-> production-like staging stack behind TLS. What a pilot may rely on is written down in
+> production-like staging stack behind TLS. Phase 8 added changing a policy with evidence:
+> quality evidence with sample sizes and intervals, paired policy comparisons on held-out
+> cases, approved live shadow calls, and policy canaries that roll themselves back. What a pilot may rely on is written down in
 > the [pilot operating envelope](docs/operations/pilot-envelope.md). See
 > [The console](#the-console), [Routing](#routing),
 > [Resilience and spend](#resilience-and-spend), [Insights](#insights), [Lab](#lab),
+> [Changing a policy with evidence](#changing-a-policy-with-evidence),
 > [Hardening and pilot readiness](#hardening-and-pilot-readiness) and
 > [Current limitations](#current-limitations).
 
@@ -249,6 +252,28 @@ set and the `quality-gated` policy: before a run nothing is eligible, after one 
 answer once. Runs are executed by the `lab-worker` service, off the gateway's request path:
 [`docs/operations/lab.md`](docs/operations/lab.md).
 
+### Changing a policy with evidence
+
+1. **Is it better?** A live benchmark on `intent-held-out` (80 labelled tickets that are in no
+   evaluation set) compares each policy with the first, case by case: the difference in correct
+   answers with its 95% interval, an exact test, the cases it broke and fixed, and any hard
+   constraint it loosens. It also checks whether the pass rate behind a quality gate holds on
+   those cases. Try `labels-cheapest` against `quality-gated`.
+2. **What would it do to real requests?** **Insights → Observe mode** estimates it without a
+   call. An administrator can also approve **live shadow**: for a sample of requests the gateway
+   calls the shadow policy's choice after the caller has the answer, within a daily limit, to
+   hosts on `LIVE_SHADOW_ALLOWED_HOSTS` (the mock by default). This costs money and shares the
+   request with that model.
+3. **Try it on a few.** A **canary** on the policy's page serves 1 to 50% of its requests under
+   another published version. Guardrails on failures, latency and cost are checked every 10
+   seconds and roll it back. A version that loosens a hard constraint cannot be a canary.
+4. **Promote it**, or stop.
+
+**Insights → Calibration** shows whether the router's predictions of reliability, latency and
+cost match what happened. Details:
+[`docs/operations/routing-policies.md`](docs/operations/routing-policies.md#changing-a-policy-with-evidence)
+and [`docs/operations/lab.md`](docs/operations/lab.md#is-it-better).
+
 ### Hardening and pilot readiness
 
 - **Staging.** `uv run scripts/tasks.py staging init` generates every secret into the
@@ -300,7 +325,7 @@ uv run scripts/tasks.py <task>
 | `up` | Build and start the Compose stack, wait until every health check passes |
 | `down` | Stop the stack (`--volumes` deletes the database volume) |
 | `migrate` | Apply Alembic migrations (starts Postgres if it is not running) |
-| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, routing (three workloads, a refusal, a policy change, observe mode, decision records read back from PostgreSQL), credentials sent to the provider, then Phase 3: two people each set up an organization (sign-in, provider verified through the gateway, model, policy, key), routed calls use the right credential, nothing crosses between them, roles are enforced, secrets are stored sealed and never shown; then Phase 4: the native Anthropic adapter, fallback across providers before the first byte (streamed and not), every attempt recorded with its cost, a circuit opening, key rate and concurrency limits, budget settlement and refusal, concurrent requests against a budget in PostgreSQL, and a Redis outage failing closed; then Phase 5: every Insights view read back as each organization and role and compared with the same query in PostgreSQL (counts, spend split into calculated and upper bound, exact percentiles, the failover request's attempt waterfall, cost and decision, observe mode), no cross-tenant reads, and the console's Insights pages; then Phase 6: a simulated benchmark run by the Lab worker with its report compared with the stored rows (and each repetition), a rerun giving the same digest and another seed a different one, exports, a replay of the recorded traffic, Lab's role and cross-tenant refusals, an evaluation run whose stored result turns a quality-gated request from refused to served by the deployment that passed (read from the stored decision), a live benchmark and the playground metered as Lab's requests, no evaluation input or prompt anywhere in a dump of the database, and the console's Lab pages; the official SDK; then Phase 7: the gateway's own database role and its grants, `/internal` and `/metrics` absent from the public port, the private listener's metrics, a decision for every routed request, and the TypeScript example (`--down` tears it down afterwards; `--local-llm` also calls a real local model). It reuses a running stack and its data: run `down --volumes` first for a clean run |
+| `smoke` | Bring the stack up and exercise it end to end: auth, the documented request, streaming, failures, a client disconnect, routing (three workloads, a refusal, a policy change, observe mode, decision records read back from PostgreSQL), credentials sent to the provider, then Phase 3: two people each set up an organization (sign-in, provider verified through the gateway, model, policy, key), routed calls use the right credential, nothing crosses between them, roles are enforced, secrets are stored sealed and never shown; then Phase 4: the native Anthropic adapter, fallback across providers before the first byte (streamed and not), every attempt recorded with its cost, a circuit opening, key rate and concurrency limits, budget settlement and refusal, concurrent requests against a budget in PostgreSQL, and a Redis outage failing closed; then Phase 5: every Insights view read back as each organization and role and compared with the same query in PostgreSQL (counts, spend split into calculated and upper bound, exact percentiles, the failover request's attempt waterfall, cost and decision, observe mode), no cross-tenant reads, and the console's Insights pages; then Phase 6: a simulated benchmark run by the Lab worker with its report compared with the stored rows (and each repetition), a rerun giving the same digest and another seed a different one, exports, a replay of the recorded traffic, Lab's role and cross-tenant refusals, an evaluation run whose stored result turns a quality-gated request from refused to served by the deployment that passed (read from the stored decision), a live benchmark and the playground metered as Lab's requests, no evaluation input or prompt anywhere in a dump of the database, and the console's Lab pages; the official SDK; then Phase 8: a canary's share and arms compared with the ledger, a promotion, an automatic rollback, live shadow refused without approval and then called, metered, compared and limited with no answer stored, a policy comparison recomputed from the stored rows, calibration against the ledger, and the console's pages for them; then Phase 7: the gateway's own database role and its grants, `/internal` and `/metrics` absent from the public port, the private listener's metrics, a decision for every routed request, and the TypeScript example (`--down` tears it down afterwards; `--local-llm` also calls a real local model). It reuses a running stack and its data: run `down --volumes` first for a clean run |
 | `lint` | ruff check and ESLint |
 | `format` | ruff format and Prettier; `--check` changes nothing |
 | `typecheck` | mypy (strict) and `tsc` |
@@ -402,9 +427,18 @@ docs/                    architecture, ADRs, API and operations notes
   as such in every explanation. Verifying a provider proves the credential is
   accepted, not that a model does what was declared. There is no live latency or
   error-rate estimate: attempts are recorded from Phase 4, but the router's priors are
-  not yet learned from them. Lab measures quality on labelled evaluation sets, but the
+  not learned from them (**Insights → Calibration** shows where one is off, and a person
+  corrects it; ADR 0050). Lab measures quality on labelled evaluation sets, but the
   seeded set and the two labelers that pass and fail it are synthetic stand-ins: no real
   model has been evaluated here, and a simulated benchmark is only as good as the priors.
+- **Improvement is shown on synthetic data only.** The Phase 8 comparison finds
+  `quality-gated` better than `labels-cheapest` on held-out tickets, but both labelers are
+  keyword rules in the mock. It shows that the method works, not that any model or policy is
+  good. It also finds that the seeded evaluation set overstates its labeler (24 of 24 there,
+  57.5% on held-out cases).
+- **Live traffic has no labels.** Canaries and live shadow compare failures, latency, cost and
+  whether two answers were the same text. They cannot see a worse answer. There is no feedback
+  endpoint.
 - **Two adapters, tested against mocks.** `openai_compatible` (OpenAI-compatible
   servers, Ollama, llama.cpp, vLLM and the mock) and `anthropic` (the Messages API).
   The Anthropic adapter has been run only against fixtures and the mock upstream's

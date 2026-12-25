@@ -95,6 +95,78 @@ further from the limit: 99.6% to 100% in nine runs of the first, second and last
 
 ## Results
 
+### Phase 8 with fewer round trips per request (2026-12-25)
+
+At `993db49`, which joins the two sections below, on the same machine. The canary and live
+shadow reads are parts of the one statement of ADR 0045. `tasks.py load --failures` ran
+once at each rate, one after the other on a stack that was fresh for the first. Both passed
+19 of 19:
+
+| | `--rate 12` | `--rate 20` |
+|---|---|---|
+| Paced: requests, overhead <= 75 ms | 738, 100% | 1,231, 100% |
+| Paced: end to end p50 / p95 / p99 | 19 / 28 / 39 ms | 19 / 33 / 44 ms |
+| Saturating, non-streaming | 127.2 req/s | 123.6 req/s |
+| Saturating, streaming | 93.6 req/s | 90.3 req/s |
+| A failing upstream (1 in 4) | 1,766 × 200, 592 × 503 | 1,982 × 200, 671 × 503 |
+| Redis stopped for a third | 1,267 × 200, 304 × 503 | 1,325 × 200, 314 × 503 |
+| PostgreSQL paused for a third | 1,458 × 200, 41 × 503 | 1,582 × 200, 42 × 503 |
+| Slowest request in that pause | 2,115 ms | 2,123 ms |
+
+Routing p95 was under 0.5 ms in every phase.
+
+What this phase adds to a request was then measured again as below, against the gateway of
+`main` with ADR 0045 (`0846098`): four runs each on one stack and database, in the order
+main, this, this, main, main, this, this, main (`--rate 20`). No canary or live shadow was
+active. All eight runs passed.
+
+| | `main` | With Phase 8 |
+|---|---|---|
+| Paced at 20 a second, end to end p50 | 20.9, 19.6, 20.0, 20.4 ms | 21.7, 20.8, 19.8, 19.7 ms |
+| Paced at 20 a second, end to end p95 | 38, 31, 33, 31 ms | 36, 36, 32, 31 ms |
+| Overhead <= 75 ms | 100% in all four | 99.8%, 99.9%, 100%, 100% |
+| Saturating, non-streaming | 107.5, 121.3, 111.2, 124.6 req/s | 104.6, 118.6, 128.2, 126.6 req/s |
+| Saturating, streaming | 87.8, 91.3, 92.7, 91.0 req/s | 84.3, 92.6, 96.4, 96.1 req/s |
+
+These runs show no cost: the two sets overlap in every row, and the mean p50 differs by
+0.3 ms where runs of the same code differ by up to 2 ms. A cost smaller than that would not
+be seen. The cost of a request in a running canary, or one sampled for live shadow, is still
+not measured under load.
+
+### Phase 8, before ADR 0045 (2026-12-22)
+
+At `1224eb0`, on a fresh stack (the machine below), `tasks.py load --failures --rate 12`
+passed 19 of 19 on its first run:
+
+| Phase | Requests | req/s | Statuses | End to end p50 / p95 / p99 (ms) | Slowest (ms) | Overhead p50 / p95 |
+|---|---|---|---|---|---|---|
+| Paced, 12 a second | 247 | 12.4 | 247 × 200 | 42 / 82 / 102 | 110 | <= 50 / **<= 75 ms** |
+| Saturating, non-streaming | 1,225 | 60.7 | 1,225 × 200 | 250 / 323 / 513 | 672 | <= 250 / <= 500 ms |
+| Saturating, streaming | 1,129 | 56.1 | 1,129 × 200 | 280 / 339 / 404 | 420 | <= 250 / <= 250 ms |
+| A failing upstream (1 in 4) | 1,440 | 71.6 | 1,072 × 200, 368 × 503 | 236 / 272 / 331 | 580 | <= 250 / <= 500 ms |
+| Redis stopped for a third | 982 | 48.9 | 726 × 200, 256 × 503 | 250 / 315 / 747 | 794 | <= 250 / <= 500 ms |
+| PostgreSQL paused for a third | 859 | 42.6 | 818 × 200, 41 × 503 | 249 / 333 / 1,362 | **2,236** | <= 250 / <= 500 ms |
+
+Routing p95 was under 0.5 ms in every phase.
+
+Every request now also reads whether its policy has a canary and its project an approved
+live shadow, in statements it already ran. To see what that costs, the gateway of `main`
+(`b85140c`) and of this phase ran in turn on one stack and database, four runs each in the
+order old, new, new, old, old, new, new, old (`--duration 30 --rate 12`). No canary or live
+shadow was active. All eight runs passed.
+
+| | Before | After |
+|---|---|---|
+| Paced at 12 a second, end to end p50 | 37.6, 37.3, 36.9, 38.2 ms | 40.7, 38.7, 39.3, 39.1 ms |
+| Paced at 12 a second, end to end p95 | 72, 76, 71, 80 ms | 77, 79, 69, 74 ms |
+| Saturating, non-streaming | 64.5, 65.7, 67.1, 57.4 req/s | 60.0, 60.4, 62.5, 62.8 req/s |
+| Saturating, streaming | 54.6, 56.3, 56.4, 49.9 req/s | 52.9, 52.3, 52.8, 54.0 req/s |
+
+A typical request takes about 2 ms longer (every run after is above every run before). The
+p95 did not move. Throughput was 2 to 4% lower on average, which is within the spread of
+the four runs before, so these runs do not show whether it changed. The cost of a request
+in a running canary, or one sampled for live shadow, was not measured under load.
+
 ### Fewer round trips per request (2026-12-22)
 
 ADR 0045, on the same machine as below (Docker 29.10.1). Old code (`b85140c`) and new ran on

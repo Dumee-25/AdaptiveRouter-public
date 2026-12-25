@@ -8,12 +8,13 @@ response.
 
 import asyncio
 import time
+import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
 import httpx2
-from adaptive_router import EvaluationSetInfo, LatencyPrior, RateCard, TokenStat
+from adaptive_router import EvaluationSetInfo, LatencyPrior, RateCard, TokenStat, assign_arm
 from fastapi.testclient import TestClient
 
 from app.providers.base import Capabilities
@@ -26,6 +27,7 @@ from tests.conftest import (
     FakeRoutingStore,
     GatewayFactory,
     RecordingLedger,
+    RecordingLiveShadowStore,
     RecordingWriter,
     UpstreamLog,
     candidate_for,
@@ -292,6 +294,7 @@ def test_a_stuck_database_neither_delays_nor_fails_responses(
         upstream_transport=httpx2.MockTransport(upstream_ok),
         redis_client=fake_redis(redis_server),
         ledger=ledger,
+        live_shadow_store=RecordingLiveShadowStore(),
     )
     with TestClient(app) as client:
         statuses = [post(client).status_code for _ in range(6)]
@@ -732,3 +735,63 @@ def test_a_policy_cannot_lengthen_a_deployments_own_timeouts() -> None:
     assert capped.request_deadline_seconds == deployment.request_deadline_seconds
     assert capped.connect_timeout_seconds < capped.first_byte_timeout_seconds
     assert capped.first_byte_timeout_seconds <= capped.request_deadline_seconds
+
+
+# --- canaries -------------------------------------------------------------------------
+
+CANARY_ID = uuid.UUID(int=0xCA7A)
+
+
+def cheapest_version_two() -> Any:
+    """The same policy's next version, which prefers the fast deployment."""
+    return policy_document(
+        ["cheap", "fast"], routing=routing("lowest_predicted_latency", ["cheap", "fast"])
+    )
+
+
+def test_a_canary_splits_requests_by_hash_and_records_the_arm(
+    gateway: GatewayFactory, ledger: RecordingLedger
+) -> None:
+    upstream = UpstreamLog(upstream_ok)
+    store = FakeRoutingStore(cheapest(), canary=(CANARY_ID, 50, cheapest_version_two()))
+    client = gateway(upstream, catalog=catalog(), routing=store)
+
+    responses = [post(client) for _ in range(40)]
+
+    arms = {
+        request.start.request_id: request.start.canary_arm for request in ledger.requests.values()
+    }
+    assert set(arms.values()) == {"baseline", "candidate"}
+    for response, request in zip(responses, upstream.requests, strict=True):
+        request_id = response.headers["x-tenax-request-id"]
+        arm = assign_arm(str(CANARY_ID), request_id, percent=50)
+        assert arms[request_id] == arm
+        assert request.url.host == ("fast.test" if arm == "candidate" else "cheap.test")
+        version = 2 if arm == "candidate" else 1
+        assert response.headers["x-tenax-policy-version"].endswith(f"@{version}")
+    assert {request.start.canary_id for request in ledger.requests.values()} == {CANARY_ID}
+
+
+def test_a_named_deployment_is_in_neither_arm(
+    gateway: GatewayFactory, ledger: RecordingLedger
+) -> None:
+    store = FakeRoutingStore(cheapest(), canary=(CANARY_ID, 50, cheapest_version_two()))
+    client = gateway(catalog=catalog(), routing=store)
+
+    for _ in range(12):
+        response = post(client, {**VALID_REQUEST, "model": "cheap"})
+        assert response.headers["x-tenax-policy-version"].endswith("@1")
+
+    assert {(r.start.canary_id, r.start.canary_arm) for r in ledger.requests.values()} == {
+        (None, None)
+    }
+
+
+def test_without_a_canary_no_arm_is_recorded(
+    gateway: GatewayFactory, ledger: RecordingLedger
+) -> None:
+    client = gateway(catalog=catalog(), routing=FakeRoutingStore(cheapest()))
+
+    assert post(client).status_code == 200
+
+    assert (ledger.only.start.canary_id, ledger.only.start.canary_arm) == (None, None)

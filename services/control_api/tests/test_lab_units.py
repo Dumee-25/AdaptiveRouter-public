@@ -99,7 +99,11 @@ def samples(repetitions: int = 2) -> list[workloads.Sample]:
 
 def test_the_fixture_workloads_load_are_synthetic_and_have_stable_digests() -> None:
     catalog = workloads.catalog()
-    assert set(catalog) == {("support-mix", 1), ("intent-classification", 1)}
+    assert set(catalog) == {
+        ("support-mix", 1),
+        ("intent-classification", 1),
+        ("intent-held-out", 1),
+    }
     for workload in catalog.values():
         assert workload.synthetic
         assert len(workload.digest()) == 64

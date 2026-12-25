@@ -25,6 +25,7 @@ from tenax_security.lab_data import LabDataOpener
 
 from app.lab import evaluations, workloads
 from app.lab.benchmarks import Compared, live_plan, live_row, rejected, replay, simulate
+from app.lab.comparison import compare
 from app.lab.evaluations import LabRunError
 from app.lab.gateway import LabGateway, LabGatewayUnavailable
 from app.lab.report import build_report
@@ -256,7 +257,9 @@ def execute_benchmark(session: Session, run: BenchmarkRun, context: WorkerContex
         rows = _execute_live(session, run, snapshot, compared, policies, samples, context)
 
     extra = _replay_caveats(frozen) if run.kind == "replayed" else []
+    comparison: dict[str, Any] | None = None
     if run.kind == "live":
+        comparison = _comparison(session, run, snapshot, compared, rows, context)
         allowed = frozen.get("live_allowed_deployment_ids") or []
         extra.append(
             f"Only deployments the operator lets Lab call were considered: {len(allowed)} of "
@@ -269,11 +272,45 @@ def execute_benchmark(session: Session, run: BenchmarkRun, context: WorkerContex
         rows=rows,
         synthetic=run.kind != "replayed",
         extra_caveats=extra,
+        comparison=comparison,
     )
     run.report = report
     run.results_digest = report["results_digest"]
     run.decisions_digest = report["decisions_digest"]
     session.flush()
+
+
+def _live_workload(run: BenchmarkRun) -> workloads.Workload:
+    workload = workloads.find(str(run.workload_name), int(run.workload_version or 0))
+    if workload is None or workload.digest() != run.workload_digest:
+        raise LabRunError("WORKLOAD_CHANGED")
+    return workload
+
+
+def _comparison(
+    session: Session,
+    run: BenchmarkRun,
+    snapshot: RoutingSnapshotDocument,
+    compared: Sequence[Compared],
+    rows: Sequence[Mapping[str, Any]],
+    context: WorkerContext,
+) -> dict[str, Any]:
+    workload = _live_workload(run)
+    return compare(
+        policies=compared,
+        rows=rows,
+        snapshot=snapshot,
+        labelled=frozenset(
+            case.id for case in workload.cases if case.expected is not None and case.scoring_method
+        ),
+        check=evaluations.held_out_check(
+            session,
+            project_id=run.project_id,
+            snapshot=snapshot,
+            workload=workload,
+            opener=context.opener,
+        ),
+    )
 
 
 def _execute_live(
@@ -285,9 +322,7 @@ def _execute_live(
     samples: Sequence[workloads.Sample],
     context: WorkerContext,
 ) -> list[dict[str, Any]]:
-    workload = workloads.find(str(run.workload_name), int(run.workload_version or 0))
-    if workload is None or workload.digest() != run.workload_digest:
-        raise LabRunError("WORKLOAD_CHANGED")
+    workload = _live_workload(run)
     allowed = frozenset(str(item) for item in run.snapshot.get("live_allowed_deployment_ids", []))
     by_key = {item.key: item for item in compared}
     limit = Decimal(run.max_spend_usd or 0)

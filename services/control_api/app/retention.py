@@ -6,11 +6,11 @@ what ages out is metadata:
 - **Request traces** (``RETENTION_TRACE_DAYS``, default 90, at least 35): a request,
   its routing decision, its attempts, their usage and cost, and its budget holds, all
   together, so a trace is never left half there. Requests still in progress are left
-  alone. Shadow decisions go with the same window. Budget *periods* (the running
-  totals budgets are enforced against) are kept, so deleting old cost rows never
-  frees spend; the window is at least 35 days so a month's period can always be
-  rebuilt from its own rows. Lab results keep their numbers, and a link from one to a
-  deleted trace no longer resolves.
+  alone. Shadow decisions and live shadow results and daily totals go with the same
+  window. Budget *periods* (the running totals budgets are enforced against) are kept,
+  so deleting old cost rows never frees spend; the window is at least 35 days so a
+  month's period can always be rebuilt from its own rows. Lab results keep their
+  numbers, and a link from one to a deleted trace no longer resolves.
 - **Sessions** (``RETENTION_SESSION_DAYS``, default 30): ended sessions (signed out,
   revoked or expired), that long after they ended.
 - **Sign-in throttling** (``auth_throttles``): rows whose window has passed.
@@ -49,6 +49,8 @@ from app.models import (
     BudgetReservation,
     CostObservation,
     InferenceRequest,
+    LiveShadowDay,
+    LiveShadowResult,
     RoutingDecision,
     ShadowDecision,
     UpstreamAttempt,
@@ -173,6 +175,21 @@ def run_retention(
             report,
             ShadowDecision,
             ShadowDecision.created_at < trace_cutoff,
+            apply=apply,
+        )
+        _simple(
+            db,
+            report,
+            LiveShadowResult,
+            LiveShadowResult.created_at < trace_cutoff,
+            apply=apply,
+        )
+        # Its daily limit was enforced on the day itself; an old day limits nothing.
+        _simple(
+            db,
+            report,
+            LiveShadowDay,
+            LiveShadowDay.day < trace_cutoff.date(),
             apply=apply,
         )
         # Decisions whose request never got a ledger row (written before Phase 7).

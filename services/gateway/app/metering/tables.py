@@ -26,6 +26,8 @@ inference_requests = sa.Table(
     sa.Column("task_class", sa.String),
     sa.Column("streamed", sa.Boolean),
     sa.Column("origin", sa.String),
+    sa.Column("canary_id", sa.Uuid),
+    sa.Column("canary_arm", sa.String),
     sa.Column("status", sa.String),
     sa.Column("error_code", sa.String),
     sa.Column("attempt_count", sa.Integer),

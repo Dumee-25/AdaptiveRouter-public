@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "name": "quality-confident",
+  "project_scope": "dev",
+  "routing": {
+    "strategy": "lowest_estimated_cost",
+    "allowed_model_aliases": [
+      "mock-labeler",
+      "mock-labeler-noisy"
+    ],
+    "output_token_estimate": {
+      "source": "rolling_average",
+      "min_samples": 5,
+      "default_output_tokens": 4,
+      "max_output_tokens_bound": 16
+    }
+  },
+  "constraints": {
+    "require_streaming_compatibility": false,
+    "max_estimated_request_cost_usd": "0.01",
+    "deadline_ms": 20000,
+    "provider_allowlist": [
+      "mock"
+    ],
+    "unknown_price_behavior": "reject",
+    "quality_gates": [
+      {
+        "task_class": "classify",
+        "evaluation_set": "support-intents",
+        "min_pass_rate": "0.80",
+        "min_samples": 20,
+        "missing_evaluation": "reject",
+        "quality_basis": "lower_bound"
+      }
+    ]
+  },
+  "reliability": {
+    "max_total_attempts": 2,
+    "retry_transient_statuses": [
+      429,
+      502,
+      503,
+      504
+    ],
+    "fallback_before_first_byte": true,
+    "fallback_after_first_byte": false,
+    "timeout_connect_ms": 3000,
+    "timeout_first_byte_ms": 10000
+  },
+  "execution": {
+    "mode": "proxy"
+  },
+  "telemetry": {
+    "prompt_retention": "disabled",
+    "response_retention": "disabled"
+  }
+}

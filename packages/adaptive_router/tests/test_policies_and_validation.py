@@ -334,3 +334,54 @@ def test_general_is_always_a_valid_gate_class() -> None:
     )
 
     assert report.ok
+
+
+# --- quality_basis, added after policies had been published (ADR 0046) -----------------
+
+
+def test_documents_published_before_quality_basis_keep_their_hash() -> None:
+    # Computed with the schema as it was before the field existed.
+    assert document_hash(make_policy()) == (
+        "645294f69d380598239749358ff8489c3f5d484afb11e960dabfc9e7113989b9"
+    )
+    assert document_hash(make_policy(constraints={"quality_gates": [gate()]})) == (
+        "7dbe6c9e38992ea3cd19ad24fa3667d84efb11dd0561309b10c373c0e4d35495"
+    )
+
+
+def test_a_chosen_basis_is_part_of_the_document() -> None:
+    plain = make_policy()
+    spelled_out = make_policy(routing={"quality_basis": "pass_rate"})
+    bounded = make_policy(routing={"quality_basis": "lower_bound"})
+
+    assert document_hash(plain) == document_hash(spelled_out)
+    assert document_hash(bounded) != document_hash(plain)
+    stored = json.loads(canonical_json(bounded))
+    assert stored["routing"]["quality_basis"] == "lower_bound"
+    assert PolicyDocument.model_validate(stored) == bounded
+
+
+def test_a_lower_bound_gate_that_no_sample_can_pass_is_an_error() -> None:
+    report = check(
+        constraints={"quality_gates": [gate(quality_basis="lower_bound", **{"min_pass_rate": "1"})]}
+    )
+
+    assert codes(report) == {"GATE_UNREACHABLE"}
+
+
+def test_a_lower_bound_gate_with_too_few_samples_warns_with_the_number_needed() -> None:
+    report = check(
+        constraints={"quality_gates": [gate(min_samples=20, quality_basis="lower_bound")]}
+    )
+
+    assert report.ok
+    assert [issue.code for issue in report.warnings] == ["GATE_NEEDS_MORE_SAMPLES"]
+    assert "73 samples" in report.warnings[0].message
+
+
+def test_a_basis_nothing_uses_is_pointed_out() -> None:
+    report = check(
+        routing={"strategy": "lowest_estimated_cost", "quality_basis": "lower_bound"},
+    )
+
+    assert [issue.code for issue in report.warnings] == ["QUALITY_BASIS_UNUSED"]

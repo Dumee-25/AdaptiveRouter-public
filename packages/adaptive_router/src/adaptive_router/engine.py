@@ -11,7 +11,7 @@ before any scoring and are never weakened to obtain a better score.
 """
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from adaptive_router.candidate_filter import Facts, constraint_reasons, gather_quality
@@ -54,7 +54,17 @@ class _Eligible:
     cost: Decimal
     latency: int  # in the policy's latency metric
     duration: int
+    # What a weighted policy scores: the pass rate, or the lower end of its interval.
     quality: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class _ScoreDetail:
+    score: float
+    contributions: dict[str, float]
+    utilities: dict[str, float]
+    quality_source: str | None
+    quality_scored: float | None
 
 
 def decide(inputs: RoutingInputs) -> Decision:
@@ -108,31 +118,18 @@ def decide(inputs: RoutingInputs) -> Decision:
     ranked, reason, score_by_alias, margin, disabled = _select(
         inputs=inputs, eligible=eligible, explicit=explicit
     )
-    for alias, (score, contributions, utilities, quality_source, quality) in score_by_alias.items():
-        base = evaluations[alias]
-        evaluations[alias] = CandidateEvaluation(
-            alias=base.alias,
-            provider=base.provider,
-            eligible=base.eligible,
-            reasons=base.reasons,
-            warnings=base.warnings,
-            estimated_cost_usd=base.estimated_cost_usd,
-            reservation_cost_usd=base.reservation_cost_usd,
-            output_tokens=base.output_tokens,
-            reservation_output_tokens=base.reservation_output_tokens,
-            predicted_latency_ms=base.predicted_latency_ms,
-            reliability=base.reliability,
-            quality=quality,
-            quality_source=quality_source,
-            price_source=base.price_source,
-            price_verified=base.price_verified,
-            utilities=utilities,
-            contributions=contributions,
-            score=score,
+    for alias, detail in score_by_alias.items():
+        evaluations[alias] = replace(
+            evaluations[alias],
+            quality_source=detail.quality_source,
+            quality_scored=detail.quality_scored,
+            utilities=detail.utilities,
+            contributions=detail.contributions,
+            score=detail.score,
         )
 
     selected = ranked[0] if ranked else None
-    selected_score = score_by_alias[selected][0] if selected in score_by_alias else None
+    selected_score = score_by_alias[selected].score if selected in score_by_alias else None
     return Decision(
         policy_name=policy.name,
         strategy=STRATEGY_EXPLICIT if explicit else routing.strategy,
@@ -230,6 +227,7 @@ def _evaluate(
     if candidate.reliability is None:
         warnings.append("RELIABILITY_UNKNOWN")
 
+    estimate = quality.estimate
     evaluation = CandidateEvaluation(
         alias=alias,
         provider=candidate.provider,
@@ -242,31 +240,36 @@ def _evaluate(
         reservation_output_tokens=reservation,
         predicted_latency_ms=metric_value,
         reliability=candidate.reliability,
-        quality=None if quality.value is None else float(quality.value),
+        quality=None if estimate is None else estimate.pass_rate,
         quality_source=quality.source,
+        quality_estimate=estimate,
         price_source=None if rate is None else rate.source,
         price_verified=None if rate is None else rate.verified,
     )
     if reasons or cost is None or metric_value is None or duration is None:
         return evaluation, None
+    scored = None
+    if estimate is not None:
+        scored = (
+            estimate.interval.lower
+            if routing.quality_basis == "lower_bound"
+            else estimate.pass_rate
+        )
     entry = _Eligible(
         evaluation=evaluation,
         cost=cost,
         latency=metric_value,
         duration=duration,
-        quality=evaluation.quality,
+        quality=scored,
     )
     return evaluation, entry
 
 
-ScoreDetail = tuple[float, dict[str, float], dict[str, float], str | None, float | None]
-
-
 def _select(
     *, inputs: RoutingInputs, eligible: list[_Eligible], explicit: bool
-) -> tuple[list[str], str, dict[str, ScoreDetail], Margin | None, bool]:
+) -> tuple[list[str], str, dict[str, _ScoreDetail], Margin | None, bool]:
     routing = inputs.policy.routing
-    none: dict[str, ScoreDetail] = {}
+    none: dict[str, _ScoreDetail] = {}
 
     if not eligible:
         return [], SelectionReason.NO_ELIGIBLE_CANDIDATE, none, None, False
@@ -345,7 +348,7 @@ def _select(
 
 def _select_weighted(
     *, inputs: RoutingInputs, eligible: list[_Eligible]
-) -> tuple[list[str], str, dict[str, ScoreDetail], Margin | None, bool]:
+) -> tuple[list[str], str, dict[str, _ScoreDetail], Margin | None, bool]:
     routing = inputs.policy.routing
     weights_config = routing.objective_weights
     normalization = routing.normalization
@@ -366,7 +369,7 @@ def _select_weighted(
         quality_active, disabled = False, True
     weights = effective_weights(weights_config, quality_active=quality_active)
 
-    details: dict[str, ScoreDetail] = {}
+    details: dict[str, _ScoreDetail] = {}
     scored: list[tuple[_Eligible, float, dict[str, float]]] = []
     for entry in eligible:
         evaluation = entry.evaluation
@@ -387,7 +390,13 @@ def _select_weighted(
             else:
                 utilities["quality"] = higher_is_better(entry.quality, normalization.quality)
         score, contributions = weighted_score(utilities, weights)
-        details[evaluation.alias] = (score, contributions, utilities, quality_source, entry.quality)
+        details[evaluation.alias] = _ScoreDetail(
+            score=score,
+            contributions=contributions,
+            utilities=utilities,
+            quality_source=quality_source,
+            quality_scored=entry.quality if "quality" in weights else None,
+        )
         scored.append((entry, score, utilities))
 
     scored.sort(
@@ -409,5 +418,15 @@ def _select_weighted(
                 normalization=normalization,
                 quality_disabled=disabled,
             ),
+            quality_intervals_overlap=_quality_overlap(winner[0], runner_up[0])
+            if quality_active
+            else None,
         )
     return names, SelectionReason.HIGHEST_ELIGIBLE_WEIGHTED_SCORE, details, margin, disabled
+
+
+def _quality_overlap(first: _Eligible, second: _Eligible) -> bool | None:
+    one, two = first.evaluation.quality_estimate, second.evaluation.quality_estimate
+    if one is None or two is None:
+        return None
+    return one.interval.overlaps(two.interval)

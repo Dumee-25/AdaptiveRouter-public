@@ -187,6 +187,13 @@ class GatewayMetrics:
             ["scope"],
             registry=r,
         )
+        self.live_shadow = Counter(
+            "tenax_live_shadow_samples",
+            "Requests sampled for an approved live shadow call, by outcome: `succeeded`, "
+            "`failed`, `skipped` (a rule refused the call) or `dropped` (the queue was full).",
+            ["outcome"],
+            registry=r,
+        )
         self.estimated_cost = Counter(
             "tenax_estimated_upstream_cost",
             "Upstream cost charged at an upper bound because usage was not reported.",

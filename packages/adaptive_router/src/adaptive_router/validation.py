@@ -18,6 +18,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from adaptive_router.policies import PolicyDocument
+from adaptive_router.statistics import samples_to_reach
 from adaptive_router.types import EvaluationSetInfo
 
 # Deterministic scoring methods the MVP quality gate supports (SPEC.md 7.8, 15.3).
@@ -136,6 +137,15 @@ def validate_policy(
                 "a nonzero quality weight needs an explicit missing_quality treatment",
             )
 
+    if routing.quality_basis == "lower_bound" and (
+        routing.strategy != "weighted" or weights is None or weights.quality <= 0
+    ):
+        warn(
+            "routing.quality_basis",
+            "QUALITY_BASIS_UNUSED",
+            "only a weighted policy with a nonzero quality weight scores quality",
+        )
+
     # --- normalization ranges ---------------------------------------------
     normalization = routing.normalization
     if normalization is not None:
@@ -175,6 +185,22 @@ def validate_policy(
         if gate.task_class in classes_seen:
             error(path, "DUPLICATE_GATE", f"more than one gate for task class {gate.task_class!r}")
         classes_seen.add(gate.task_class)
+
+        if gate.quality_basis == "lower_bound":
+            needed = samples_to_reach(float(gate.min_pass_rate))
+            if needed is None:
+                error(
+                    path,
+                    "GATE_UNREACHABLE",
+                    "no number of samples puts the lower bound at a min_pass_rate of 1",
+                )
+            elif gate.min_samples < needed:
+                warn(
+                    path,
+                    "GATE_NEEDS_MORE_SAMPLES",
+                    f"even a perfect score needs {needed} samples for its lower bound to "
+                    "reach min_pass_rate",
+                )
 
         if context.task_classes is not None and gate.task_class not in (
             context.task_classes | {"general"}

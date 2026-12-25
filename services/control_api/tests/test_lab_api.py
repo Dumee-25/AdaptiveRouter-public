@@ -20,7 +20,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 from tenax_security.lab_data import lab_opener_from_config
 
-from app.lab import runs
+from app.lab import runs, workloads
 from app.lab.runs import WorkerContext
 from app.lab.workloads import routing_request
 from app.main import create_app
@@ -193,7 +193,7 @@ def audit_events(engine: Engine, event: str) -> list[AuditEvent]:
 def test_workloads_are_listed_for_lab_readers_only(lab: Lab) -> None:
     url = f"/api/v1/projects/{lab.project_id}/lab/workloads"
     body = lab.analyst.get(url).json()
-    assert body["total"] == 2
+    assert body["total"] == 3
     assert all(item["synthetic"] for item in body["data"])
     error_of(lab.viewer.get(url), 403, "FORBIDDEN")
     error_of(lab.outsider.get(url), 404, "NOT_FOUND")
@@ -620,6 +620,67 @@ def test_an_evaluation_run_records_results_that_change_what_a_gate_admits(
     assert "content" not in items["data"][0]
     detail = lab.analyst.get(f"/api/v1/evaluation-sets/{created['id']}").json()
     assert {r["deployment_name"] for r in detail["results"]} == {"quick", "cheap"}
+
+
+def test_a_live_comparison_leaves_out_cases_the_evidence_was_measured_on(
+    lab: Lab, engine: Engine, gateway: FakeLabGateway
+) -> None:
+    """The leak check opens the sealed items, and reports a count and nothing else."""
+    project = f"/api/v1/projects/{lab.project_id}"
+    workload = workloads.find("intent-classification", 1)
+    assert workload is not None
+    leaked = workload.cases[0].messages[-1].content
+    items = [{"input": text, "expected": label} for text, label in LABELS.items()] * 5
+    items[0] = {"input": f"  {leaked.upper()} ", "expected": "billing"}
+    created = lab.admin.post(f"{project}/evaluation-sets", evaluation_set(items=items)).json()
+    gate = {
+        "task_class": "classify",
+        "evaluation_set": "intents",
+        "min_pass_rate": "0.9",
+        "min_samples": 20,
+    }
+    gateway.responder = lambda payload: next(
+        (item["expected"] for item in items if item["input"] == payload["messages"][-1]["content"]),
+        "other",
+    )
+    lab.admin.post(f"/api/v1/evaluation-sets/{created['id']}/runs", run_body(lab, "quick"))
+    assert work(engine, gateway) == "succeeded"
+    publish(
+        engine, UUID(lab.project_id), policy_document("gated", ["cheap", "quick"], gates=[gate])
+    )
+
+    def compared() -> Any:
+        body = live(
+            confirm_billable=True,
+            max_spend_usd="1",
+            policies=[{"name": "base"}, {"name": "gated"}],
+        )
+        run = lab.admin.post(f"{project}/lab/benchmarks", body)
+        assert run.status_code == 202, run.text
+        assert work(engine, gateway) == "succeeded"
+        return lab.analyst.get(f"/api/v1/lab/benchmarks/{run.json()['id']}")
+
+    response = compared()
+    comparison = response.json()["report"]["comparison"]
+    assert comparison["held_out"] == {
+        "status": "held_out",
+        "overlapping_cases_left_out": 1,
+        "evaluation_items_compared": 20,
+        "evaluation_sets_checked": ["intents"],
+        "evaluation_sets_unchecked": {},
+    }
+    cases = len(workload.cases)
+    assert comparison["policies"][0]["quality"]["cases"] == cases - 1
+    assert comparison["policies"][0]["success"]["cases"] == cases
+    assert [entry["alias"] for entry in comparison["calibration"]] == ["quick"]
+    assert leaked.lower() not in response.text.lower()
+
+    # With the items purged nobody can tell any more, and the report says so.
+    lab.admin.delete(f"/api/v1/evaluation-sets/{created['id']}/items")
+    comparison = compared().json()["report"]["comparison"]
+    assert comparison["held_out"]["status"] == "unverified"
+    assert comparison["held_out"]["evaluation_sets_unchecked"] == {"intents": "ITEMS_UNAVAILABLE"}
+    assert comparison["policies"][0]["improvement_shown"] is False
 
 
 def test_evaluation_runs_are_guarded(lab: Lab, engine: Engine, gateway: FakeLabGateway) -> None:

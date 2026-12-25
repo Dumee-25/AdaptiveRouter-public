@@ -68,7 +68,7 @@ async function Requests({
   const filters = {
     status: oneOf(query.status, STATUSES, ""),
     fallback: oneOf(query.fallback, ["", "yes", "no"] as const, ""),
-    origin: oneOf(query.origin, ["", "api", "lab"] as const, ""),
+    origin: oneOf(query.origin, ["", "api", "lab", "shadow"] as const, ""),
     alias: tokenOf(query.alias),
     provider: tokenOf(query.provider, 32),
     error: tokenOf(query.error, 40),
@@ -146,9 +146,10 @@ async function Requests({
         </Field>
         <Field label="Made by" htmlFor="origin">
           <select id="origin" name="origin" defaultValue={filters.origin}>
-            <option value="">Applications and Lab</option>
+            <option value="">Anyone</option>
             <option value="api">Applications (API keys)</option>
             <option value="lab">Tenax Lab</option>
+            <option value="shadow">Live shadow</option>
           </select>
         </Field>
         <Field label="Provider called" htmlFor="provider">
@@ -265,6 +266,8 @@ async function Requests({
                         {item.project.name ?? "deleted project"} ·{" "}
                         <Mono>{item.task_class}</Mono>
                         {item.origin === "lab" ? " · made by Tenax Lab" : ""}
+                        {item.origin === "shadow" ? " · live shadow call" : ""}
+                        {item.canary ? ` · canary: ${item.canary.arm}` : ""}
                         {item.key
                           ? ` · key ${item.key.name ?? item.key.prefix ?? "deleted"}`
                           : ""}

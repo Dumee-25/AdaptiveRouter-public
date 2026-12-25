@@ -3,7 +3,8 @@
 One ``snapshot`` call per request, and usually one statement (ADR 0045): the policy
 pointers, the evidence and the budgets are read together, so they are also one consistent
 view of the database. The *pointers* (which version is active, what the project's default
-is) are read every time, so an activation or a rollback takes effect on the next request.
+is, which canary runs, whether live shadow is approved) are read every time, so an
+activation or a rollback takes effect on the next request.
 The *documents* they point at are immutable (a database trigger enforces it), so a parsed
 document is cached by version id and never re-read.
 
@@ -17,17 +18,24 @@ cached.
 """
 
 import functools
+import logging
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Protocol
 from uuid import UUID
 
 import sqlalchemy as sa
-from adaptive_router import EvaluationSetInfo, PolicyDocument, TokenStat, parse_policy
+from adaptive_router import (
+    GUARDRAIL_MAX_AGE_SECONDS,
+    EvaluationSetInfo,
+    PolicyDocument,
+    TokenStat,
+    parse_policy,
+)
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.auth.tables import projects
@@ -37,6 +45,8 @@ from app.metering.tables import Money, budget_accounts, budget_periods
 from app.routing.catalog_store import CatalogRow, CatalogRules, build_catalog
 from app.routing.snapshot import (
     LabState,
+    LiveShadowApproval,
+    LoadedCanary,
     LoadedPolicy,
     OutputStatsRecord,
     PolicyRef,
@@ -50,14 +60,18 @@ from app.routing.tables import (
     capability_profiles,
     deployments,
     evaluation_sets,
+    live_shadow_configs,
     model_aliases,
     output_token_stats,
+    policy_canaries,
     provider_accounts,
     quality_gate_results,
     rate_cards,
     routing_policies,
     routing_policy_versions,
 )
+
+logger = logging.getLogger("tenax.gateway.routing")
 
 DOCUMENT_CACHE_SIZE = 128
 # Projects whose catalog is kept at once; past it the least recently used goes.
@@ -103,11 +117,22 @@ def _utc(value: datetime) -> datetime:
 
 
 @dataclass(frozen=True, slots=True)
+class _CanaryPointer:
+    canary_id: UUID
+    percent: int
+    candidate: PolicyRef
+
+
+@dataclass(frozen=True, slots=True)
 class _State:
     """What the state statement found for a project and a task class."""
 
     served: PolicyRef | None
     shadow: PolicyRef | None
+    # The served policy's canary, and the approval to call the shadow policy's choice:
+    # only while they are in force.
+    canary: _CanaryPointer | None
+    live_shadow: LiveShadowApproval | None
     evidence: TaskEvidence
     budget_remaining_usd: Decimal | None
     budgeted: bool
@@ -146,6 +171,8 @@ class SqlRoutingStore:
                 for table in (
                     routing_policies,
                     routing_policy_versions,
+                    policy_canaries,
+                    live_shadow_configs,
                     evaluation_sets,
                     quality_gate_results,
                     output_token_stats,
@@ -171,6 +198,7 @@ class SqlRoutingStore:
             state = await self._state(connection, project_id, policy_name, task_class)
             served = await self._load(connection, project_id, state.served)
             shadow = await self._load(connection, project_id, state.shadow)
+            canary = await self._load_canary(connection, project_id, state.canary)
         return RoutingSnapshot(
             catalog=catalog,
             served=served,
@@ -180,6 +208,8 @@ class SqlRoutingStore:
             output_stats=state.evidence.output_stats,
             budget_remaining_usd=state.budget_remaining_usd,
             budgeted=state.budgeted,
+            canary=canary,
+            live_shadow=state.live_shadow,
         )
 
     async def catalog(self, project_id: UUID) -> Catalog:
@@ -256,8 +286,10 @@ class SqlRoutingStore:
         self, connection: AsyncConnection, project_id: UUID, name: str | None, task_class: str
     ) -> _State:
         """The policies in force (the one named, or the project's default, and the shadow),
-        the task class's evidence, and what the project's budgets have left."""
-        today = datetime.now(UTC).date()
+        with the canary and the live shadow approval that apply to them, the task class's
+        evidence, and what the project's budgets have left."""
+        now = datetime.now(UTC)
+        today = now.date()
         values: dict[str, Any] = {
             "project_id": project_id,
             "task_class": task_class,
@@ -268,7 +300,7 @@ class SqlRoutingStore:
             values["policy_name"] = name
         statement = _state_statement(named=name is not None)
         rows = (await connection.execute(statement, values)).all()
-        return _read_state(rows)
+        return _read_state(rows, now)
 
     # --- immutable documents -----------------------------------------------------
 
@@ -301,8 +333,57 @@ class SqlRoutingStore:
             self._documents.popitem(last=False)
         return LoadedPolicy(ref, document)
 
+    async def _load_canary(
+        self, connection: AsyncConnection, project_id: UUID, pointer: _CanaryPointer | None
+    ) -> LoadedCanary | None:
+        if pointer is None:
+            return None
+        try:
+            candidate = await self._load(connection, project_id, pointer.candidate)
+        except PolicyDocumentError as exc:
+            # The policy in force is fine, so requests are served under it.
+            logger.error("canary %s is ignored: %s", pointer.canary_id, exc)
+            return None
+        if candidate is None:
+            return None
+        return LoadedCanary(pointer.canary_id, pointer.percent, candidate)
 
-def _read_state(rows: Sequence[Any]) -> _State:
+
+def _canary_pointer(row: Any, served: PolicyRef | None, now: datetime) -> _CanaryPointer | None:
+    """The served policy's canary, if its candidate may be served now.
+
+    Only while its guardrails were checked recently: a canary that nobody is watching
+    would keep sending requests to a candidate nobody would roll back (ADR 0047).
+    """
+    if row is None or served is None or row.at is None:
+        return None
+    if now - _utc(row.at) >= timedelta(seconds=GUARDRAIL_MAX_AGE_SECONDS):
+        return None
+    return _CanaryPointer(
+        canary_id=row.id,
+        percent=row.percent,
+        candidate=PolicyRef(
+            policy_id=served.policy_id,
+            version_id=row.version_id,
+            name=served.name,
+            version=row.version,
+            document_hash=row.detail,
+        ),
+    )
+
+
+def _approval(row: Any, shadow: PolicyRef | None, now: datetime) -> LiveShadowApproval | None:
+    """The approval to call the shadow policy's choice, until it expires (ADR 0048)."""
+    if row is None or shadow is None or _utc(row.at) <= now:
+        return None
+    return LiveShadowApproval(
+        config_id=row.id,
+        sample_percent=row.percent,
+        daily_limit_usd=Decimal(row.amount),
+    )
+
+
+def _read_state(rows: Sequence[Any], now: datetime) -> _State:
     pointers: dict[str, PolicyRef] = {}
     sets: dict[str, EvaluationSetInfo] = {}
     results: list[QualityRecord] = []
@@ -310,6 +391,9 @@ def _read_state(rows: Sequence[Any]) -> _State:
     aggregate: TokenStat | None = None
     remaining: list[Decimal] = []
     budgeted = False
+    # The parts come back in no particular order, so these wait for their pointers.
+    canary: Any = None
+    approval: Any = None
     for row in rows:
         match row.kind:
             case "served" | "shadow":
@@ -320,6 +404,10 @@ def _read_state(rows: Sequence[Any]) -> _State:
                     version=row.version,
                     document_hash=row.detail,
                 )
+            case "canary":
+                canary = row
+            case "live_shadow":
+                approval = row
             case "evaluation_set":
                 sets[row.name] = EvaluationSetInfo(row.name, row.version, row.task, row.detail)
             case "quality_result":
@@ -331,7 +419,7 @@ def _read_state(rows: Sequence[Any]) -> _State:
                         capability_version=row.capability_version,
                         sample_count=row.sample_count,
                         pass_rate=Decimal(row.amount),
-                        evaluated_at=_utc(row.evaluated_at),
+                        evaluated_at=_utc(row.at),
                     )
                 )
             case "output_stat":
@@ -344,9 +432,12 @@ def _read_state(rows: Sequence[Any]) -> _State:
                 budgeted = True
                 if row.detail == "hard":
                     remaining.append(max(Decimal(0), Decimal(row.amount) - Decimal(row.used)))
+    served, shadow = pointers.get("served"), pointers.get("shadow")
     return _State(
-        served=pointers.get("served"),
-        shadow=pointers.get("shadow"),
+        served=served,
+        shadow=shadow,
+        canary=_canary_pointer(canary, served, now),
+        live_shadow=_approval(approval, shadow, now),
         evidence=TaskEvidence(
             sets, tuple(results), OutputStatsRecord(by_deployment, task_class=aggregate)
         ),
@@ -368,9 +459,11 @@ _STATE_COLUMNS: dict[str, sa.types.TypeEngine[Any]] = {
     "version": sa.Integer(),
     "capability_version": sa.Integer(),
     "sample_count": sa.Integer(),
+    "percent": sa.Integer(),
     "amount": Money,
     "used": Money,
-    "evaluated_at": sa.DateTime(timezone=True),
+    # When a result was measured, a canary's guardrails checked, or an approval ends.
+    "at": sa.DateTime(timezone=True),
 }
 
 
@@ -438,6 +531,60 @@ def _state_statement(*, named: bool) -> sa.CompoundSelect[Any]:
         **pointer,
     )
 
+    # The canary of the served policy. It joins on its baseline being the version in force,
+    # so activating or rolling back a version ends its effect on the next request, whatever
+    # its status. Read with the pointer, so the two can never disagree (ADR 0047).
+    canaries, candidate = policy_canaries, routing_policy_versions.alias("candidate")
+    canary = _part(
+        "canary",
+        (policy if named else projects.join(policy, policy.c.id == projects.c.default_policy_id))
+        .join(
+            canaries,
+            sa.and_(
+                canaries.c.policy_id == policy.c.id,
+                canaries.c.baseline_version_id == policy.c.active_version_id,
+            ),
+        )
+        .join(
+            candidate,
+            sa.and_(
+                candidate.c.id == canaries.c.candidate_version_id,
+                candidate.c.policy_id == canaries.c.policy_id,
+                candidate.c.project_id == canaries.c.project_id,
+            ),
+        ),
+        policy.c.name == sa.bindparam("policy_name", type_=sa.String)
+        if named
+        else projects.c.id == project_id,
+        policy.c.project_id == project_id,
+        canaries.c.project_id == project_id,
+        canaries.c.status == "running",
+        id=canaries.c.id,
+        version_id=candidate.c.id,
+        version=candidate.c.version,
+        detail=candidate.c.document_hash,
+        percent=canaries.c.percent,
+        at=canaries.c.checked_at,
+    )
+    # The approval joins on the version it was given for: another shadow version is
+    # observed but not called until somebody approves that one (ADR 0048).
+    approvals = live_shadow_configs
+    live_shadow = _part(
+        "live_shadow",
+        projects.join(
+            approvals,
+            sa.and_(
+                approvals.c.project_id == projects.c.id,
+                approvals.c.policy_version_id == projects.c.shadow_policy_version_id,
+            ),
+        ),
+        projects.c.id == project_id,
+        id=approvals.c.id,
+        percent=approvals.c.sample_percent,
+        amount=approvals.c.daily_limit_usd,
+        at=approvals.c.expires_at,
+    )
+
     # A gate's evaluation set must be for the task class it gates (checked when the policy
     # is published), so the sets of the request's task class are all the engine can use.
     sets, results = evaluation_sets, quality_gate_results
@@ -465,7 +612,7 @@ def _state_statement(*, named: bool) -> sa.CompoundSelect[Any]:
         capability_version=results.c.capability_version,
         sample_count=results.c.sample_count,
         amount=results.c.pass_rate,
-        evaluated_at=results.c.evaluated_at,
+        at=results.c.evaluated_at,
     )
     stats = output_token_stats
     output_stat = _part(
@@ -498,7 +645,16 @@ def _state_statement(*, named: bool) -> sa.CompoundSelect[Any]:
         # No counter yet: nothing was reserved in this period.
         used=sa.func.coalesce(periods.c.spent_usd + periods.c.reserved_usd, 0),
     )
-    return sa.union_all(served, shadow, evaluation_set, quality_result, output_stat, budget)
+    return sa.union_all(
+        served,
+        shadow,
+        canary,
+        live_shadow,
+        evaluation_set,
+        quality_result,
+        output_stat,
+        budget,
+    )
 
 
 @functools.cache

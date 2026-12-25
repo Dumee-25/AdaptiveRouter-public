@@ -39,6 +39,24 @@ class LoadedPolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class LoadedCanary:
+    """A running canary of the served policy, whose guardrails are being checked."""
+
+    canary_id: UUID
+    percent: int
+    candidate: LoadedPolicy
+
+
+@dataclass(frozen=True, slots=True)
+class LiveShadowApproval:
+    """Permission to call the shadow policy's choice for a sample of requests."""
+
+    config_id: UUID
+    sample_percent: int
+    daily_limit_usd: Decimal
+
+
+@dataclass(frozen=True, slots=True)
 class QualityRecord:
     """One evaluation result: valid for this set version and this capability version only."""
 
@@ -74,6 +92,10 @@ class RoutingSnapshot:
     budget_remaining_usd: Decimal | None = None
     # Whether the project has any budget, hard or soft: whether an attempt must reserve.
     budgeted: bool = True
+    # Set only while the candidate may be served (see SqlRoutingStore).
+    canary: LoadedCanary | None = None
+    # Set only while an approval covers exactly the shadow version above (ADR 0048).
+    live_shadow: LiveShadowApproval | None = None
 
 
 @dataclass(frozen=True, slots=True)

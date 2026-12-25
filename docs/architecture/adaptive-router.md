@@ -65,13 +65,16 @@ recorded.
 | `LATENCY_UNKNOWN` | No latency prior |
 | `FIRST_BYTE_EXCEEDS_TIMEOUT`, `DEADLINE_EXCEEDED` | Predicted TTFB exceeds the policy's first-byte timeout, or (non-streaming) predicted duration exceeds `deadline_ms` |
 | `QUALITY_GATE_FAILED`, `QUALITY_SAMPLES_TOO_FEW` | The current result is below the gate's bar, or has too few samples |
+| `QUALITY_LOWER_BOUND_BELOW_GATE` | The pass rate reaches the bar, but the lower end of its 95% interval does not, and the gate asks for that (`quality_basis: lower_bound`, Phase 8, ADR 0046) |
 | `QUALITY_EVALUATION_MISSING`, `QUALITY_EVALUATION_STALE` | No result, or only results for an older evaluation set or deployment capability version (the gate's `missing_evaluation: reject`; `warn` makes it a warning) |
 | `QUALITY_EVIDENCE_REQUIRED` | `weighted` with a quality weight and `missing_quality: reject`, and no evidence |
 | `CIRCUIT_OPEN` | The deployment's circuit breaker is open: it failed often enough recently that it is kept out until its cooldown ends (Phase 4, ADR 0024) |
 | `BUDGET_INSUFFICIENT` | The reservation cost is more than the tightest hard budget of the project has left (Phase 4, ADR 0025) |
 
 A result is valid only for the evaluation-set version and the deployment's
-`capability_version` it was measured on; changing either makes it stale.
+`capability_version` it was measured on; changing either makes it stale. Its interval is the
+Wilson score interval of its pass rate and sample count, so 20 right out of 20 is not
+certainty: the lower end is 0.84.
 
 If nothing is eligible the decision is `NO_ELIGIBLE_CANDIDATE`. The gateway answers
 `422 NO_ELIGIBLE_DEPLOYMENT`, except when what held the candidates back is transient or
@@ -109,6 +112,8 @@ request.
 - **Missing quality is never a free 100%.** `conservative_prior` scores it 0,
   `disable_weight` drops the objective for everyone and renormalises the other
   weights (recorded as `quality_weight_disabled`), `reject` excludes the candidate.
+- **Quality is the pass rate, or the lower end of its interval** when the policy says
+  `quality_basis: lower_bound`: a small sample then has to be better to score the same.
 - Ties (scores equal to 9 decimal places) break by lower cost, then lower
   latency, then alias.
 
@@ -121,7 +126,8 @@ choice flipped on a 0.0005 margin once observed outputs were short.)
 ## 5. The explanation
 
 `Decision.to_dict()` is what is stored and returned, with
-`schema_version: 3`. Version 1 lacked the Phase 4 reason codes and
+`schema_version: 4`. Version 3 lacked what a candidate's quality rests on and the
+`QUALITY_LOWER_BOUND_BELOW_GATE` reason (Phase 8, ADR 0046). Version 1 lacked the Phase 4 reason codes and
 `budget_remaining_usd`, the tightest hard budget's remaining amount when the project has
 one. Version 2 lacked `request`, the features the decision was made from (Phase 6): the
 input length in characters, the message roles, `max_tokens`, whether the request streamed
@@ -132,7 +138,7 @@ computed, not prose:
 
 ```json
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "policy": {"name": "balanced-support", "version": 2},
   "strategy": "weighted",
   "task_class": "classify",
@@ -145,7 +151,10 @@ computed, not prose:
     {"deployment": "mock-fast", "eligible": true, "provider": "mock",
      "estimated_cost_usd": "0.00000690", "predicted_latency_ms": 298,
      "price": {"source": "admin_declared", "verified": false},
-     "quality": {"value": 0.97, "source": "gate_result"},
+     "quality": {"value": 0.97, "source": "gate_result", "samples": 200,
+                 "interval": {"confidence": 0.95, "lower": 0.9361, "upper": 0.9862},
+                 "evaluation_set": "support-classify-examples", "evaluation_set_version": 2,
+                 "capability_version": 1, "evaluated_at": "...", "scored": 0.97},
      "utilities": {"cost": 0.9931, "latency": 0.9867, "reliability": 0.94, "quality": 0.97},
      "contributions": {"cost": 0.3476, "latency": 0.296, "reliability": 0.235, "quality": 0.097},
      "score": 0.9755},
@@ -154,6 +163,7 @@ computed, not prose:
   "margin": {
     "runner_up_deployment": "mock-premium",
     "score_margin": 0.0493,
+    "quality_intervals_overlap": true,
     "flip_conditions": [
       {"objective": "cost", "achievable": true, "runner_up_needs": {"estimated_cost_usd": "..."}},
       {"objective": "reliability", "achievable": false, "reason": "REQUIRED_UTILITY_ABOVE_BOUND"}
@@ -170,9 +180,26 @@ weighted objective: the value the runner-up would need on that objective *alone*
 to tie. The score is a weighted sum, so the required gain on objective *i* is
 `margin / w_i`, converted back to the objective's unit through the policy's
 range; if that exceeds the range, or the weight is 0, it is `achievable: false`.
-It is **not** a confidence or a probability, and is not labelled as one. The
+It is **not** a confidence or a probability, and is not labelled as one.
+`quality_intervals_overlap` says whether the evidence can tell the two candidates' quality
+apart at all; it never changes the choice. The
 `ranking` after the selected alias lists the eligible backups, in the order the
 gateway falls back to them before the first byte (ADR 0023).
+
+## Statistics, canaries and samples (Phase 8)
+
+Three more pure modules, shared so that every part of Tenax computes them the same way:
+
+- `statistics`: 95% intervals for a rate, a difference of two rates (independent or paired)
+  and a median, and McNemar's exact test. The engine, Lab's comparisons, the canary
+  guardrails and Insights all use it ([ADR 0046](../adr/0046-quality-evidence-has-a-sample-size-and-an-interval.md)).
+- `canary.assign_arm` and `in_sample`: whether a request belongs to a canary's candidate, or
+  to a live shadow sample. A hash of the two ids, never a random draw, so it can be
+  recomputed from the ledger.
+- `canary.loosened_constraints`: every hard constraint one policy relaxes compared with
+  another. A canary's candidate may relax none
+  ([ADR 0047](../adr/0047-policy-canaries.md)), and Lab never calls a policy that relaxes one
+  an improvement ([ADR 0049](../adr/0049-showing-that-a-policy-is-better.md)).
 
 ## Stored snapshots (Phase 6)
 
@@ -196,8 +223,9 @@ oracle.
 
 ## Not yet
 
-Rolling latency and reliability learned from observed traffic (the attempts are
-recorded from Phase 4; feeding them back into the priors is later work); contextual or
-learned selection (post-MVP, SPEC.md 7.9); an LLM classifier for task class (the task
+Rolling latency and reliability learned from observed traffic (Insights' *Calibration* shows
+where a declared prior is off, but a person corrects it); contextual or learned selection,
+left out of Phase 8 on purpose
+([ADR 0050](../adr/0050-no-contextual-bandit.md)); an LLM classifier for task class (the task
 class is the caller's, validated against a whitelist). Circuit breakers and budgets act
 as hard constraints from Phase 4; rate limits act at admission, before routing.

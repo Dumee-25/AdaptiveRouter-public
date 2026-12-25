@@ -382,7 +382,9 @@ def set_default_policy(project_id: UUID, body: DefaultPolicyBody, auth: Auth, db
     response_model=PolicyList,
     summary="Choose the version evaluated in observe mode",
     description="Observe mode records what this version would have chosen next to what was "
-    "served. It never changes the response and makes no upstream call.",
+    "served. It never changes the response, and makes no upstream call unless live shadow is "
+    "approved for that version (`PUT /projects/{project_id}/live-shadow`). Moving the shadow "
+    "policy ends such an approval.",
     responses=COMMON_ERRORS,
 )
 def set_shadow(project_id: UUID, body: ShadowBody, auth: Auth, db: Db) -> PolicyList:

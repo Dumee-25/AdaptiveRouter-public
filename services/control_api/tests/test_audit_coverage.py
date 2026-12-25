@@ -74,6 +74,20 @@ AUDITED: dict[tuple[str, str], frozenset[str] | str] = {
     ("PUT", "/api/v1/projects/{project_id}/default-policy"): frozenset({"policy.default_set"}),
     ("PUT", "/api/v1/projects/{project_id}/shadow-policy"): frozenset({"policy.shadow_set"}),
     ("DELETE", "/api/v1/projects/{project_id}/shadow-policy"): frozenset({"policy.shadow_cleared"}),
+    ("PUT", "/api/v1/projects/{project_id}/live-shadow"): frozenset({"live_shadow.approved"}),
+    ("DELETE", "/api/v1/projects/{project_id}/live-shadow"): frozenset({"live_shadow.ended"}),
+    ("POST", "/api/v1/projects/{project_id}/policies/{name}/canaries"): frozenset(
+        {"canary.started"}
+    ),
+    ("PATCH", "/api/v1/projects/{project_id}/canaries/{canary_id}"): frozenset(
+        {"canary.percent_changed"}
+    ),
+    ("POST", "/api/v1/projects/{project_id}/canaries/{canary_id}/promote"): frozenset(
+        {"canary.promoted", "policy.activated"}
+    ),
+    ("POST", "/api/v1/projects/{project_id}/canaries/{canary_id}/stop"): frozenset(
+        {"canary.stopped"}
+    ),
     ("POST", "/api/v1/projects/{project_id}/keys"): frozenset({"key.created"}),
     ("POST", "/api/v1/projects/{project_id}/keys/{key_id}/rotate"): frozenset({"key.rotated"}),
     ("DELETE", "/api/v1/projects/{project_id}/keys/{key_id}"): frozenset({"key.revoked"}),
@@ -267,7 +281,34 @@ def test_each_change_writes_its_event_in_its_own_organization(
         f"{project_t}/shadow-policy",
         lambda: owner.put(f"{base}/shadow-policy", {"policy": "cheap-first", "version": 2}),
     )
+    approval = {
+        "sample_percent": 10,
+        "daily_limit_usd": "1",
+        "expires_in_days": 7,
+        "confirm_billable": True,
+        "confirm_content_sharing": True,
+    }
+    call("PUT", f"{project_t}/live-shadow", lambda: owner.put(f"{base}/live-shadow", approval))
+    call("DELETE", f"{project_t}/live-shadow", lambda: owner.delete(f"{base}/live-shadow"))
     call("DELETE", f"{project_t}/shadow-policy", lambda: owner.delete(f"{base}/shadow-policy"))
+
+    # Canaries: version 1 is active, and version 2 is stopped once and then promoted.
+    start = f"{policies}/{{name}}/canaries"
+    canary_t = f"{project_t}/canaries/{{canary_id}}"
+
+    def start_canary() -> str:
+        body = {"candidate_version": 2, "percent": 5}
+        started = call(
+            "POST", start, lambda: owner.post(f"{base}/policies/cheap-first/canaries", body)
+        )
+        return f"{base}/canaries/{started['id']}"
+
+    first = start_canary()
+    call("PATCH", canary_t, lambda: owner.patch(first, {"percent": 10}))
+    call("POST", f"{canary_t}/stop", lambda: owner.post(f"{first}/stop"))
+    second = start_canary()
+    accept = {"accept_insufficient_evidence": True}
+    call("POST", f"{canary_t}/promote", lambda: owner.post(f"{second}/promote", accept))
 
     # Keys and budgets
     keys = f"{project_t}/keys"

@@ -1,5 +1,5 @@
 /**
- * Generated from the Tenax Control API OpenAPI baseline (version 0.4.0).
+ * Generated from the Tenax Control API OpenAPI baseline (version 0.5.0).
  * Do not edit: run `npm run generate:api` (or `uv run scripts/tasks.py openapi`).
  */
 
@@ -28,6 +28,24 @@ export interface AliasTargetOut {
   deployment_id: string;
   deployment_name: string;
   priority: number;
+}
+
+/** One arm's finished requests in the current stage. */
+export interface ArmReport {
+  cancelled: number;
+  costed: number;
+  failed: number;
+  failure_rate: number | null;
+  failure_rate_interval: RateInterval;
+  failures_by_code: Record<string, number>;
+  finished: number;
+  in_progress: number;
+  latency_p50_ms: number | null;
+  latency_p95_ms: number | null;
+  latency_samples: number;
+  mean_cost_usd: string | null;
+  succeeded: number;
+  uncertain_costs: number;
 }
 
 export interface AttemptCounts {
@@ -197,6 +215,79 @@ export interface BudgetUpdate {
   limit_usd?: number | string | null;
 }
 
+/** What routing believed of the deployments it chose, against what then happened. */
+export interface CalibrationReport {
+  caveats: Array<string>;
+  confidence: number;
+  deployments: Array<DeploymentCalibration>;
+  project: ProjectRef;
+  provenance?: "measured";
+  requests: number;
+  sample_limit: number;
+  truncated: boolean;
+  window: InsightsWindow;
+}
+
+export interface CanaryCreate {
+  candidate_version: number;
+  guardrails?: Guardrails;
+  percent: number;
+}
+
+export interface CanaryDetail {
+  baseline_version: number;
+  candidate_served: boolean;
+  candidate_version: number;
+  checked_at: string | null;
+  comparison: Comparison | null;
+  created_at: string;
+  end_reason: string | null;
+  ended_at: string | null;
+  guardrails: GuardrailsOut;
+  id: string;
+  percent: number;
+  policy: string;
+  stage_started_at: string;
+  status: string;
+}
+
+export interface CanaryList {
+  data: Array<CanaryOut>;
+  limit: number;
+  offset: number;
+  total: number;
+}
+
+export interface CanaryOut {
+  baseline_version: number;
+  candidate_served: boolean;
+  candidate_version: number;
+  checked_at: string | null;
+  created_at: string;
+  end_reason: string | null;
+  ended_at: string | null;
+  guardrails: GuardrailsOut;
+  id: string;
+  percent: number;
+  policy: string;
+  stage_started_at: string;
+  status: string;
+}
+
+export interface CanaryPercent {
+  percent: number;
+}
+
+export interface CanaryPromote {
+  accept_insufficient_evidence?: boolean;
+}
+
+/** The canary a request was part of, and which version of the policy served it. */
+export interface CanaryRef {
+  arm: "baseline" | "candidate";
+  id: string;
+}
+
 export interface CandidateOut {
   contributions?: Record<string, number> | null;
   deployment: string;
@@ -239,6 +330,30 @@ export interface ComparedOut {
   name: string;
   policy_version_id: string | null;
   version: number | null;
+}
+
+/** The two arms, what differs and what the guardrails say of it. */
+export interface Comparison {
+  baseline: ArmReport;
+  breaches: Array<"FAILURE_RATE" | "LATENCY_P95" | "MEAN_COST">;
+  candidate: ArmReport;
+  confidence: number;
+  evaluated_at: string;
+  failure_rate_difference: number | null;
+  failure_rate_difference_interval: RateInterval | null;
+  latency_limit_ms: number | null;
+  mean_cost_ratio: number | null;
+  slower_than_limit_interval: RateInterval | null;
+  slower_than_limit_share: number | null;
+  stage_started_at: string;
+  state: "collecting" | "within_guardrails" | "breached";
+}
+
+export interface CostCalibration {
+  calculated_usd: string;
+  estimated_usd: string;
+  pairs: number;
+  ratio: string | null;
 }
 
 export interface CostOut {
@@ -290,6 +405,15 @@ export interface DecisionView {
 
 export interface DefaultPolicyBody {
   policy: string;
+}
+
+export interface DeploymentCalibration {
+  alias: string;
+  cost: CostCalibration | null;
+  deployment: DeploymentRef | null;
+  latency: LatencyCalibration;
+  reliability: ReliabilityCalibration;
+  requests: number;
 }
 
 export interface DeploymentCreate {
@@ -515,6 +639,22 @@ export interface FlipConditionOut {
   runner_up_needs?: Record<string, unknown> | null;
 }
 
+/** When a canary is rolled back. Every limit compares the candidate with the baseline. */
+export interface Guardrails {
+  max_failure_rate_increase?: number | string;
+  max_latency_p95_ratio?: number | string | null;
+  max_mean_cost_ratio?: number | string | null;
+  min_samples?: number;
+}
+
+/** The limits as stored: decimals as text, like every amount this API returns. */
+export interface GuardrailsOut {
+  max_failure_rate_increase: string;
+  max_latency_p95_ratio: string | null;
+  max_mean_cost_ratio: string | null;
+  min_samples: number;
+}
+
 export interface HealthHistory {
   deployment_id: string;
   samples: Array<HealthOut>;
@@ -538,7 +678,7 @@ export interface InsightsAlert {
 
 /** ``[since, until)`` in UTC, and which timestamp places a record in it. */
 export interface InsightsWindow {
-  basis: "request_started_at" | "shadow_decision_created_at";
+  basis: "request_started_at" | "shadow_decision_created_at" | "live_shadow_created_at";
   since: string;
   until: string;
 }
@@ -616,6 +756,15 @@ export interface KeyRotate {
   grace_seconds?: number;
 }
 
+export interface LatencyCalibration {
+  consistent: boolean | null;
+  median_difference_interval: RateInterval | null;
+  median_difference_ms: number | null;
+  observed_median_ms: number | null;
+  pairs: number;
+  predicted_median_ms: number | null;
+}
+
 export interface LatencyPoint {
   bucket_start: string;
   by_status: Record<string, number>;
@@ -655,6 +804,97 @@ export interface LiveResponse {
   status: "ok";
 }
 
+/** Whether the two answers were the same text. Agreement, never quality. */
+export interface LiveShadowAnswers {
+  agreement: number | null;
+  agreement_interval: RateInterval | null;
+  compared: number;
+  matched: number;
+}
+
+export interface LiveShadowApproval {
+  approved_at: string;
+  approved_by: string;
+  daily_limit_usd: string;
+  expired: boolean;
+  expires_at: string;
+  policy: PolicyRef;
+  sample_percent: number;
+}
+
+export interface LiveShadowApprove {
+  confirm_billable?: boolean;
+  confirm_content_sharing?: boolean;
+  daily_limit_usd: number | string;
+  expires_in_days: number;
+  sample_percent: number;
+}
+
+export interface LiveShadowCost {
+  difference_usd: string;
+  pairs: number;
+  served_usd: string;
+  shadow_usd: string;
+  spent_usd: string;
+  uncertain_pairs: number;
+}
+
+/** Both routes of the same requests: which failed. Differences are shadow minus served. */
+export interface LiveShadowFailures {
+  only_served_failed: number;
+  only_shadow_failed: number;
+  p_value: number | null;
+  pairs: number;
+  rate_difference: number | null;
+  rate_difference_interval: RateInterval | null;
+  served_failed: number;
+  shadow_codes: Array<CodeCount>;
+  shadow_failed: number;
+}
+
+/** From dispatch to the response, or to a stream's first chunk, on both sides. */
+export interface LiveShadowLatency {
+  median_difference_interval: RateInterval | null;
+  median_difference_ms: number | null;
+  pairs: number;
+  served_median_ms: number | null;
+  shadow_median_ms: number | null;
+}
+
+/** Measured on both sides: sampled requests whose shadow choice was also called. */
+export interface LiveShadowReport {
+  answers: LiveShadowAnswers;
+  called: number;
+  caveats: Array<string>;
+  confidence: number;
+  cost: LiveShadowCost | null;
+  failures: LiveShadowFailures;
+  latency: LiveShadowLatency;
+  project: ProjectRef;
+  provenance?: "measured";
+  routes: Array<LiveShadowRoute>;
+  sample_limit: number;
+  sampled: number;
+  shadow_policy: PolicyRef | null;
+  skipped: Array<CodeCount>;
+  truncated: boolean;
+  window: InsightsWindow;
+}
+
+export interface LiveShadowRoute {
+  pairs: number;
+  served_alias: string | null;
+  shadow_alias: string | null;
+  shadow_failed: number;
+}
+
+export interface LiveShadowState {
+  approval: LiveShadowApproval | null;
+  calls_today: number;
+  shadow_policy: PolicyRef | null;
+  spent_today_usd: string | null;
+}
+
 export interface LoginRequest {
   email: string;
   password: string;
@@ -663,6 +903,7 @@ export interface LoginRequest {
 export interface MarginOut {
   compared?: Record<string, unknown> | null;
   flip_conditions?: Array<FlipConditionOut>;
+  quality_intervals_overlap?: boolean | null;
   runner_up_deployment: string;
   score_margin?: number | null;
 }
@@ -927,7 +1168,21 @@ export interface PublishedOut {
   warnings: Array<IssueOut>;
 }
 
+export interface QualityIntervalOut {
+  confidence?: number | null;
+  lower: number;
+  upper: number;
+}
+
+/** A quality prior and what it rests on (explanation schema 4; earlier ones lack it). */
 export interface QualityOut {
+  capability_version?: number | null;
+  evaluated_at?: string | null;
+  evaluation_set?: string | null;
+  evaluation_set_version?: number | null;
+  interval?: QualityIntervalOut | null;
+  samples?: number | null;
+  scored?: number | null;
   source?: string | null;
   value?: number | null;
 }
@@ -972,10 +1227,26 @@ export interface RateCardRef {
   verified: boolean | null;
 }
 
+/** A 95% interval, in the unit of the number it belongs to. */
+export interface RateInterval {
+  lower: number;
+  upper: number;
+}
+
 export interface ReadyResponse {
   checks: Record<string, "ok" | "failed" | "pending">;
   service: "control-api";
   status: "ok" | "unavailable";
+}
+
+/** The declared reliability against first attempts that ended. */
+export interface ReliabilityCalibration {
+  consistent: boolean | null;
+  interval: RateInterval;
+  observed: number;
+  predicted: number | null;
+  samples: number;
+  succeeded: number;
 }
 
 export interface RequestCounts {
@@ -1006,6 +1277,7 @@ export interface RequestOutcome {
 
 export interface RequestSummary {
   attempts_sent: number;
+  canary: CanaryRef | null;
   cost_uncertain: boolean;
   cost_usd: string | null;
   decision_recorded: boolean;
@@ -1014,7 +1286,7 @@ export interface RequestSummary {
   error_code: string | null;
   fallbacks: number;
   key: KeyRef | null;
-  origin: "api" | "lab";
+  origin: "api" | "lab" | "shadow";
   policy: PolicyRef | null;
   project: ProjectRef;
   request_id: string;

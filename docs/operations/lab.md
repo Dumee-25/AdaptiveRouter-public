@@ -38,8 +38,9 @@ recorded) and repetitions.
 
 **Workloads** are versioned synthetic files in the repository
 (`services/control_api/app/lab/workloads/`): `support-mix` (classification, summaries,
-streamed answers, extraction) and `intent-classification` (labelled tickets, so a live run
-also measures quality). A changed workload is a new version; a run refuses to start if the
+streamed answers, extraction), `intent-classification` (labelled tickets, so a live run
+also measures quality) and `intent-held-out` (80 labelled tickets that no evaluation set
+contains, to compare policies on). A changed workload is a new version; a run refuses to start if the
 file it was created with has changed.
 
 **The report** gives, per policy: samples and outcomes, success rate (a refusal counts against
@@ -58,6 +59,36 @@ JSON export.
 **Exports.** CSV has one line per result, with the run's label in the first column of every
 line; cells that a spreadsheet would read as a formula are quoted. JSON has the run's inputs
 and every result. Both are downloaded through the console's own server.
+
+## Is it better?
+
+A **live** run with more than one policy, or with a quality-gated one, has a section of its
+own, *Is it better?* ([ADR 0049](../adr/0049-showing-that-a-policy-is-better.md)). It compares
+each policy with the **first** one you listed, case by case. Simulated and replayed runs have
+none: their outcomes are not measurements of both policies.
+
+| It shows | Read it as |
+|---|---|
+| Difference in correct answers, in points, with its 95% interval | How the gap could come out on other cases *like these* |
+| **▲ Higher / ▼ Lower** | Shown: the interval excludes zero and the exact test agrees |
+| **? No difference shown** | These cases cannot tell the policies apart. It does not mean they are equal |
+| **Improvement shown** | Higher, on held-out cases, with every hard constraint at least as strict |
+| Cases it broke, cases it fixed, results per task class | The failure analysis. Open a broken case's trace before you switch |
+| Quality priors against these cases | Whether the pass rate a gate acts on holds for cases it was not measured on |
+
+Three rules worth knowing:
+
+- **Cases must be held out.** Cases whose wording is in an evaluation set behind the policies'
+  gates are left out and counted. If the set's items were deleted this cannot be checked, and no
+  improvement is claimed. Paraphrases are not detected.
+- **A refusal counts as wrong**, so a policy cannot improve by declining the hard cases.
+- **Repetitions do not add cases.** To narrow the interval, add different cases.
+
+Try it: a live benchmark on `intent-held-out` with `labels-cheapest` first and `quality-gated`
+second, after an evaluation run of `support-intents`. On the mock the gated policy is right on 46
+of 80 tickets instead of 35. It also shows that the evidence behind its gate does not hold: the
+labeler that scored 24 out of 24 on the evaluation set is right on 57.5% of the held-out
+tickets. Both labelers are keyword rules, so this shows the method, not that any model is good.
 
 ## Live calls and spend
 

@@ -280,3 +280,92 @@ def test_a_zero_quality_weight_never_asks_for_evidence() -> None:
     flips = {f.objective: f for f in decision.margin.flip_conditions}
     assert not flips["quality"].achievable
     assert flips["quality"].reason == "OBJECTIVE_HAS_ZERO_WEIGHT"
+
+
+# --- what the evidence rests on (explanation schema 4) ---------------------------------
+
+
+def test_a_decision_says_what_each_quality_figure_rests_on() -> None:
+    decision = run(ALL_PASS)
+
+    payload = next(c for c in decision.to_dict()["candidates"] if c["deployment"] == "fast")
+    quality = payload["quality"]
+    assert quality["value"] == 0.97
+    assert quality["samples"] == 200
+    assert quality["evaluation_set"] == "classify-set"
+    assert quality["evaluation_set_version"] == 3
+    assert quality["interval"]["confidence"] == 0.95
+    assert quality["interval"]["lower"] < 0.97 < quality["interval"]["upper"]
+    assert quality["scored"] == 0.97
+
+
+def test_the_lower_bound_basis_prefers_the_better_supported_rate() -> None:
+    twins = {"a": candidate("a"), "b": candidate("b")}
+    results = (
+        quality_result("a", rate="1.00", samples=8),  # perfect, on almost nothing
+        quality_result("b", rate="0.97", samples=1000),
+    )
+    routing = {"allowed_model_aliases": ["a", "b"]}
+
+    observed = run(results, gated=False, candidates=twins, routing=routing)
+    bounded = run(
+        results,
+        gated=False,
+        candidates=twins,
+        routing={**routing, "quality_basis": "lower_bound"},
+    )
+
+    assert observed.selected == "a"
+    assert bounded.selected == "b"
+    winner = bounded.candidate("b")
+    assert winner is not None
+    assert winner.quality == pytest.approx(0.97)  # what was seen is still reported
+    assert winner.quality_scored is not None
+    assert winner.quality_scored < 0.97
+
+
+def test_the_margin_says_when_the_evidence_cannot_tell_two_apart() -> None:
+    twins = {"a": candidate("a"), "b": candidate("b")}
+    routing = {"allowed_model_aliases": ["a", "b"]}
+    thin = (quality_result("a", rate="0.95", samples=20), quality_result("b", samples=20))
+    thick = (
+        quality_result("a", rate="0.80", samples=2000),
+        quality_result("b", rate="0.97", samples=2000),
+    )
+
+    unclear = run(thin, gated=False, candidates=twins, routing=routing)
+    clear = run(thick, gated=False, candidates=twins, routing=routing)
+    unknown = run((), gated=False, candidates=twins, routing=routing)
+
+    assert unclear.margin is not None
+    assert unclear.margin.quality_intervals_overlap is True
+    assert clear.margin is not None
+    assert clear.margin.to_dict()["quality_intervals_overlap"] is False
+    assert unknown.margin is not None
+    assert "quality_intervals_overlap" not in unknown.margin.to_dict()
+
+
+def test_a_gate_on_the_lower_bound_refuses_a_lucky_small_sample() -> None:
+    only = {"fast": candidate("fast")}
+    pool = {"allowed_model_aliases": ["fast"]}
+    lucky = (quality_result("fast", rate="0.97", samples=100),)
+    proven = (quality_result("fast", rate="0.97", samples=1000),)
+    strict = {"quality_basis": "lower_bound"}
+
+    assert run(lucky, candidates=only, routing=pool).selected == "fast"
+    refused = run(lucky, candidates=only, routing=pool, gate_overrides=strict)
+    assert reasons(refused, "fast") == ("QUALITY_LOWER_BOUND_BELOW_GATE",)
+    assert run(proven, candidates=only, routing=pool, gate_overrides=strict).selected == "fast"
+
+
+def test_the_lower_bound_never_admits_what_the_rate_would_not() -> None:
+    results = (quality_result("fast", rate="0.90", samples=1000),)
+
+    decision = run(
+        results,
+        candidates={"fast": candidate("fast")},
+        routing={"allowed_model_aliases": ["fast"]},
+        gate_overrides={"quality_basis": "lower_bound"},
+    )
+
+    assert reasons(decision, "fast") == ("QUALITY_GATE_FAILED",)

@@ -555,7 +555,7 @@ def test_the_explanation_serializes_to_plain_json_types() -> None:
 
     text = json.dumps(payload)  # raises on Decimal or other non-JSON types
     assert json.loads(text)["policy"] == {"name": "balanced-support", "version": 7}
-    assert payload["schema_version"] == 3
+    assert payload["schema_version"] == 4
     assert "budget_remaining_usd" not in payload  # no hard budget applied
     assert payload["selected_deployment"] == "fast"
 

@@ -15,9 +15,16 @@ to know what exists in the project, are in ``validation.py``.
 import hashlib
 import json
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 SCHEMA_VERSION = 1
 NAME_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,62}$"
@@ -28,6 +35,10 @@ Strategy = Literal[
 MissingQuality = Literal["conservative_prior", "disable_weight", "reject"]
 MissingEvaluation = Literal["reject", "warn"]
 LatencyMetric = Literal["duration", "ttfb"]
+# Which figure of a quality result a rule uses: the pass rate seen, or the lower end of
+# its 95% interval (statistics.wilson_interval), which a small sample cannot flatter.
+QualityBasis = Literal["pass_rate", "lower_bound"]
+DEFAULT_QUALITY_BASIS: QualityBasis = "pass_rate"
 
 Weight = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
 Alias = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,62}$")]
@@ -36,6 +47,24 @@ TaskClassName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")]
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class _QualityBased(_Model):
+    """A rule that reads a quality result, and on which basis.
+
+    ``quality_basis`` was added after policies had been published (ADR 0046). It is
+    written only when it is not the default, so the canonical form and the hash of
+    every document published before it stay what they were.
+    """
+
+    quality_basis: QualityBasis = DEFAULT_QUALITY_BASIS
+
+    @model_serializer(mode="wrap")
+    def _omit_default_basis(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.quality_basis == DEFAULT_QUALITY_BASIS:
+            data.pop("quality_basis", None)
+        return data
 
 
 class ObjectiveWeights(_Model):
@@ -80,7 +109,8 @@ class OutputTokenEstimate(_Model):
     max_output_tokens_bound: int = Field(ge=1)
 
 
-class Routing(_Model):
+class Routing(_QualityBased):
+    # quality_basis (weighted): what the quality objective scores.
     strategy: Strategy
     # The pool `tenax/auto` and `tenax/<task-class>` route within.
     allowed_model_aliases: list[Alias] = Field(min_length=1)
@@ -101,8 +131,12 @@ class Routing(_Model):
     output_token_estimate: OutputTokenEstimate
 
 
-class QualityGate(_Model):
-    """A pass/fail eligibility rule built from labelled examples (SPEC.md section 7.8)."""
+class QualityGate(_QualityBased):
+    """A pass/fail eligibility rule built from labelled examples (SPEC.md section 7.8).
+
+    ``quality_basis: lower_bound`` also holds the lower end of the pass rate's interval
+    to ``min_pass_rate``. It can only make the gate stricter.
+    """
 
     task_class: TaskClassName
     evaluation_set: str = Field(min_length=1, max_length=100)

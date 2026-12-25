@@ -23,8 +23,10 @@ from app.routing.tables import (
     capability_profiles,
     deployments,
     evaluation_sets,
+    live_shadow_configs,
     model_aliases,
     output_token_stats,
+    policy_canaries,
     provider_accounts,
     quality_gate_results,
     rate_cards,
@@ -536,8 +538,11 @@ async def test_a_snapshot_is_one_statement_once_the_policy_and_catalog_are_known
 ) -> None:
     """Every statement is a trip through the event loop for all the requests it overlaps."""
     store = SqlRoutingStore(engine, RULES, catalog_ttl_seconds=2.0)
-    await seed.policy("main", default=True)
-    await seed.shadow((await seed.policy("next"))[0])
+    one, two = await seed.policy("main", versions=2, default=True)
+    (shadow,) = await seed.policy("next")
+    await seed.shadow(shadow)
+    canary_id = await add_canary(engine, one, two)
+    config_id = await approve(engine, shadow)
     tickets = await add_set(engine, "tickets", "classify")
     await add_result(engine, tickets, FAST_ID, rate="0.97")
     await add_budget(engine, "1")
@@ -555,6 +560,11 @@ async def test_a_snapshot_is_one_statement_once_the_policy_and_catalog_are_known
     assert snapshot.served.ref.name == "main"
     assert snapshot.shadow is not None
     assert snapshot.shadow.ref.name == "next"
+    assert snapshot.canary is not None
+    assert snapshot.canary.canary_id == canary_id
+    assert snapshot.canary.candidate.ref.version_id == two
+    assert snapshot.live_shadow is not None
+    assert snapshot.live_shadow.config_id == config_id
     assert len(snapshot.quality_results) == 1
     assert snapshot.budget_remaining_usd == 1
 
@@ -1200,6 +1210,214 @@ async def test_a_catalog_cannot_be_changed_by_a_request(
         catalog.candidates["other"] = catalog.candidates["fast"]  # type: ignore[index]
     with pytest.raises(TypeError):
         catalog.governance["other"] = catalog.governance_of("fast")  # type: ignore[index]
+
+
+# --- canaries ---------------------------------------------------------------------------------
+
+
+async def add_canary(
+    engine: AsyncEngine,
+    baseline: uuid.UUID,
+    candidate: uuid.UUID,
+    *,
+    checked_seconds_ago: float | None = 5,
+    status: str = "running",
+    project_id: uuid.UUID = PROJECT,
+) -> uuid.UUID:
+    canary_id = uuid.uuid4()
+    now = datetime.now(UTC)
+    async with engine.begin() as c:
+        policy_id = (
+            await c.execute(
+                sa.select(routing_policy_versions.c.policy_id).where(
+                    routing_policy_versions.c.id == baseline
+                )
+            )
+        ).scalar_one()
+        await c.execute(
+            sa.insert(policy_canaries).values(
+                id=canary_id,
+                project_id=project_id,
+                policy_id=policy_id,
+                baseline_version_id=baseline,
+                candidate_version_id=candidate,
+                percent=10,
+                status=status,
+                checked_at=None
+                if checked_seconds_ago is None
+                else now - timedelta(seconds=checked_seconds_ago),
+            )
+        )
+    return canary_id
+
+
+@pytest.mark.parametrize("named", [True, False])
+async def test_a_watched_canary_comes_with_the_served_policy(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine, named: bool
+) -> None:
+    one, two = await seed.policy("main", versions=2, default=True)
+    canary_id = await add_canary(engine, one, two)
+
+    snapshot = await store.snapshot(
+        PROJECT, policy_name="main" if named else None, task_class="general"
+    )
+
+    assert snapshot.served is not None
+    assert snapshot.served.ref.version_id == one
+    assert snapshot.canary is not None
+    assert snapshot.canary.canary_id == canary_id
+    assert snapshot.canary.percent == 10
+    assert snapshot.canary.candidate.ref.version_id == two
+    assert snapshot.canary.candidate.ref.version == 2
+    assert snapshot.canary.candidate.ref.name == "main"
+
+
+@pytest.mark.parametrize("checked", [None, 121])
+async def test_a_canary_nobody_watches_is_not_served(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine, checked: float | None
+) -> None:
+    one, two = await seed.policy("main", versions=2, default=True)
+    await add_canary(engine, one, two, checked_seconds_ago=checked)
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.served is not None
+    assert snapshot.canary is None
+
+
+async def test_an_ended_canary_is_not_served(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    one, two = await seed.policy("main", versions=2, default=True)
+    await add_canary(engine, one, two, status="rolled_back")
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.canary is None
+
+
+async def test_moving_the_policy_ends_a_canary_on_the_next_request(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    one, two, three = await seed.policy("main", versions=3, default=True)
+    await add_canary(engine, one, two)
+    await seed.activate("main", three)
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.served is not None
+    assert snapshot.served.ref.version_id == three
+    assert snapshot.canary is None  # its baseline is no longer what is in force
+
+
+async def test_a_canary_is_only_its_own_policys(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    one, two = await seed.policy("main", versions=2, default=True)
+    await seed.policy("other")
+    await add_canary(engine, one, two)
+
+    snapshot = await store.snapshot(PROJECT, policy_name="other", task_class="general")
+
+    assert snapshot.canary is None
+
+
+async def test_an_unreadable_candidate_leaves_the_policy_in_force(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    one, two = await seed.policy("main", versions=2, default=True)
+    await add_canary(engine, one, two)
+    async with engine.begin() as c:
+        await c.execute(
+            sa.update(routing_policy_versions)
+            .where(routing_policy_versions.c.id == two)
+            .values(document={"name": "main"})
+        )
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.served is not None
+    assert snapshot.canary is None
+
+
+async def test_a_canary_costs_no_extra_round_trip(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    one, two = await seed.policy("main", versions=2, default=True)
+    statements: list[str] = []
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def record(_c: Any, _cur: Any, statement: str, *_rest: Any) -> None:
+        statements.append(statement)
+
+    async def round_trips() -> int:
+        await store.snapshot(PROJECT, policy_name=None, task_class="general")
+        statements.clear()  # the documents are cached now
+        await store.snapshot(PROJECT, policy_name=None, task_class="general")
+        return len(statements)
+
+    without = await round_trips()
+    await add_canary(engine, one, two)
+
+    assert await round_trips() == without
+
+
+# --- live shadow approvals ---------------------------------------------------------------------
+
+
+async def approve(
+    engine: AsyncEngine, version_id: uuid.UUID, *, hours: float = 1, project_id: uuid.UUID = PROJECT
+) -> uuid.UUID:
+    config_id = uuid.uuid4()
+    async with engine.begin() as c:
+        await c.execute(
+            sa.insert(live_shadow_configs).values(
+                project_id=project_id,
+                id=config_id,
+                policy_version_id=version_id,
+                sample_percent=20,
+                daily_limit_usd=Decimal("2.50"),
+                expires_at=datetime.now(UTC) + timedelta(hours=hours),
+            )
+        )
+    return config_id
+
+
+async def test_an_approval_comes_with_the_shadow_version_it_names(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine
+) -> None:
+    await seed.policy("main", default=True)
+    (version,) = await seed.policy("shadow", active=None)
+    await seed.shadow(version)
+    config_id = await approve(engine, version)
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.live_shadow is not None
+    assert snapshot.live_shadow.config_id == config_id
+    assert snapshot.live_shadow.sample_percent == 20
+    assert snapshot.live_shadow.daily_limit_usd == Decimal("2.5")
+
+
+@pytest.mark.parametrize("case", ["another version", "expired", "another project", "none"])
+async def test_a_shadow_version_nobody_approved_is_observed_only(
+    seed: Seeder, store: SqlRoutingStore, engine: AsyncEngine, case: str
+) -> None:
+    await seed.policy("main", default=True)
+    one, two = await seed.policy("shadow", versions=2, active=None)
+    await seed.shadow(two)
+    if case == "another version":
+        await approve(engine, one)
+    elif case == "expired":
+        await approve(engine, two, hours=-1)
+    elif case == "another project":
+        await approve(engine, two, project_id=OTHER_PROJECT)
+
+    snapshot = await store.snapshot(PROJECT, policy_name=None, task_class="general")
+
+    assert snapshot.shadow is not None
+    assert snapshot.shadow.ref.version_id == two
+    assert snapshot.live_shadow is None
 
 
 # --- readiness ------------------------------------------------------------------------------------

@@ -84,7 +84,9 @@ production key; the defaults are unlimited.
 - Back up daily, run the restore drill monthly, run retention daily.
 - Watch the [alerts](runbooks.md#alerts) and follow the [runbooks](runbooks.md).
 - Keep `UPSTREAM_ALLOWED_HOSTS` to the providers the organizations use, and
-  `LAB_LIVE_ALLOWED_HOSTS` to what Lab may spend on.
+  `LAB_LIVE_ALLOWED_HOSTS` to what Lab may spend on. Leave `LIVE_SHADOW_ALLOWED_HOSTS` empty
+  unless the pilot has agreed that copies of its requests may go to another model.
+- Keep the `lab-worker` running: without it no policy canary is served.
 - Apply dependency updates when `tasks.py scan` reports an advisory.
 - Run the [release checklist](release-checklist.md) before every upgrade.
 

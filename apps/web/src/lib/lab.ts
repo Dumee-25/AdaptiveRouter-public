@@ -170,6 +170,105 @@ export interface ReportDeployment {
   reliability: number | null;
 }
 
+/** A 95% interval, in the unit of the number beside it. */
+export interface Interval {
+  lower: number;
+  upper: number;
+}
+
+interface PassRate {
+  passed: number;
+  rate: number;
+  interval: Interval;
+}
+
+/** Two policies on the same cases. Differences are policy minus reference. */
+export interface PairedRate {
+  cases: number;
+  reference: PassRate;
+  policy: PassRate;
+  only_reference: number;
+  only_policy: number;
+  difference: number | null;
+  interval: Interval | null;
+  p_value: number;
+  finding: string;
+}
+
+export interface PolicyFailures {
+  policy_wrong: number;
+  how: { wrong_answer: number; call_failed: number; refused: number };
+  regressions: {
+    case_id: string;
+    task_class: string;
+    how: string;
+    error_code: string | null;
+    served_alias: string | null;
+  }[];
+  regression_count: number;
+  improvement_count: number;
+  by_task_class: {
+    task_class: string;
+    cases: number;
+    reference_correct: number;
+    policy_correct: number;
+  }[];
+}
+
+export interface ComparedPolicy {
+  key: string;
+  success: PairedRate | null;
+  quality: PairedRate | null;
+  latency: {
+    pairs: number;
+    median_difference_ms: number | null;
+    interval: Interval | null;
+  };
+  cost: {
+    pairs: number;
+    median_difference_usd: string | null;
+    interval_usd: { lower: string; upper: string } | null;
+    uncertain_pairs: number;
+  };
+  failures: PolicyFailures | null;
+  constraints: {
+    kept: boolean;
+    loosened: { path: string; message: string }[];
+  };
+  improvement_shown: boolean;
+}
+
+export interface PriorCheck {
+  alias: string;
+  deployment_id: string;
+  evaluation_set: string;
+  evaluation_set_version: number;
+  prior: { rate: number; samples: number; interval: Interval };
+  measured: { rate: number; samples: number; interval: Interval };
+  difference: number | null;
+  interval: Interval | null;
+  consistent: boolean;
+}
+
+/** A live run's paired comparison with its first policy (ADR 0049). */
+export interface Comparison {
+  reference: string;
+  held_out: { status: string; overlapping_cases_left_out: number };
+  policies: ComparedPolicy[];
+  calibration: PriorCheck[];
+  notes: string[];
+}
+
+const HOW_WRONG: Record<string, string> = {
+  wrong_answer: "wrong answer",
+  call_failed: "the call failed",
+  refused: "no eligible deployment",
+};
+
+export function howWrong(how: string): string {
+  return HOW_WRONG[how] ?? how;
+}
+
 export interface LabReport {
   kind: string;
   label: string;
@@ -186,6 +285,8 @@ export interface LabReport {
   results_digest: string;
   decisions_digest: string;
   window: Record<string, unknown> | null;
+  // Null for simulated and replayed runs, and for runs made before Phase 8.
+  comparison: Comparison | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -219,7 +320,31 @@ export function readReport(value: unknown): LabReport | null {
       return null;
     }
   }
-  return value as unknown as LabReport;
+  return {
+    ...(value as unknown as LabReport),
+    comparison: readComparison(value.comparison),
+  };
+}
+
+/** The comparison, or null when there is none or it is not the shape shown here. */
+function readComparison(value: unknown): Comparison | null {
+  if (
+    !isRecord(value) ||
+    !isRecord(value.held_out) ||
+    !Array.isArray(value.policies) ||
+    !Array.isArray(value.calibration) ||
+    !Array.isArray(value.notes)
+  ) {
+    return null;
+  }
+  const readable = value.policies.every(
+    (policy) =>
+      isRecord(policy) &&
+      isRecord(policy.latency) &&
+      isRecord(policy.cost) &&
+      isRecord(policy.constraints),
+  );
+  return readable ? (value as unknown as Comparison) : null;
 }
 
 /** "0.6667" as "66.7%", or "no data". */

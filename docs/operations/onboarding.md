@@ -27,7 +27,8 @@ domain names (Caddy then gets certificates by ACME), and keep everything else. C
 Organizations can only use hosts in `UPSTREAM_ALLOWED_HOSTS`. Add the provider hosts the
 pilot organization will use (for example `api.openai.com`), set
 `UPSTREAM_REQUIRE_HTTPS=true`, and restart the gateway and the control API. Add nothing to
-`LAB_LIVE_ALLOWED_HOSTS` that you are not willing to have Lab spend on.
+`LAB_LIVE_ALLOWED_HOSTS` that you are not willing to have Lab spend on, and none in
+`LIVE_SHADOW_ALLOWED_HOSTS` that may not see copies of application requests.
 
 ### 3. Create the organization's first owner
 
@@ -85,7 +86,8 @@ Everything here is in the console; the same operations are in the
    the [README](../../README.md#call-the-gateway), TypeScript in
    [`examples/typescript`](../../examples/typescript). Log the `x-tenax-request-id` header.
 10. **Read Insights** for traffic, cost, latency and each request's routing explanation,
-    and **Lab** to compare policies before switching.
+    and **Lab** to compare policies before switching. To change a policy that is in use, follow
+    [changing a policy with evidence](routing-policies.md#changing-a-policy-with-evidence).
 
 ### Before going live
 

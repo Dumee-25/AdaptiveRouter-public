@@ -27,17 +27,16 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
 from uuid import UUID, uuid4
 
 import anyio
 from adaptive_router import PolicyConfigurationError, PolicyDocument, decide
 
 from app.errors import ErrorCode, GatewayError
-from app.execution import attempts, stream
+from app.execution import attempts, collect, stream
 from app.lab.capture import host_of, snapshot_document
 from app.metering.ledger import Ledger, RequestEnd, RequestStart, RequestStatus
-from app.providers.base import ChatRequest, ProviderAdapter, ProviderError, Usage, UsageSource
+from app.providers.base import ChatRequest, ProviderAdapter, Usage, UsageSource
 from app.routing.service import RoutingService, routing_request, unavailable
 
 logger = logging.getLogger("tenax.gateway.lab")
@@ -96,71 +95,6 @@ def _refused(code: str, reasons: Mapping[str, Sequence[str]] | None = None) -> L
         code=code,
         reasons={alias: list(codes) for alias, codes in (reasons or {}).items()},
     )
-
-
-def _message_text(payload: Mapping[str, Any]) -> str | None:
-    choices = payload.get("choices")
-    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        return None
-    message = choices[0].get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    return content if isinstance(content, str) else None
-
-
-def _delta_text(payload: Mapping[str, Any]) -> str:
-    choices = payload.get("choices")
-    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        return ""
-    delta = choices[0].get("delta")
-    content = delta.get("content") if isinstance(delta, dict) else None
-    return content if isinstance(content, str) else ""
-
-
-class _TooLong(Exception):
-    pass
-
-
-async def _drain(
-    opened: attempts.InFlightStream, *, max_seconds: float
-) -> tuple[stream.StreamOutcome, str]:
-    """Read a stream to its end, keeping its text and usage (never written anywhere)."""
-    outcome = stream.StreamOutcome()
-    parts: list[str] = []
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + max_seconds
-    pending: Any = opened.first
-    try:
-        while True:
-            if pending is None:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise _TooLong
-                try:
-                    async with asyncio.timeout(remaining):
-                        pending = await anext(opened.events)
-                except StopAsyncIteration:
-                    break
-                except TimeoutError as exc:
-                    raise _TooLong from exc
-            chunk, pending = pending, None
-            outcome.chunks += 1
-            if chunk.usage is not None:
-                outcome.usage = chunk.usage
-            parts.append(_delta_text(chunk.payload))
-        outcome.completed = True
-    except ProviderError as exc:
-        outcome.failure = exc.detail
-    except _TooLong:
-        outcome.failure = stream.TOO_LONG_FAILURE
-    finally:
-        with anyio.CancelScope(shield=True):
-            aclose = getattr(opened.events, "aclose", None)
-            if aclose is not None:
-                try:
-                    await aclose()
-                except Exception:  # cleanup must never mask the outcome
-                    logger.warning("closing a lab stream failed", exc_info=True)
-    return outcome, "".join(parts)
 
 
 class LabExecutor:
@@ -265,13 +199,13 @@ class LabExecutor:
         try:
             if not call.chat.stream:
                 _, result = await runner.complete()
-                content = _message_text(result.payload)
+                content = collect.message_text(result.payload)
                 usage = result.usage
             else:
                 opened = await runner.open_stream()
                 ttfb_ms = int((time.monotonic() - call_started) * 1000)
                 try:
-                    outcome, content = await _drain(opened, max_seconds=self._stream_max)
+                    outcome, content = await collect.drain(opened, max_seconds=self._stream_max)
                 except BaseException:
                     with anyio.CancelScope(shield=True):
                         await runner.finish_stream(

@@ -58,7 +58,8 @@ class Context:
     stored_anywhere: Callable[[str], bool]
 
 
-def lab_checks(ctx: Context, people: ConnectWorld, register: Register) -> None:
+def lab_checks(ctx: Context, people: ConnectWorld, register: Register) -> dict[str, Person]:
+    """Run the Phase 6 checks; return who joined for them (``dana``, an engineer)."""
     expect = ctx.expect
     ids: dict[str, str] = {}
     runs: dict[str, dict[str, Any]] = {}
@@ -593,6 +594,11 @@ def lab_checks(ctx: Context, people: ConnectWorld, register: Register) -> None:
         expect(by_labeler == count, "the quality-gated policy served every case from mock-labeler")
         expect(Decimal(run["spent_usd"]) == Decimal(spent), (run["spent_usd"], spent))
         report = ok(alice, "GET", f"/api/v1/lab/benchmarks/{run['id']}")["report"]
+        # one policy, so nothing to compare it with, but its prior was checked
+        comparison = report["comparison"]
+        expect(comparison["policies"] == [] and comparison["calibration"], comparison)
+        simulated = ok(alice, "GET", f"/api/v1/lab/benchmarks/{runs['simulated']['id']}")
+        expect(simulated["report"]["comparison"] is None, "simulated answers were compared")
         quality = report["policies"][0]["summary"]["quality"]
         expect(quality is not None and quality["samples"] == int(count), quality)
 
@@ -732,3 +738,4 @@ def lab_checks(ctx: Context, people: ConnectWorld, register: Register) -> None:
         ("the console refuses what the API refuses", the_console_refuses_what_the_api_refuses),
     ):  # fmt: skip
         register(name, check)
+    return staff

@@ -7,6 +7,7 @@ import { rerunBenchmark } from "@/app/console/actions/lab";
 import { ActionForm, SubmitButton } from "@/components/client/action-form";
 import { LiveRefresh } from "@/components/client/live-refresh";
 import { TraceLink } from "@/components/insights";
+import { LabComparison } from "@/components/lab-comparison";
 import { SpendBars } from "@/components/insights-charts";
 import {
   KindBadge,
@@ -587,6 +588,7 @@ async function Run({
 
       {report ? (
         <>
+          <LabComparison report={report} />
           <Charts report={report} />
           <Panel
             title="Caveats"

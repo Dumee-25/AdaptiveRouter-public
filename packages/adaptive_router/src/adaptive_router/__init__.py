@@ -5,6 +5,14 @@ control plane uses the same package to validate policies before they are
 published, and Lab will use it to replay workloads.
 """
 
+from adaptive_router.canary import (
+    GUARDRAIL_MAX_AGE_SECONDS,
+    MAX_PERCENT,
+    Arm,
+    assign_arm,
+    in_sample,
+    loosened_constraints,
+)
 from adaptive_router.engine import PolicyConfigurationError, decide
 from adaptive_router.explain import (
     EXPLANATION_SCHEMA_VERSION,
@@ -13,6 +21,7 @@ from adaptive_router.explain import (
     FlipCondition,
     Ineligible,
     Margin,
+    QualityEstimate,
     RequestFeatures,
     SelectionReason,
 )
@@ -55,8 +64,11 @@ from adaptive_router.validation import (
 
 __all__ = [
     "EXPLANATION_SCHEMA_VERSION",
+    "GUARDRAIL_MAX_AGE_SECONDS",
+    "MAX_PERCENT",
     "SCHEMA_VERSION",
     "USD",
+    "Arm",
     "Candidate",
     "CandidateEvaluation",
     "CapabilityProfile",
@@ -71,6 +83,7 @@ __all__ = [
     "PolicyConfigurationError",
     "PolicyContext",
     "PolicyDocument",
+    "QualityEstimate",
     "QualityGate",
     "QualityResult",
     "RateCard",
@@ -81,12 +94,15 @@ __all__ = [
     "TokenEstimate",
     "TokenStat",
     "ValidationReport",
+    "assign_arm",
     "canonical_json",
     "cost_usd",
     "decide",
     "document_hash",
     "estimate_input_tokens",
     "estimate_output_tokens",
+    "in_sample",
+    "loosened_constraints",
     "parse_and_validate",
     "parse_policy",
     "predicted_latency_ms",

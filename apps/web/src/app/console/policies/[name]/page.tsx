@@ -9,6 +9,7 @@ import {
   setDefaultPolicy,
   setShadowVersion,
 } from "@/app/console/actions/policies";
+import { CanaryPanel } from "@/components/canary";
 import { ConfirmAction } from "@/components/client/confirm-action";
 import {
   Denied,
@@ -188,6 +189,8 @@ async function Detail({
           </div>
         ) : null}
       </Panel>
+
+      <CanaryPanel context={context} policy={detail} />
 
       <Panel
         title="Versions"

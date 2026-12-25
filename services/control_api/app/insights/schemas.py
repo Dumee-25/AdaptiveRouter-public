@@ -11,7 +11,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-RequestOrigin = Literal["api", "lab"]
+RequestOrigin = Literal["api", "lab", "shadow"]
 RequestStatus = Literal[
     "in_progress", "succeeded", "failed", "rejected", "interrupted", "cancelled"
 ]
@@ -26,7 +26,7 @@ REQUEST_STATUSES: tuple[RequestStatus, ...] = (
 UsageGrouping = Literal["project", "model", "provider", "task_class", "key", "day"]
 SortField = Literal["started_at", "duration_ms", "cost_usd"]
 SortOrder = Literal["asc", "desc"]
-WindowBasis = Literal["request_started_at", "shadow_decision_created_at"]
+WindowBasis = Literal["request_started_at", "shadow_decision_created_at", "live_shadow_created_at"]
 
 
 class InsightsWindow(BaseModel):
@@ -69,6 +69,13 @@ class PolicyRef(BaseModel):
 class CodeCount(BaseModel):
     code: str
     count: int
+
+
+class RateInterval(BaseModel):
+    """A 95% interval, in the unit of the number it belongs to."""
+
+    lower: float
+    upper: float
 
 
 # --- measures ---------------------------------------------------------------------------------
@@ -359,7 +366,143 @@ class ObserveModeReport(BaseModel):
     estimates: EstimatedDifference | None
 
 
+class LiveShadowFailures(BaseModel):
+    """Both routes of the same requests: which failed. Differences are shadow minus served."""
+
+    pairs: int
+    served_failed: int
+    shadow_failed: int
+    only_served_failed: int
+    only_shadow_failed: int
+    rate_difference: float | None
+    rate_difference_interval: RateInterval | None
+    p_value: float | None = Field(
+        description="McNemar's exact test on the pairs where only one route failed"
+    )
+    shadow_codes: list[CodeCount]
+
+
+class LiveShadowLatency(BaseModel):
+    """From dispatch to the response, or to a stream's first chunk, on both sides."""
+
+    pairs: int
+    served_median_ms: float | None
+    shadow_median_ms: float | None
+    # The median of the per-request differences, shadow minus served.
+    median_difference_ms: float | None
+    median_difference_interval: RateInterval | None = Field(description="Null below six pairs")
+
+
+class LiveShadowCost(BaseModel):
+    pairs: int
+    served_usd: str
+    shadow_usd: str
+    difference_usd: str
+    # Pairs where at least one side is an upper bound, not a reported cost.
+    uncertain_pairs: int
+    spent_usd: str = Field(description="What the shadow calls themselves cost")
+
+
+class LiveShadowAnswers(BaseModel):
+    """Whether the two answers were the same text. Agreement, never quality."""
+
+    compared: int = Field(description="Non-streaming pairs that both succeeded")
+    matched: int
+    agreement: float | None
+    agreement_interval: RateInterval | None
+
+
+class LiveShadowRoute(BaseModel):
+    served_alias: str | None
+    shadow_alias: str | None
+    pairs: int
+    shadow_failed: int
+
+
+class LiveShadowReport(BaseModel):
+    """Measured on both sides: sampled requests whose shadow choice was also called."""
+
+    provenance: Literal["measured"] = "measured"
+    window: InsightsWindow
+    project: ProjectRef
+    # The version compared. Null when the project has no shadow policy and none was named.
+    shadow_policy: PolicyRef | None
+    confidence: float
+    # The newest pairs only, at most this many.
+    sample_limit: int
+    truncated: bool
+    sampled: int = Field(description="Sampled requests whose routes differed")
+    called: int
+    skipped: list[CodeCount] = Field(description="Why no call was made")
+    failures: LiveShadowFailures
+    latency: LiveShadowLatency
+    cost: LiveShadowCost | None = Field(description="Null without `spend.read`")
+    answers: LiveShadowAnswers
+    routes: list[LiveShadowRoute]
+    caveats: list[str]
+
+
+class ReliabilityCalibration(BaseModel):
+    """The declared reliability against first attempts that ended."""
+
+    predicted: float | None
+    observed: float
+    succeeded: int
+    samples: int
+    interval: RateInterval
+    # Whether the prediction lies inside the interval. Null without a prediction.
+    consistent: bool | None
+
+
+class LatencyCalibration(BaseModel):
+    pairs: int
+    predicted_median_ms: float | None
+    observed_median_ms: float | None
+    # The median of observed minus predicted, request by request.
+    median_difference_ms: float | None
+    median_difference_interval: RateInterval | None = Field(description="Null below six pairs")
+    consistent: bool | None = Field(description="Whether the interval includes no difference")
+
+
+class CostCalibration(BaseModel):
+    pairs: int
+    estimated_usd: str
+    calculated_usd: str
+    ratio: str | None = Field(description="Calculated over estimated; 1.00 is a perfect estimate")
+
+
+class DeploymentCalibration(BaseModel):
+    alias: str
+    deployment: DeploymentRef | None
+    requests: int
+    reliability: ReliabilityCalibration
+    latency: LatencyCalibration
+    cost: CostCalibration | None = Field(description="Null without `spend.read`")
+
+
+class CalibrationReport(BaseModel):
+    """What routing believed of the deployments it chose, against what then happened."""
+
+    provenance: Literal["measured"] = "measured"
+    window: InsightsWindow
+    project: ProjectRef
+    confidence: float
+    # The newest requests only, at most this many.
+    sample_limit: int
+    truncated: bool
+    requests: int
+    deployments: list[DeploymentCalibration]
+    caveats: list[str]
+
+
 # --- requests and traces ----------------------------------------------------------------------
+
+
+class CanaryRef(BaseModel):
+    """The canary a request was part of, and which version of the policy served it."""
+
+    id: UUID
+    arm: Literal["baseline", "candidate"]
 
 
 class RequestSummary(BaseModel):
@@ -376,8 +519,9 @@ class RequestSummary(BaseModel):
     streamed: bool
     origin: RequestOrigin = Field(
         description="api: an application's call; lab: a call Tenax Lab made (live benchmark, "
-        "evaluation run or playground)"
+        "evaluation run or playground); shadow: an approved live shadow call"
     )
+    canary: CanaryRef | None = Field(description="Null outside a canary")
     status: RequestStatus
     error_code: str | None
     served_alias: str | None
@@ -481,9 +625,25 @@ class TokenEstimateOut(_Stored):
     source: str | None = None
 
 
+class QualityIntervalOut(_Stored):
+    confidence: float | None = None
+    lower: float
+    upper: float
+
+
 class QualityOut(_Stored):
+    """A quality prior and what it rests on (explanation schema 4; earlier ones lack it)."""
+
     value: float | None = None
     source: str | None = None
+    samples: int | None = None
+    interval: QualityIntervalOut | None = None
+    evaluation_set: str | None = None
+    evaluation_set_version: int | None = None
+    capability_version: int | None = None
+    evaluated_at: datetime | None = None
+    # What a weighted policy scored: the pass rate, or its lower bound.
+    scored: float | None = None
 
 
 class PriceOut(_Stored):
@@ -522,6 +682,10 @@ class MarginOut(_Stored):
     score_margin: float | None = None
     compared: dict[str, Any] | None = None
     flip_conditions: list[FlipConditionOut] = []
+    quality_intervals_overlap: bool | None = Field(
+        default=None,
+        description="True when the evidence is too thin to say which of the two is better",
+    )
 
 
 class DecisionOut(BaseModel):

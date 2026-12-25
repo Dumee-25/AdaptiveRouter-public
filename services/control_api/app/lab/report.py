@@ -325,6 +325,7 @@ def build_report(
     rows: Sequence[Mapping[str, Any]],
     synthetic: bool,
     extra_caveats: Sequence[str] = (),
+    comparison: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     kind = str(run["kind"])
     by_policy: dict[str, list[Mapping[str, Any]]] = {policy.key: [] for policy in policies}
@@ -376,6 +377,8 @@ def build_report(
             }
             for policy in policies
         ],
+        # Paired differences from the first policy, with intervals. Measured runs only.
+        "comparison": None if comparison is None else dict(comparison),
         "snapshot": snapshot_summary(snapshot),
         "cost_estimator": {
             "method": "adaptive_router.feature_extraction.cost_usd over each deployment's "

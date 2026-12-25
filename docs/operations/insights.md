@@ -15,6 +15,9 @@ cached or invented. The design is in
 | What did it cost, by project, deployment, provider, task class, key or day? | **Spend → Usage and cost** | `spend.read` (owner, admin, engineer, analyst) |
 | What happened to one request? | **Insights → Decision Explorer**, then a request | `traces.read` (owner, admin, engineer, analyst) |
 | Would the shadow policy route differently? | **Insights → Observe mode** (the selected project) | `insights.read`; cost estimates need `spend.read` |
+| What did the shadow policy's choices really do? | The same page, once live shadow is approved | `insights.read`; cost needs `spend.read` |
+| Are the router's numbers right? | **Insights → Calibration** (the selected project) | `insights.read`; cost needs `spend.read` |
+| Is the canary safe? | The policy's page, *Canary* | `policies.read`; cost needs `spend.read` |
 | Anything I should know right now? | **Overview**: the last 24 hours and alerts | `insights.read` |
 
 Each page has a window (last hour, 24 hours, 7 days, 30 days) and a project filter. Pages
@@ -72,6 +75,23 @@ called. "Same choice" is measured (both choices were recorded). The cost and lat
 difference is **estimated**: the router's own predictions for each route at decision time,
 over the newest 1,000 requests with an estimate on both sides. It is not measured savings,
 and the page says so.
+
+**Live shadow** is the measured counterpart, for a sample, where an administrator approved it
+([routing policies](routing-policies.md#live-shadow)). Both routes were called for the same
+requests, so failures, latency and cost are compared pair by pair, with 95% intervals. Only
+requests whose routes differed are in it, so its differences are not differences over all
+traffic. "Same answer" is agreement, not quality.
+
+**Calibration** sets what the router predicted for the deployment it chose (reliability,
+latency, cost) beside what that deployment's first call did
+([ADR 0049](../adr/0049-showing-that-a-policy-is-better.md)). **≠ Off** means the prediction
+does not fit the 95% interval of the measurement: correct the deployment's declared value, since
+every policy that weighs it is using a wrong number. A deployment that is never chosen is never
+checked. At most the newest 2,000 requests of the window are used, and the page says so.
+
+**Who made a request.** Applications (`api`), Tenax Lab (`lab`) and live shadow (`shadow`) are
+all calls the project pays for, so all three are in the traffic, usage and latency views; the
+Decision Explorer filters by *Made by*. A request in a canary says which version decided it.
 
 ## Alerts
 
