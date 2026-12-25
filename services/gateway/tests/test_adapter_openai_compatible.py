@@ -1,5 +1,6 @@
 import json
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from typing import Any
 
 import httpx2
@@ -115,6 +116,30 @@ def test_prepare_request_maps_the_supported_fields() -> None:
     }
     assert prepared.headers["Accept"] == "application/json"
     assert "Authorization" not in prepared.headers
+
+
+@pytest.mark.parametrize(
+    ("base_url", "field"),
+    [
+        ("https://api.openai.com", "max_completion_tokens"),
+        ("https://API.openai.com./", "max_completion_tokens"),
+        ("https://eu.api.openai.com", "max_completion_tokens"),
+        # every other server keeps the name it is known to understand
+        ("http://host.docker.internal:11434", "max_tokens"),
+        ("https://api.groq.com/openai", "max_tokens"),
+        ("https://api.openai.com.example.test", "max_tokens"),
+        ("https://notapi.openai.com", "max_tokens"),
+    ],
+)
+def test_the_output_limit_uses_the_name_the_server_accepts(base_url: str, field: str) -> None:
+    adapter = adapter_for(lambda r: httpx2.Response(200))
+    target = replace(deployment(), base_url=base_url)
+
+    limited = adapter.prepare_request(chat(max_tokens=50), target).body
+    unlimited = adapter.prepare_request(chat(), target).body
+
+    assert {k: v for k, v in limited.items() if k.startswith("max_")} == {field: 50}
+    assert not any(k.startswith("max_") for k in unlimited)
 
 
 def test_prepare_request_adds_the_credential_only_when_there_is_one() -> None:

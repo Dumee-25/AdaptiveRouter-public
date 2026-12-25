@@ -5,6 +5,14 @@ and control API (`/api/v1`), and for operators. The API versioning rule is in
 [the gateway API](docs/api/gateway.md#versioning): within `v1`, changes are additive.
 Nothing is released or tagged yet; entries are by phase.
 
+## After Phase 8
+
+### Applications (`/v1`)
+
+- `max_tokens` is sent to OpenAI's own API (`api.openai.com` and its regional hosts) as
+  `max_completion_tokens`. OpenAI deprecated the old name and its reasoning models refuse
+  it. Nothing changes for callers, or for any other server.
+
 ## Phase 8: adaptive quality optimisation
 
 ### Applications (`/v1`)

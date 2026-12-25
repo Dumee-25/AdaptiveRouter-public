@@ -14,6 +14,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx2
 from pydantic import ValidationError
@@ -47,6 +48,22 @@ logger = logging.getLogger("tenax.gateway.providers.openai_compatible")
 
 CHAT_COMPLETIONS_PATH = "/v1/chat/completions"
 MODELS_PATH = "/v1/models"
+# OpenAI's own API, and its regional hosts (eu.api.openai.com, ...).
+OPENAI_HOST = "api.openai.com"
+
+
+def _token_limit_field(base_url: str) -> str:
+    """What the server at ``base_url`` calls the limit on output tokens.
+
+    OpenAI deprecated ``max_tokens``, and its reasoning models refuse it with a 400;
+    ``max_completion_tokens`` works on all of its chat models. Other servers keep the
+    original name: one that does not know the new one may ignore it, and an ignored
+    limit is worse than a refused request.
+    """
+    host = (urlsplit(base_url).hostname or "").rstrip(".")
+    if host == OPENAI_HOST or host.endswith("." + OPENAI_HOST):
+        return "max_completion_tokens"
+    return "max_tokens"
 
 
 class OpenAICompatibleAdapter:
@@ -84,7 +101,7 @@ class OpenAICompatibleAdapter:
             "stream": request.stream,
         }
         if request.max_tokens is not None:
-            body["max_tokens"] = request.max_tokens
+            body[_token_limit_field(deployment.base_url)] = request.max_tokens
         if request.temperature is not None:
             body["temperature"] = request.temperature
         if request.top_p is not None:
